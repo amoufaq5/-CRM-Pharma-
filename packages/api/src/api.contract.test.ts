@@ -5160,19 +5160,29 @@ describe("the API, end to end", () => {
        * of their own term is exactly that, and the database refuses it.
        */
       it("refuses to revoke the last administrator, with an actionable problem type", async () => {
-        // The caller's own grant lapses on 1 November; the manager's does not lapse.
-        await grant(() => rep, "administrator", () => manager, "2026-11-01");
+        // Dates RELATIVE TO THE DATABASE'S TODAY. This test used to name 1 November, 20 October
+        // and 1 December 2026, and a grant starts on CURRENT_DATE: once the calendar passed
+        // 1 November the first grant ended before it began and the INSERT failed the
+        // `rep_role_dates` CHECK, so the test failed on the date it ran rather than on the rule.
+        const day = async (offset: number): Promise<string> =>
+          (await admin.query<{ d: string }>("SELECT (CURRENT_DATE + $1::int)::text AS d", [offset])).rows[0]!.d;
+        const lapses = await day(15);
+        const endsSoon = await day(4);
+        const afterLapse = await day(45);
+
+        // The caller's own grant lapses in two weeks; the manager's does not lapse.
+        await grant(() => rep, "administrator", () => manager, lapses);
         const theirs = await grant(() => manager, "administrator", () => rep);
 
-        // Ending it today is fine — the caller is still an administrator today.
-        const fine = await call("POST", `/v1/admin/roles/${theirs}/revoke`, { body: { on: "2026-10-20" } });
+        // Ending it before then is fine — the caller is still an administrator on that day.
+        const fine = await call("POST", `/v1/admin/roles/${theirs}/revoke`, { body: { on: endsSoon } });
         expect(fine.status).toBe(200);
 
-        // Ending it in December is not: by then the caller's grant has lapsed too and the
-        // tenant would have nobody who could appoint anyone.
-        // Re-appointed from the day after the first grant ended, so the two do not overlap.
-        const again = await grant(() => manager, "administrator", () => rep, null, "2026-10-20");
-        const res = await call("POST", `/v1/admin/roles/${again}/revoke`, { body: { on: "2026-12-01" } });
+        // Ending it after the caller's grant lapses is not: by then the tenant would have
+        // nobody who could appoint anyone.
+        // Re-appointed from the day the first grant ended, so the two do not overlap.
+        const again = await grant(() => manager, "administrator", () => rep, null, endsSoon);
+        const res = await call("POST", `/v1/admin/roles/${again}/revoke`, { body: { on: afterLapse } });
         expect(res.status).toBe(409);
         expect(res.body.type).toMatch(/\/last-administrator$/);
         expect(res.body.detail).toContain("successor");
