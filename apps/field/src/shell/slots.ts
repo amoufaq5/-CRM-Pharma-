@@ -40,6 +40,23 @@ export interface Takeover extends Slot {
   render(now: number): string;
 }
 
+/**
+ * A number on a tab: unread notices on More, say.
+ *
+ * Attached to a tab by its route PATH rather than registered with the tab, because the area
+ * that has the number is rarely the area that owns the tab — the inbox lives under More, and
+ * More belongs to the settings area. Several badges on one tab add up.
+ */
+export interface TabBadge {
+  readonly id: string;
+  /** The `path` of the tab route this number is shown on, e.g. `/more`. */
+  readonly tabPath: string;
+  /** Zero or null shows nothing: a badge saying 0 is noise, and "not known yet" is not zero. */
+  count(): number | null;
+  /** What a screen reader says, localised — the digit alone means nothing out of context. */
+  label(count: number): string;
+}
+
 export interface Wire {
   readonly id: string;
   wire(root: HTMLElement): void;
@@ -49,6 +66,7 @@ const banners: Banner[] = [];
 const homeSections: HomeSection[] = [];
 const takeovers: Takeover[] = [];
 const wires: Wire[] = [];
+const tabBadges: TabBadge[] = [];
 const beforeRender: (() => void)[] = [];
 
 function addOrdered<T extends Slot>(list: T[], kind: string, item: T): void {
@@ -72,6 +90,11 @@ export function registerTakeover(takeover: Takeover): void {
 export function registerWire(wire: Wire): void {
   if (wires.some((w) => w.id === wire.id)) throw new Error(`shell: wire "${wire.id}" is registered twice`);
   wires.push(wire);
+}
+
+export function registerTabBadge(badge: TabBadge): void {
+  if (tabBadges.some((b) => b.id === badge.id)) throw new Error(`shell: tab badge "${badge.id}" is registered twice`);
+  tabBadges.push(badge);
 }
 
 /**
@@ -100,6 +123,7 @@ export const slots = {
   homeSections: (): readonly HomeSection[] => homeSections,
   takeovers: (): readonly Takeover[] => takeovers,
   wires: (): readonly Wire[] => wires,
+  tabBadges: (): readonly TabBadge[] => tabBadges,
   beforeRender: (): readonly (() => void)[] => beforeRender,
   loginScreen: (): LoginScreen | null => loginScreen,
 };

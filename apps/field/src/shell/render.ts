@@ -146,9 +146,29 @@ function renderTabBar(): string {
     if (tab === undefined) return "";
     const active = route.path === "/" ? path === "/" : path === route.path || path.startsWith(`${route.path}/`);
     return `<a class="tab" href="${href(route.path)}"${active ? ` aria-current="page"` : ""}>
-      <span class="tab-icon" aria-hidden="true">${tab.icon}</span><span class="tab-label">${escapeHtml(tab.label())}</span></a>`;
+      <span class="tab-icon" aria-hidden="true">${tab.icon}</span><span class="tab-label">${escapeHtml(tab.label())}</span>${renderTabBadge(route.path)}</a>`;
   });
   return `<nav class="tabbar" aria-label="${escapeHtml(t("navLabel"))}">${items.join("")}</nav>`;
+}
+
+/**
+ * The badges on one tab, summed. A visible digit and a spoken sentence: the digit is
+ * `aria-hidden` and the sentence is what a screen reader reads, because "3" alone after
+ * "More" says nothing about what there are three of.
+ */
+export function renderTabBadge(tabPath: string): string {
+  const badges = slots.tabBadges().filter((b) => b.tabPath === tabPath);
+  let total = 0;
+  const labels: string[] = [];
+  for (const badge of badges) {
+    const count = badge.count();
+    if (count === null || count <= 0) continue;
+    total += count;
+    labels.push(badge.label(count));
+  }
+  if (total === 0) return "";
+  const shown = total > 99 ? "99+" : String(total);
+  return `<span class="tab-badge" aria-hidden="true">${escapeHtml(shown)}</span><span class="visually-hidden">${escapeHtml(labels.join(", "))}</span>`;
 }
 
 function wireShell(el: HTMLElement): void {

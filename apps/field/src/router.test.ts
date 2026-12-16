@@ -99,4 +99,16 @@ describe("tabs and menu", () => {
     expect(tabs().map((r) => r.path)).toEqual(["/", "/samples", "/more"]);
     expect(menuRoutes().map((r) => r.path)).toEqual(["/config", "/erp"]);
   });
+
+  it("leaves out a menu entry whose visibility says no, and asks again on every call", () => {
+    let manager = false;
+    registerRoute(route("/team", { menu: { order: 5, label: () => "Team", visible: () => manager } }));
+    registerRoute(route("/erp", { menu: { order: 30, label: () => "ERP" } }));
+    expect(menuRoutes().map((r) => r.path)).toEqual(["/erp"]);
+    manager = true;
+    expect(menuRoutes().map((r) => r.path)).toEqual(["/team", "/erp"]);
+    // Hidden from the menu, still reachable by a deep link: the screen says who it is for.
+    manager = false;
+    expect(matchRoute("/team")?.route.path).toBe("/team");
+  });
 });

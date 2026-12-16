@@ -162,9 +162,7 @@ a.chip {
 a.chip[aria-current="true"] { color: #06201f; background: var(--accent); border-color: var(--accent); font-weight: 600; }
 .tag { font-size: .7rem; padding-block: .05rem; padding-inline: .4rem; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); vertical-align: middle; }
 .tag.good { color: var(--ok); border-color: var(--ok); }
-dl.facts { display: grid; grid-template-columns: minmax(6rem, auto) minmax(0, 1fr); gap: .35rem .75rem; margin: 0; }
-dl.facts dt { color: var(--muted); font-size: .85rem; }
-dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+/* dl.facts is shared with the team area and defined once, in its block below. */
 .prewrap { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: 0 .5rem; }
 .lead { font-weight: 600; margin: 0; }
 fieldset.products { border: 1px solid var(--line); border-radius: .5rem; padding-block: .5rem .75rem; padding-inline: .75rem; margin: 0; display: grid; gap: .25rem; min-inline-size: 0; }
@@ -182,3 +180,38 @@ fieldset.products legend { color: var(--muted); font-size: .85rem; padding-inlin
 progress.today-progress { inline-size: 100%; block-size: .6rem; accent-color: var(--accent); }
 .today-line { margin-block: .35rem; }
 #visit-record [data-mode-only][hidden] { display: none; }
+/* ---- team, inbox and administration ---------------------------------------
+   A count on a tab, an unread row, a pair of facts, and a status chip. Logical properties
+   only, so the badge sits at the icon's END corner in both directions. */
+a.tab { position: relative; }
+.tab-badge {
+  position: absolute; inset-block-start: .15rem; inset-inline-start: calc(50% + .45rem);
+  min-inline-size: 1.25rem; block-size: 1.25rem; padding-inline: .3rem; border-radius: 999px;
+  background: var(--bad); color: #2a0606; font-size: .7rem; font-weight: 700; line-height: 1.25rem;
+  text-align: center;
+}
+@media (min-width: 48rem) {
+  .tab-badge { position: static; margin-inline-start: .15rem; }
+}
+.visually-hidden {
+  position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
+ul.list li.unread { border-inline-start: 4px solid var(--accent); }
+ul.list li.unread .name { font-weight: 700; }
+ul.list li a.menu-link .name { color: var(--ink); }
+/* Shared by the visits and team areas, which each wrote one: the label column is at least 6rem
+   (visits) and otherwise as wide as its longest label (team). */
+dl.facts { display: grid; grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr); gap: .35rem .75rem; margin: 0; }
+dl.facts dt { color: var(--muted); font-size: .85rem; }
+dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+/* A status chip is a span; scoped so it does not restyle the visits area's filter links, a.chip. */
+span.chip {
+  display: inline-block; font-size: .72rem; padding-block: .1rem; padding-inline: .5rem;
+  border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-inline-end: .35rem;
+}
+span.chip.good { color: var(--ok); border-color: var(--ok); }
+span.chip.warn { color: var(--warn); border-color: var(--warn); }
+span.chip.error { color: var(--bad); border-color: var(--bad); }
+details.disclose { background: var(--panel); border: 1px solid var(--line); border-radius: .6rem; padding-inline: .85rem; }
+details.disclose > summary { min-block-size: var(--touch); display: flex; align-items: center; cursor: pointer; }

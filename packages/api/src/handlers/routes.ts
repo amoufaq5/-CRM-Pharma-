@@ -183,6 +183,7 @@ import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 
 import { requireAnyRole, requireRole, type Principal } from "../principal.js";
+import { registerDirectoryRoutes } from "./directory.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 
@@ -4153,6 +4154,9 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
       return { status: 200, body };
     },
   });
+
+  // The administrator's directory of reps lives in its own module; see `directory.ts`.
+  registerDirectoryRoutes(router, deps);
 
   return router;
 }

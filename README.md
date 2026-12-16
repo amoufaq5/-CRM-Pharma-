@@ -139,6 +139,7 @@ authorisation on its own.
 | `GET /v1/admin/roles/administrators` | who can configure this tenant — readable by every rep |
 | `POST /v1/admin/roles` | grant a role (**administrator**); never to oneself |
 | `POST /v1/admin/roles/:id/revoke` | end a grant (**administrator**); the grant stays, with an end date |
+| `GET /v1/admin/reps` | every rep with their roles and notification address (**administrator**); `?includeInactive=true` |
 | `PUT /v1/admin/samples/disposal-policy` | the grace period and the promo switch (**compliance**); a **reason is required** and the change is an append-only record |
 | `GET\|POST /v1/admin/notification-endpoints` | where signals are pushed (**administrator**); creating one needs a **reason** and records who |
 | `PATCH /v1/admin/notification-endpoints/:id` | thresholds, or `enabled: false`; a **reason is required** and the change is an append-only record; there is no DELETE, by decision — see the cap below |

@@ -13,6 +13,7 @@ export {
   type RoleHolder,
 } from "./roles.js";
 export { grantRole, revokeRole, type GrantRoleInput, type RevokeRoleInput } from "./grants.js";
+export { repDirectory, type DirectoryEntry, type DirectoryOptions } from "./directory.js";
 export {
   GrantAlreadyRevokedError,
   GrantImmutableError,
