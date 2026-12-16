@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { parseAgentKey } from "../agent.js";
 import { ErpClient, type FetchLike, type TenantCredential } from "../client.js";
 import { generateTypes } from "../codegen.js";
 import { UiSchemaSchema } from "../ui-schema.js";
@@ -29,14 +30,22 @@ async function loadSchema(argv: readonly string[]): Promise<{ schema: unknown; s
   }
 
   const baseUrl = process.env["ERP_BASE_URL"];
-  const tenantId = process.env["ERP_TENANT_ID"];
+  // An ERP agent key (docs/ADR-0002) names its own tenant, so ERP_TENANT_ID may be omitted with
+  // one; `GET /v1/meta/schema` is one of the three non-entity reads the ERP lets an agent make.
+  const agentKey = process.env["ERP_AGENT_KEY"];
+  const named = agentKey !== undefined ? parseAgentKey(agentKey) : null;
+  if (agentKey !== undefined && named === null) throw new Error("ERP_AGENT_KEY is not a well-formed cea_ agent key");
+  const tenantId = process.env["ERP_TENANT_ID"] ?? named?.tenantId;
   const token = process.env["ERP_TOKEN"];
-  if (baseUrl === undefined || tenantId === undefined || token === undefined) {
+  if (baseUrl === undefined || tenantId === undefined || (token === undefined && agentKey === undefined)) {
     throw new Error(
-      "set ERP_BASE_URL, ERP_TENANT_ID and ERP_TOKEN, or pass --from <schema.json>",
+      "set ERP_BASE_URL and ERP_AGENT_KEY (or ERP_TENANT_ID and ERP_TOKEN), or pass --from <schema.json>",
     );
   }
-  const credential: TenantCredential = { token: () => Promise.resolve(token) };
+  const credential: TenantCredential =
+    agentKey !== undefined
+      ? { authorization: () => Promise.resolve({ scheme: "agent_key" as const, key: agentKey }) }
+      : { token: () => Promise.resolve(token as string) };
   const client = new ErpClient({
     baseUrl,
     credential,

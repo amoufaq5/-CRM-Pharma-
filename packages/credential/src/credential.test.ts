@@ -156,3 +156,17 @@ describe("ServiceCredential", () => {
     expect(Object.keys(e)).not.toContain("token");
   });
 });
+
+describe("the isolation rule at mint (docs/ADR-0002)", () => {
+  it.each(["erp_admin", "platform_admin"])("refuses to mint a token carrying %s", async (role) => {
+    const g = generateServiceKeyPair();
+    const credential = new ServiceCredential({
+      signer: LocalEd25519Signer.fromPkcs8Pem(g.privateKeyPem),
+      roles: new StaticServiceRoleSource({ [TENANT]: role }),
+      issuer: "https://crm.example.com/",
+      audience: "crossengin-erp",
+    });
+    await expect(credential.token(TENANT)).rejects.toThrow(ServiceRoleUnavailableError);
+    await expect(credential.token(TENANT)).rejects.toThrow(/refuses to act as/);
+  });
+});

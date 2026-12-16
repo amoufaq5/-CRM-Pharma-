@@ -1,4 +1,6 @@
-import type { TenantCredential } from "@crm/acl";
+import { CRM_REFUSED_ERP_ROLES, type BearerTenantCredential } from "@crm/acl";
+
+import { ServiceRoleUnavailableError } from "./role-source.js";
 
 import type { ServiceRoleSource } from "./role-source.js";
 import type { ServiceKeySigner } from "./signer.js";
@@ -55,7 +57,7 @@ export const DEFAULT_SUBJECT_PREFIX = "crm-service";
  * straight to `ErpClient`. The import is for the compile-time check, not for
  * behaviour.
  */
-export class ServiceCredential implements TenantCredential {
+export class ServiceCredential implements BearerTenantCredential {
   private readonly opts: ServiceCredentialOptions;
   private readonly ttl: number;
   private readonly margin: number;
@@ -113,6 +115,17 @@ export class ServiceCredential implements TenantCredential {
     // Resolved per mint rather than per process: disabling a tenant's row takes
     // effect within one token lifetime, with no restart.
     const resolved = await this.opts.roles.roleFor(tenantId);
+    // THE ISOLATION RULE (docs/ADR-0002). The CRM's ERP identity is never an administrator:
+    // `erp_admin` creates agents, changes tenant settings and approves agents' requests, and a
+    // process that also serves reps must not hold it. Refused at mint rather than by a CHECK on
+    // the row, because a CHECK would also block disabling a row that already holds it (0077).
+    if (CRM_REFUSED_ERP_ROLES.includes(resolved.role)) {
+      throw new ServiceRoleUnavailableError(
+        tenantId,
+        `the configured ERP role ${resolved.role} is one the CRM refuses to act as (CRM_REFUSED_ERP_ROLES); ` +
+          `give the tenant a narrower role, or move it to an ERP agent key`,
+      );
+    }
     const minted = await mintServiceToken(this.opts.signer, {
       issuer: this.opts.issuer,
       audience: this.opts.audience,

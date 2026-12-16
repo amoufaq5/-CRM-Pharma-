@@ -7,7 +7,7 @@
 | **Authors** | amoufaq5 (with AI assistance) |
 | **Reviewers** | amoufaq5 |
 | **Supersedes** | _N/A_ |
-| **Superseded by** | _N/A_ |
+| **Superseded by** | in part (item 10's CRM → ERP credential): `docs/ADR-0002-the-crm-is-an-erp-agent.md` |
 | **Related** | `docs/ERP_INTEGRATION_REPORT.md`; CrossEngin ADR-0002 (Multi-Tenancy Model, *Proposed*), ADR-0078 (operate-runtime serving), ADR-0279 (tenant-scope audit), ADR-0283 (emitter reconciliation) |
 
 ## Context
@@ -254,6 +254,11 @@ Concretely, and these specifics are the decision, not commentary on it:
     ERP. This also sidesteps two ERP constraints: only the **first** JWT scope is read as
     the principal's role, and the JWKS parser accepts **Ed25519 only** — an RS256 IdP
     would not work.
+
+    > **Superseded in part by `docs/ADR-0002-the-crm-is-an-erp-agent.md` (2026-12-16).** The
+    > two tiers stand; the CRM → ERP tier is now an ERP **agent** key per tenant, because the ERP
+    > ships with `--credential-login` and refuses `--jwks-url` beside it. The service-token design
+    > below remains as a non-default option, and the CRM no longer mints as `erp_admin`.
 
     **The credential design (Q8, "recommend the optimum for security") is two-tier:**
 

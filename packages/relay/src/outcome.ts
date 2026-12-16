@@ -1,4 +1,12 @@
-import { ErpError } from "@crm/acl";
+import { AGENT_REFUSAL, ErpError } from "@crm/acl";
+
+import {
+  ApprovalRefusedError,
+  ApprovalUnresolvedError,
+  ApprovedByPersonError,
+  AwaitingApprovalError,
+  ProposalFilingRefusedError,
+} from "./approval.js";
 
 /**
  * What the relay should do with an outbox row after one dispatch attempt.
@@ -14,6 +22,8 @@ export type OutcomeKind =
   | "retry_transient"
   | "retry_ordering"
   | "retry_period"
+  /** A person in the ERP must approve the agent's proposal first (docs/ADR-0002). */
+  | "retry_approval"
   | "dead";
 
 /**
@@ -36,6 +46,11 @@ export const SETTLED_BY = [
   "conflict_status",
   "duplicate_key_text",
   "unrecorded",
+  /**
+   * The ERP refused the CRM's agent this write, the relay filed it as a proposal, and a person
+   * in the ERP approved it — so the ERP ran it as that person (0077, docs/ADR-0002).
+   */
+  "person_approved",
 ] as const;
 export type SettledBy = (typeof SETTLED_BY)[number];
 
@@ -57,7 +72,7 @@ export type Outcome =
       readonly settledBy: SettledBy;
     }
   | {
-      readonly kind: "retry_transient" | "retry_ordering" | "retry_period" | "dead";
+      readonly kind: "retry_transient" | "retry_ordering" | "retry_period" | "retry_approval" | "dead";
       readonly reason: string;
     };
 
@@ -187,6 +202,9 @@ export interface ClassifyInput {
  * document — where retrying forever only hides the problem.
  */
 export function classify(input: ClassifyInput): Outcome {
+  const approval = classifyApproval(input.error);
+  if (approval !== null) return approval;
+
   if (input.error instanceof TargetAlreadyPresentError) {
     return {
       kind: "already_delivered",
@@ -224,6 +242,33 @@ export function classify(input: ClassifyInput): Outcome {
   }
 
   return classifyFailure(input.error, input.isTransition, false);
+}
+
+/** The answers `approval.ts` raises, read here so the relay has one place that maps errors to outcomes. */
+function classifyApproval(error: unknown): Outcome | null {
+  if (error instanceof AwaitingApprovalError) {
+    return {
+      kind: "retry_approval",
+      reason: `${error.message}; a person approves or rejects it at /agent-requests in the ERP`,
+    };
+  }
+  if (error instanceof ApprovedByPersonError) {
+    return {
+      kind: "already_delivered",
+      reason: `${error.message}${error.recordId !== null ? ` (record ${error.recordId})` : ""}`,
+      settledBy: "person_approved",
+    };
+  }
+  if (error instanceof ApprovalRefusedError) {
+    return { kind: "dead", reason: error.message };
+  }
+  if (error instanceof ProposalFilingRefusedError) {
+    return { kind: error.retryable ? "retry_transient" : "dead", reason: error.message };
+  }
+  if (error instanceof ApprovalUnresolvedError) {
+    return { kind: "retry_transient", reason: error.message };
+  }
+  return null;
 }
 
 function classifyFailure(error: unknown, isTransition: boolean, targetConfirmedAbsent: boolean): Outcome {
@@ -310,6 +355,23 @@ function classifyFailure(error: unknown, isTransition: boolean, targetConfirmedA
     // A 404 on a create means the ROUTE is wrong — a slug we got from a stale
     // schema, or an entity this tenant is not served. Retrying cannot fix that.
     return { kind: "dead", reason: "route not found — stale slug or entity not served to this tenant" };
+  }
+
+  // The ERP's agent gate (docs/ADR-0002), when the relay could not answer it with a proposal —
+  // a client with no proposal routes, or a refusal body that did not name the operation. Named
+  // rather than left to the generic 403 below, whose hint ("lacks the required role") sends a
+  // reader to the wrong fix: no role makes an agent's transition automatic.
+  if (err.code === AGENT_REFUSAL.approvalRequired) {
+    return {
+      kind: "dead",
+      reason: `the ERP will not let the CRM's agent do this alone and no proposal could be filed: ${err.detail ?? err.code}`,
+    };
+  }
+  if (err.code === AGENT_REFUSAL.personOnly) {
+    return {
+      kind: "dead",
+      reason: `only a person may do this in the ERP; no agent key can (${err.detail ?? err.code})`,
+    };
   }
 
   if (err.kind === "forbidden") {

@@ -1,3 +1,4 @@
+import { agentApprovalOperation, resolveAgentApproval, type AgentProposalDesk } from "./approval.js";
 import {
   TargetAlreadyPresentError,
   TargetConfirmedAbsentError,
@@ -30,6 +31,12 @@ export interface ErpWriteTarget extends ProbeReader {
     body?: Record<string, unknown>,
     idempotencyKey?: string,
   ): Promise<unknown>;
+  /**
+   * The agent proposal routes (docs/ADR-0002). Optional, because a bearer-token deployment never
+   * meets `agent_approval_required`; `ErpClient` has them, so the deployed relay always can file.
+   */
+  agentProposals?: AgentProposalDesk["agentProposals"];
+  fileAgentProposal?: AgentProposalDesk["fileAgentProposal"];
 }
 
 /**
@@ -177,6 +184,17 @@ export async function dispatch(
       }
     }
   } catch (writeError) {
+    // The ERP's "a person must do this" is not a failure to disambiguate: nothing was written,
+    // by design. It is answered by the proposal it asks for (`approval.ts`).
+    const operationId = agentApprovalOperation(writeError);
+    if (operationId !== null && client.agentProposals !== undefined && client.fileAgentProposal !== undefined) {
+      throw await resolveAgentApproval(
+        { get: client.get.bind(client), agentProposals: client.agentProposals.bind(client), fileAgentProposal: client.fileAgentProposal.bind(client) },
+        row,
+        op,
+        operationId,
+      );
+    }
     throw await disambiguate(client, row, op, writeError);
   }
 }

@@ -26,7 +26,7 @@ cannot do (20 recorded risks; §13 is the important part).
 | `packages/visit/` | Visits and detailing lines. Offline-first, territory-scoped, immutable once final. |
 | `packages/api/` | The HTTP API. JWT auth, one error shape, territory-scoped on every read. |
 | `packages/notify/` | Notifications: the in-app inbox, HMAC-signed webhooks, the dispatcher. |
-| `packages/credential/` | The ERP service credential: Ed25519 signing, the JWKS, the key lifecycle, per-tenant roles. |
+| `packages/credential/` | The ERP credential: per-tenant ERP agent keys (the default, docs/ADR-0002) and the older Ed25519 service token — signing, the JWKS, the key lifecycle, per-tenant roles. |
 | `packages/callplan/` | Cycles, call plans and adherence. Four-eyed approval, frozen once approved. |
 | `packages/sample/` | Sample and promo-material custody: lots, expiry, balances, transfers, counts, the ERP mirror. |
 | `packages/role/` | The administrative roles: dated grants, four eyes, and the guard against locking a tenant out. |
@@ -1096,7 +1096,7 @@ bitten by a fixture that was kinder than reality.
 ## The background process
 
 ```bash
-PGHOST=… PGDATABASE=… PGUSER=… ERP_BASE_URL=… ERP_TOKEN=… pnpm scheduler
+PGHOST=… PGDATABASE=… PGUSER=… ERP_BASE_URL=… ERP_AGENT_KEYS_FILE=… pnpm scheduler
 ```
 
 Long-running by necessity — the same constraint `operate-server` has on the ERP side, since
@@ -1107,9 +1107,10 @@ exactly one ERP table, and widening that for a tenant list would break the allow
 discipline. It also reflects reality — the CRM serves a subset of ERP tenants, with
 scheduling knobs the ERP has no concept of.
 
-It needs a credential for the ERP. In production that is a CRM-minted Ed25519 service
-token; `ERP_TOKEN` is a development-only static credential and the process refuses to start
-with it under `NODE_ENV=production`.
+It needs a credential for the ERP. By default that is one **ERP agent key** per tenant
+(`ERP_AGENT_KEYS_FILE`, docs/ADR-0002); a CRM-minted Ed25519 service token is the older,
+non-default option for an ERP that trusts the CRM's JWKS; `ERP_TOKEN` is a development-only
+static credential and the process refuses to start with it under `NODE_ENV=production`.
 
 ## When the ERP deletes a tenant, this CRM stops
 
@@ -1422,7 +1423,22 @@ subsystem exists to make impossible. A migration is not an exception to that.
 PGUSER=… PGHOST=… ./scripts/verify-live-erp.sh
 ```
 
-Boots a real `operate-server` over a real Postgres, points it at the CRM's own JWKS, and
+**As the ERP ships, since docs/ADR-0002.** Boots a real `operate-server` with the shipped
+compose's flags (`--credential-login`, `--agent-admin-role`, the shipped JWT issuer and audience;
+the AI, FX-rate and agent-run flags are left out), provisions a tenant, an ERP administrator and
+the CRM's agent through the ERP's own routes, and drives the CRM's shipped dist and scheduler
+binary at it as that agent: the credential from `ERP_AGENT_KEYS_FILE`, every read, the isolation
+rule on the wire (a rep's token is refused by the ERP), proposals for writes the agent may not
+make alone, a grant, a suspension. `LIVE_RECAPTURE_BASELINE=1` also recaptures
+`packages/acl/schema/baseline.json` from that ERP. It also proves the shipped ERP refuses the
+older arrangement.
+
+Everything below this paragraph describes **`scripts/verify-live-erp-service-token.sh`**, the gate
+that used to live at this path: it boots the ERP with `--jwks-url` trusting the CRM's own key
+set, which a shipped ERP refuses, and it has not been re-run since the CRM stopped minting as
+`erp_admin`. Its figures are as of its last run.
+
+That gate boots a real `operate-server` over a real Postgres, points it at the CRM's own JWKS, and
 runs **141 driver checks** plus the shell's own: 90 through the shipped `dist` of `@crm/acl`, `@crm/credential` and
 `@crm/relay` as a library, and 51 through the CRM's own `api` and `scheduler` **binaries**,
 started as processes exactly as `deploy/docker-compose.yml` starts them. One of those is a real
@@ -1443,7 +1459,7 @@ would name a commit that is not what ran) and warning when the checkout is behin
 `origin/main` (freshness needs a fetch this gate must not require). It is currently eleven
 commits behind, which it now says out loud every run.
 
-What it pins, beyond the handshake: all 51 declared slugs route and the naive pluraliser
+What it pins, beyond the handshake: all 51 declared slugs (54 since the ERP added three bank entities) route and the naive pluraliser
 really is naive (`/v1/opportunitys` serves, `/v1/opportunities` 404s); an unknown filter is
 **silently ignored** and a non-sortable sort **silently falls back**, each with a control
 proving the test could have failed; `baseline.json` is byte-identical to the live schema;
@@ -1484,9 +1500,19 @@ every request it is given and has no memory to replay from.
 
 ## The ERP credential
 
-The CRM signs its own ERP-facing token. Two tiers that never mix (ADR-0001 item 10): any
-OIDC provider for humans into the CRM (RS256 is fine — that token never reaches the ERP),
-and a short-lived Ed25519 service token per tenant for the CRM into the ERP.
+Two tiers that never mix (ADR-0001 item 10): any OIDC provider for humans into the CRM
+(RS256 is fine — that token never reaches the ERP, and the API holds no ERP credential at all),
+and, for the CRM into the ERP, **one ERP agent per company** (docs/ADR-0002). The ERP ships with
+`--credential-login`, which it refuses beside `--jwks-url`, so the older arrangement below cannot
+be configured against a shipped ERP. An ERP administrator creates the agent with narrow roles —
+never `erp_admin` or `platform_admin`, which the CRM refuses — and the scheduler reads its
+`cea_…` key from `ERP_AGENT_KEYS_FILE`. Reads are automatic for an agent; a create needs the
+company's grant or a person's approval, which the relay requests for it in the ERP
+(`POST /v1/agent/proposals`) and waits for; a transition always needs a person.
+`deploy/README.md` has the per-company steps.
+
+**The older path** — the CRM signing its own short-lived Ed25519 token per tenant — is kept for
+an ERP deliberately run without credential login, and is not the default:
 
 ```bash
 pnpm key generate          # prints the private PEM once, publishes the public half
@@ -1495,10 +1521,10 @@ pnpm key list
 pnpm key kid-of < key.pem  # which kid a PEM signs under
 ```
 
-The ERP is pointed at `https://<host>/.well-known/jwks.json` with a matching `--jwt-issuer`
-and `--jwt-audience`. Only the scheduler holds the signing key; the API publishes the JWKS
-from the database and has no private key at all, so it could not mint a token if it were
-compromised. `deploy/README.md` has the rotation procedure.
+On that path the ERP is pointed at `https://<host>/.well-known/jwks.json` with a matching
+`--jwt-issuer` and `--jwt-audience`. Only the scheduler holds the signing key; the API publishes
+the JWKS from the database and has no private key at all. The CRM refuses to mint as
+`erp_admin` or `platform_admin` on this path too.
 
 ## Deploying
 
@@ -1553,8 +1579,10 @@ pnpm db:migrate:verify   # the five properties above, against a throwaway databa
 ```
 
 **Two long-running processes, as on the ERP side.** The API is stateless and scales
-freely. The scheduler is multi-instance-safe but one is enough. **It needs a signing key in
-production, and with one it works** — this paragraph used to say it "currently refuses to
+freely. The scheduler is multi-instance-safe but one is enough. **It needs an ERP agent key per
+tenant in production** (docs/ADR-0002; verified against the ERP as it ships by
+`scripts/verify-live-erp.sh`). On the older service-token path it needs a signing key, and with
+one it works — this paragraph used to say it "currently refuses to
 start, because its ERP credential is not built", which was false and is the kind of false
 sentence an operator acts on by not deploying: with `CRM_SIGNING_KEY_FILE` set it boots,
 mints short-lived per-tenant Ed25519 service JWTs under the role in

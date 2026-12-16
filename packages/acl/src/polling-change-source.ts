@@ -22,7 +22,7 @@ export interface PollingChangeSourceOptions {
  * comment used to assert it always could: "every entity carries `updated_at` from the
  * `auditable` trait, and `?updated_at[gte]=` is accepted because reference and lifecycle
  * fields are filterable by default". Checked against a real `operate-server` serving
- * `pack-erp-core`, both halves are false — 0 of 51 entities declare `updated_at` and 0
+ * `pack-erp-core`, both halves are false — 0 of 54 entities declare `updated_at` and 0
  * have it filterable, because `buildUiSchema` reads the manifest's `fields` and not
  * `resolvedFields`, so a trait's columns never appear. See `change-source.ts`.
  *

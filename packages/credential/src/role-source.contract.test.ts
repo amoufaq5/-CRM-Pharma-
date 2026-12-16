@@ -30,9 +30,10 @@ describe("the per-tenant ERP service role", () => {
   ): Promise<unknown> =>
     withTenantContext(fixture, tenantId, (tx) =>
       tx.query(
-        `INSERT INTO crm.erp_service_principal (tenant_id, erp_role, subject, enabled)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (tenant_id) DO UPDATE SET erp_role = $2, subject = $3, enabled = $4`,
+        `INSERT INTO crm.erp_service_principal (tenant_id, credential, erp_role, subject, enabled, agent_id)
+         VALUES ($1, 'service_token', $2, $3, $4, NULL)
+         ON CONFLICT (tenant_id) DO UPDATE
+           SET credential = 'service_token', agent_id = NULL, erp_role = $2, subject = $3, enabled = $4`,
         [tenantId, role, opts.subject ?? null, opts.enabled ?? true],
       ),
     );
@@ -127,6 +128,57 @@ describe("the per-tenant ERP service role", () => {
         await seed(TENANT_A, role);
         expect((await new PostgresServiceRoleSource({ pool }).roleFor(TENANT_A)).role).toBe(role);
       }
+    });
+  });
+
+  /**
+   * 0077: the credential a tenant uses is its row's, and the agent is the default. The CHECK
+   * pairs each credential with its columns, so neither half-configured shape can be stored.
+   */
+  describe("the agent-key row (0077)", () => {
+    const AGENT = "66666666-6666-4666-8666-666666666666";
+    const raw = (tenantId: string, sql: string, params: unknown[]): Promise<unknown> =>
+      withTenantContext(fixture, tenantId, (tx) => tx.query(sql, params));
+
+    it("resolves an agent row to the pinned agent, and refuses it a service-token role", async () => {
+      await raw(TENANT_A, "INSERT INTO crm.erp_service_principal (tenant_id, agent_id) VALUES ($1, $2)", [
+        TENANT_A,
+        AGENT,
+      ]);
+      const source = new PostgresServiceRoleSource({ pool });
+      expect(await source.principalFor(TENANT_A)).toEqual({ credential: "agent_key", agentId: AGENT });
+      await expect(source.roleFor(TENANT_A)).rejects.toThrow(/agent key/);
+    });
+
+    it("makes a new row an agent row by default, so an old-style role insert is refused", async () => {
+      // The pre-0077 shape: a role and nothing else. With the default now `agent_key` it names
+      // no agent and carries a role, which the CHECK refuses rather than half-storing.
+      await expect(
+        raw(TENANT_A, "INSERT INTO crm.erp_service_principal (tenant_id, erp_role) VALUES ($1, 'controller')", [TENANT_A]),
+      ).rejects.toThrow(/erp_service_principal_credential_shape/);
+    });
+
+    it("refuses an agent row with a role, and a service-token row with an agent", async () => {
+      await expect(
+        raw(
+          TENANT_A,
+          "INSERT INTO crm.erp_service_principal (tenant_id, credential, agent_id, erp_role) VALUES ($1, 'agent_key', $2, 'controller')",
+          [TENANT_A, AGENT],
+        ),
+      ).rejects.toThrow(/credential_shape/);
+      await expect(
+        raw(
+          TENANT_A,
+          "INSERT INTO crm.erp_service_principal (tenant_id, credential, agent_id, erp_role) VALUES ($1, 'service_token', $2, 'controller')",
+          [TENANT_A, AGENT],
+        ),
+      ).rejects.toThrow(/credential_shape/);
+    });
+
+    it("can still disable a row that holds erp_admin — the reason 0077 refuses it at mint, not by CHECK", async () => {
+      await seed(TENANT_A, "erp_admin");
+      await raw(TENANT_A, "UPDATE crm.erp_service_principal SET enabled = false WHERE tenant_id = $1", [TENANT_A]);
+      await expect(new PostgresServiceRoleSource({ pool }).roleFor(TENANT_A)).rejects.toThrow(/disabled/);
     });
   });
 

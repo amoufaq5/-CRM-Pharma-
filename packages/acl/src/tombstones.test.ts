@@ -199,3 +199,14 @@ describe("readTenantDeletionVerdict", () => {
     expect(asked).toEqual([TENANT]);
   });
 });
+
+describe("an agent key and the tombstones route (docs/ADR-0002)", () => {
+  it("reads agent_person_only as a capability an agent does not have, not a missing role", () => {
+    const v = classifyTombstoneRefusal(
+      new ErpError("forbidden", 403, "agent_person_only", "this operation is not an entity route", null),
+    );
+    expect(v.verdict).toBe("unknown");
+    expect(v.verdict === "unknown" ? v.detail : "").toMatch(/as an agent/);
+    expect(v.verdict === "unknown" ? v.detail : "").not.toMatch(/tenant-tombstone-read-role/);
+  });
+});

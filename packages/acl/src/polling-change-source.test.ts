@@ -83,7 +83,7 @@ describe("PollingChangeSource", () => {
    *
    * These six tests passed for the life of the project against a hand-written fixture
    * that declared `updated_at` filterable and sortable. A real `operate-server` serving
-   * `pack-erp-core` declares it on none of its 51 entities, so the code under test threw
+   * `pack-erp-core` declares it on none of its 54 entities, so the code under test threw
    * `UnsupportedFilterError` for every entity while its suite was green.
    */
   describe("against a server that does not publish updated_at", () => {

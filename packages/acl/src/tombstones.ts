@@ -150,8 +150,16 @@ export function classifyTombstonePayload(tenantId: string, body: unknown): Tenan
  */
 export function classifyTombstoneRefusal(err: unknown): TenantDeletionVerdict {
   if (err instanceof ErpError) {
+    // An ERP AGENT KEY (docs/ADR-0002) can never read this route: it is a platform route, and
+    // the ERP's autonomy gate answers every non-entity route `agent_person_only` for an agent,
+    // whatever its roles. Named separately from the role 403 because the remedy differs — no
+    // `--tenant-tombstone-read-role` grant fixes it, so the deletion watch is simply not
+    // available to an agent-key tenant, and this deployment must hear that rather than a hint
+    // to add a role.
     const because =
-      err.status === 403
+      err.status === 403 && err.code === "agent_person_only"
+        ? "the CRM reaches the ERP as an agent, and an agent may not read platform routes (agent_person_only), so this deployment cannot watch for tenant deletion this way"
+        : err.status === 403
         ? "the ERP refused the read: this role is not in --tenant-tombstone-read-role, so this deployment is not watching"
         : err.status === 404
           ? "the ERP has no tombstones route: it is not running --tenant-deletion-routes"

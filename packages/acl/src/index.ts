@@ -39,14 +39,34 @@ export {
   type FetchLike,
   type ListOptions,
   type ListPage,
+  type AgentIdentityEvent,
+  type AuthorizingTenantCredential,
+  type BearerTenantCredential,
   type TenantCredential,
 } from "./client.js";
+export {
+  AGENT_KEY_PREFIX,
+  AGENT_REFUSAL,
+  AgentIdentityRefusedError,
+  CRM_REFUSED_ERP_ROLES,
+  CredentialRoutingError,
+  checkAgentIdentity,
+  parseAgentKey,
+  parseAgentProposal,
+  parseAgentSelf,
+  type AgentKeyIdentity,
+  type AgentProposal,
+  type AgentProposalRequest,
+  type AgentProposalStatus,
+  type AgentSelf,
+  type ErpAuthorization,
+} from "./agent.js";
 export { PollingChangeSource, type PollingChangeSourceOptions } from "./polling-change-source.js";
 export { generateTypes, type CodegenResult } from "./codegen.js";
 
 /**
  * The generated ERP types. Captured from a live `operate-server` serving `pack-erp-core`
- * (51 entities) — re-exported because they were unreachable from this package until now,
+ * (54 entities) — re-exported because they were unreachable from this package until now,
  * which is why `@crm/expense` and `@crm/sample` still type their ERP payloads by hand.
  */
 export * from "./generated/erp.js";

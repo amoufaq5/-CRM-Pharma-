@@ -203,6 +203,17 @@ delete, no optimistic-concurrency `version`, no e-signature anywhere in the ERP 
 
 ## 3. Authentication and authorization
 
+> **Superseded in part, 2026-12-16 (docs/ADR-0002).** This section describes the ERP as it was
+> surveyed. The ERP now ships with `--credential-login` (it **issues** session tokens for its own
+> people) and refuses `--jwks-url` beside it, and it has **agents** (CrossEngin ADR-0501/0502):
+> non-human identities an ERP administrator creates, each with its own roles and a
+> `cea_<tenant>_<agent>_<secret>` key sent as `x-api-key`. Reads are automatic for an agent,
+> creates and updates need a per-`Entity.action` grant or a person's approval of a proposal
+> (`POST /v1/agent/proposals`), and deletes, transitions and non-entity routes always need a
+> person. The CRM reaches the ERP as one such agent per tenant; see ADR-0002 for the operation
+> table and `scripts/verify-live-erp.sh` for the live evidence. "CrossEngin issues no tokens" and
+> "two credential shapes" below are no longer true.
+
 ### Identity provider
 
 **There is none, and there is no login endpoint.** This is the most consequential

@@ -1,5 +1,12 @@
 # Live ERP verification
 
+> **2026-12-16: the gate at `./scripts/verify-live-erp.sh` is now a different gate** — it boots
+> the ERP the way it ships (`--credential-login`, agents) and drives the CRM as an ERP agent
+> (docs/ADR-0002); see the last section of this file. Every section until then describes the
+> older JWKS/service-token gate, now `./scripts/verify-live-erp-service-token.sh`, which a shipped
+> ERP cannot be configured for and which was not re-run. "Reproduce with" lines below name the old
+> path as it was.
+
 ADR-0001's open table carried one question that invalidated the standing of
 everything else in the CRM→ERP path:
 
@@ -4510,3 +4517,60 @@ unexecuted, which is the part worth writing down rather than leaving for somebod
 
 And the stable error code is still the ERP's to offer. With one, the regex could go entirely
 rather than remaining as a fallback that now, at least, counts itself.
+
+## 2026-12-16 — the CRM as an ERP agent, against the ERP as it ships
+
+*`./scripts/verify-live-erp.sh` (rewritten), CrossEngin `1dcc386` (its dist built from `cb87a3c`;
+the later commit changes no non-test source), PostgreSQL 16.15. 37 driver checks plus the shell's
+own, 0 failures. docs/ADR-0002 is the decision.*
+
+**Why the gate had to change.** The ERP's shipped compose runs `--credential-login`, and its CLI
+refuses `--jwks-url` beside it. The gate shows it: it boots the ERP with both and the process exits
+naming them "mutually exclusive". So the arrangement every section above verified cannot be set up
+against the ERP as shipped.
+
+**How the ERP is booted.** The shipped compose's `api` command, minus `--ai-design*`,
+`--require-design-review`, `--design-review-role`, `--ai-max-*`, `--record-import`,
+`--unusual-entries-*`, `--fx-rates-source ecb` and `--agent-runs` (a model provider or the network,
+and nothing the CRM calls). Secrets generated per run. As the cluster superuser, not the shipped
+`crossengin_app` role.
+
+**What is provisioned, through the ERP's own routes.** A tenant (`POST /v1/platform/tenants` with
+the bootstrap api-key) and its starter chart; an ERP person with `erp_admin` plus the roles the
+agent will hold, a password and a session (`/v1/auth/token`); the CRM's agent
+(`erp_viewer` + `warehouse_clerk`, `erp_accountant`, no automatic writes); and a control agent
+holding `erp_admin`. On the CRM side, one `crm.erp_service_principal` row,
+`credential = 'agent_key'`, pinned to the agent's id — and the same row refusing an `erp_role`
+(`erp_service_principal_credential_shape`).
+
+**What was measured.**
+
+| | result |
+|---|---|
+| credential built from `ERP_AGENT_KEYS_FILE` alone | `per_tenant`, no signing key, identities by id only |
+| `GET /v1/agent/self` | the pinned agent, roles `erp_viewer, warehouse_clerk, erp_accountant` |
+| `GET /v1/meta/schema` as the agent | 54 entities; byte-identical to the recaptured baseline |
+| Item / Warehouse / Account / Employee list | all served |
+| `Item.standard_cost`, `Employee.work_email` | redacted for the agent, present for the admin |
+| headers the CRM sent (9 requests) | `x-api-key` on every one, `authorization` on none |
+| a CRM rep's login token at `/v1/items` | **401**; the agent key on the same path 200 |
+| the agent key with another tenant's `x-tenant-id` | 401 `tenant_mismatch` |
+| `/v1/admin/agents` as the agent | 403 `agent_person_only` |
+| an agent holding `erp_admin` | refused by the CRM after one request (`/v1/agent/self`) |
+| StockMovement create, no grant | one proposal filed, nothing written, no second proposal on retry |
+| …approved by the person | record exists, `created_by` = the person; row `delivered`, `settled_by = read_back` |
+| …a second one rejected with a note | row `dead`, reason names the rejection and the note |
+| …with `StockMovement.create` granted | `delivered`, `settled_by = accepted`, no proposal |
+| Expense reimburse | proposal; person approves; expense `reimbursed`; row `settled_by = person_approved` |
+| Expense create as the CRM builds it | proposal; person approves; **the ERP refuses it `lifecycle_state_not_initial`**; row dead-letters with that reason |
+| agent suspended | the CRM refuses with "suspended or revoked" |
+| scheduler binary, `NODE_ENV=production`, only `ERP_AGENT_KEYS_FILE` | boots, logs its agent identity, refreshes a snapshot; the key's secret appears in none of its output |
+| retention vocabulary vs the ERP's source | unchanged |
+| ERP checkout | untouched |
+
+**The finding.** The CRM's expense posting creates an `Expense` already in `approved`; the ERP
+now permits a create only in a lifecycle's initial state (CrossEngin ADR-0419). Pre-existing, on
+any credential, and an owner decision (ADR-0002, "Known defect").
+
+**Not proven here.** The older service-token gate (not re-run). The ERP's confined database role.
+More than one tenant or scheduler. The `update` path through a proposal (unit-tested only).

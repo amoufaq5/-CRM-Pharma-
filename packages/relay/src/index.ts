@@ -1,4 +1,5 @@
 export {
+  APPROVAL_BACKOFF,
   ORDERING_BACKOFF,
   PERIOD_BACKOFF,
   TRANSIENT_BACKOFF,
@@ -39,6 +40,13 @@ export {
   // had to spell it.
   type OutboxState,
 } from "./store.js";
+export {
+  agentApprovalOperation,
+  findRowProposal,
+  proposalMarker,
+  proposalRequestFor,
+  type AgentProposalDesk,
+} from "./approval.js";
 export { OutboxRelay, type RelayEvent, type RelayOptions, type RelayResult } from "./relay.js";
 export {
   DeadLetterNotFoundError,

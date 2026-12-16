@@ -34,7 +34,10 @@ export {
 export {
   PostgresServiceRoleSource,
   ServiceRoleUnavailableError,
+  StaticAgentPrincipalSource,
   StaticServiceRoleSource,
+  type ErpPrincipalSource,
+  type ResolvedErpPrincipal,
   type PostgresServiceRoleSourceOptions,
   type ResolvedServiceRole,
   type ServiceRoleSource,
@@ -64,4 +67,13 @@ export {
   type BuiltCredential,
   type CredentialConfig,
   type EnvLike,
+  type SigningConfig,
 } from "./boot.js";
+export {
+  AgentKeyConfigError,
+  AgentKeyUnavailableError,
+  TenantErpCredential,
+  parseAgentKeys,
+  type AgentKeyEntry,
+  type TenantErpCredentialOptions,
+} from "./agent-key.js";

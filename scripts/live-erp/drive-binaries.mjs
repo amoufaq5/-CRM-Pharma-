@@ -55,7 +55,9 @@ const ISSUER = process.env["LIVE_JWT_ISSUER"];
 const AUDIENCE = process.env["LIVE_JWT_AUDIENCE"];
 const KEY_PEM = process.env["LIVE_KEY_PEM"];
 const KID = process.env["LIVE_KID"];
-const ERP_ROLE = process.env["LIVE_ERP_ROLE"] ?? "erp_admin";
+// Set by scripts/verify-live-erp-service-token.sh, which refuses an administrator role.
+const ERP_ROLE = process.env["LIVE_ERP_ROLE"];
+if (ERP_ROLE === undefined || ERP_ROLE === "") throw new Error("LIVE_ERP_ROLE must be set");
 
 const STATE = `${WORK}/binaries.json`;
 

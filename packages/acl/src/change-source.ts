@@ -14,7 +14,7 @@
  * POLLING INCREMENTALLY IS NOT ALWAYS POSSIBLE, and the comment that used to stand here
  * said it always was. It claimed every entity carries `updated_at` from the `auditable`
  * trait and the list API accepts `?updated_at[gte]=`. Measured against a real
- * `operate-server` serving `pack-erp-core`: **0 of 51 entities declare `updated_at` in
+ * `operate-server` serving `pack-erp-core`: **0 of 54 entities declare `updated_at` in
  * the served schema and 0 have it in `filterableFields`**. The column exists on every
  * record — the trait really does add it — but `buildUiSchema` reads the manifest's own
  * `fields` rather than `resolvedFields`, so the trait's columns are never declared, and

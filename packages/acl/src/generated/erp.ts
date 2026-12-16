@@ -8,7 +8,7 @@
 // ignored rather than rejected, and a non-sortable sort quietly falls back to the
 // view's default. Each failure is invisible and widens the result set.
 
-export const SCHEMA_SHA256 = "a59672dfac08e7ad5f19c68fe5816459ff7391ea84df057fb48af5a368b6cc90";
+export const SCHEMA_SHA256 = "e9fd6ddedd80341872848d4318c11d61ec686d300c228a34fef0aa933dcf91d6";
 
 /** Account — Sales & CRM. Served at `/v1/accounts`. */
 export interface Account {
@@ -18,7 +18,7 @@ export interface Account {
   readonly status: "prospect" | "active" | "suspended" | "churned"; // server-defaulted on create
   readonly industry?: string;
   readonly website?: string;
-  readonly billing_email: string;
+  readonly billing_email: string; // classification: pii
   readonly country?: string;
 }
 
@@ -34,6 +34,30 @@ export interface AccountingBook {
   readonly is_active: boolean; // server-defaulted on create
 }
 
+/** Bank Account — Finance. Served at `/v1/bank-accounts`. */
+export interface BankAccount {
+  readonly id: string;
+  readonly name: string; // unique
+  readonly currency: string; // server-defaulted on create
+  readonly account_identifier?: string; // classification: commercial_sensitive
+  readonly ledger_account_id?: string; // -> LedgerAccount
+  readonly is_active: boolean; // server-defaulted on create
+}
+
+/** Bank Statement Line — Finance. Served at `/v1/bank-statement-lines`. */
+export interface BankStatementLine {
+  readonly id: string;
+  readonly bank_account_id: string; // -> BankAccount
+  readonly external_id: string; // unique
+  readonly booking_date: string;
+  readonly value_date?: string;
+  readonly amount: string | number;
+  readonly currency: string; // server-defaulted on create
+  readonly description?: string;
+  readonly counterparty?: string; // classification: pii
+  readonly reference?: string;
+}
+
 /** Bill — Finance. Served at `/v1/bills`. */
 export interface Bill {
   readonly id: string;
@@ -42,12 +66,14 @@ export interface Bill {
   readonly purchase_order_id?: string; // -> PurchaseOrder
   readonly bill_date: string;
   readonly due_date: string;
-  readonly state: "draft" | "approved" | "paid" | "overdue" | "void"; // server-defaulted on create
+  readonly state: "draft" | "approved" | "paid" | "overdue" | "void"; // server-generated (sequence); server-defaulted on create
   readonly subtotal: string | number; // server-defaulted on create
   readonly tax_total: string | number; // server-defaulted on create
   readonly total: string | number; // server-defaulted on create
   readonly currency: string; // server-defaulted on create
-  readonly booking_rate?: string | number;
+  readonly withholding_total?: string | number; // server-generated (sequence)
+  readonly paid_at?: string; // server-generated (sequence)
+  readonly booking_rate?: string | number; // server-generated (sequence)
 }
 
 /** Bill Line — Finance. Served at `/v1/bill-lines`. */
@@ -60,6 +86,7 @@ export interface BillLine {
   readonly unit_price: string | number;
   readonly amount: string | number; // server-defaulted on create
   readonly tax_code_id?: string; // -> TaxCode
+  readonly purchase_order_line_id?: string; // -> PurchaseOrderLine
 }
 
 /** Bill Of Materials — Manufacturing. Served at `/v1/bill-of-materialss`. */
@@ -86,11 +113,11 @@ export interface BomLine {
 export interface Contact {
   readonly id: string;
   readonly account_id: string; // -> Account
-  readonly given_name: string;
-  readonly family_name: string;
+  readonly given_name: string; // classification: pii
+  readonly family_name: string; // classification: pii
   readonly title?: string;
-  readonly email: string;
-  readonly phone?: string;
+  readonly email: string; // classification: pii
+  readonly phone?: string; // classification: pii
   readonly is_primary: boolean; // server-defaulted on create
 }
 
@@ -130,8 +157,8 @@ export interface Department {
 export interface Employee {
   readonly id: string;
   readonly employee_number: string; // unique
-  readonly given_name: string;
-  readonly family_name: string;
+  readonly given_name: string; // classification: pii
+  readonly family_name: string; // classification: pii
   readonly work_email: string; // classification: pii
   readonly personal_email?: string; // classification: pii
   readonly phone?: string; // classification: pii
@@ -166,7 +193,7 @@ export interface Expense {
   readonly category: "travel" | "meals" | "lodging" | "supplies" | "software" | "training" | "other"; // server-defaulted on create
   readonly amount: string | number;
   readonly currency: string; // server-defaulted on create
-  readonly state: "draft" | "submitted" | "approved" | "reimbursed" | "rejected"; // server-defaulted on create
+  readonly state: "draft" | "submitted" | "approved" | "reimbursed" | "rejected"; // server-generated (sequence); server-defaulted on create
   readonly incurred_on: string;
   readonly description?: string;
   readonly receipt?: string;
@@ -180,9 +207,9 @@ export interface FiscalPeriod {
   readonly name: string;
   readonly start_date: string;
   readonly end_date: string;
-  readonly status: "open" | "closing" | "closed" | "locked"; // server-defaulted on create
+  readonly status: "open" | "closing" | "closed" | "locked"; // server-generated (sequence); server-defaulted on create
   readonly is_adjustment: boolean; // server-defaulted on create
-  readonly closed_at?: string;
+  readonly closed_at?: string; // server-generated (sequence)
 }
 
 /** Fiscal Year — Accounting & GL. Served at `/v1/fiscal-years`. */
@@ -207,7 +234,7 @@ export interface FixedAsset {
   readonly depreciation_method: "straight_line" | "declining_balance" | "units_of_production" | "none"; // server-defaulted on create
   readonly useful_life_months?: string | number;
   readonly salvage_value?: string | number; // classification: commercial_sensitive
-  readonly state: "in_service" | "under_maintenance" | "retired" | "disposed"; // server-defaulted on create
+  readonly state: "in_service" | "under_maintenance" | "retired" | "disposed"; // server-generated (sequence); server-defaulted on create
 }
 
 /** Goods Receipt — Procurement. Served at `/v1/goods-receipts`. */
@@ -227,19 +254,19 @@ export interface Invoice {
   readonly id: string;
   readonly account_id: string; // -> Account
   readonly invoice_number: string; // server-generated (sequence); server-defaulted on create; unique
-  readonly state: "draft" | "sent" | "paid" | "overdue" | "void"; // server-defaulted on create
+  readonly state: "draft" | "sent" | "paid" | "overdue" | "void"; // server-generated (sequence); server-defaulted on create
   readonly document_type: "invoice" | "credit_note"; // server-defaulted on create
   readonly credit_note_of?: string; // -> Invoice
   readonly currency: string; // server-defaulted on create
-  readonly booking_rate?: string | number;
+  readonly booking_rate?: string | number; // server-generated (sequence)
   readonly subtotal: string | number; // server-defaulted on create
   readonly tax_total: string | number; // server-defaulted on create
   readonly total: string | number; // server-defaulted on create
-  readonly withholding_total?: string | number;
+  readonly withholding_total?: string | number; // server-generated (sequence)
   readonly issue_date: string;
   readonly due_date: string;
   readonly sent_at?: string;
-  readonly paid_at?: string;
+  readonly paid_at?: string; // server-generated (sequence)
   readonly credit_amount?: string | number;
   readonly notes?: string;
 }
@@ -285,7 +312,7 @@ export interface JournalEntry {
   readonly book_id?: string; // -> AccountingBook
   readonly fiscal_period_id?: string; // -> FiscalPeriod
   readonly source: "manual" | "invoice" | "bill" | "payment" | "payroll" | "fx_revaluation" | "depreciation" | "system"; // server-defaulted on create
-  readonly state: "draft" | "posted" | "reversed"; // server-defaulted on create
+  readonly state: "draft" | "posted" | "reversed"; // server-generated (sequence); server-defaulted on create
   readonly memo?: string;
   readonly posted_at?: string;
 }
@@ -313,7 +340,7 @@ export interface Lead {
   readonly email?: string; // classification: pii
   readonly phone?: string; // classification: pii
   readonly source: "web" | "referral" | "event" | "outbound" | "partner" | "other"; // server-defaulted on create
-  readonly state: "new" | "working" | "qualified" | "converted" | "disqualified"; // server-defaulted on create
+  readonly state: "new" | "working" | "qualified" | "converted" | "disqualified"; // server-generated (sequence); server-defaulted on create
   readonly owner_id?: string; // -> Employee
   readonly estimated_value?: string | number; // classification: commercial_sensitive
   readonly notes?: string;
@@ -328,7 +355,7 @@ export interface LeaveRequest {
   readonly start_date: string;
   readonly end_date: string;
   readonly days: string | number;
-  readonly state: "draft" | "submitted" | "approved" | "rejected" | "cancelled"; // server-defaulted on create
+  readonly state: "draft" | "submitted" | "approved" | "rejected" | "cancelled"; // server-generated (sequence); server-defaulted on create
   readonly reason?: string;
 }
 
@@ -350,7 +377,7 @@ export interface MaintenanceOrder {
   readonly fixed_asset_id: string; // -> FixedAsset
   readonly assignee_id?: string; // -> Employee
   readonly kind: "preventive" | "corrective" | "inspection" | "calibration"; // server-defaulted on create
-  readonly state: "requested" | "scheduled" | "in_progress" | "completed" | "cancelled"; // server-defaulted on create
+  readonly state: "requested" | "scheduled" | "in_progress" | "completed" | "cancelled"; // server-generated (sequence); server-defaulted on create
   readonly scheduled_date?: string;
   readonly completed_at?: string;
   readonly cost?: string | number; // classification: commercial_sensitive
@@ -366,7 +393,7 @@ export interface Opportunity {
   readonly amount: string | number; // classification: commercial_sensitive; server-defaulted on create
   readonly currency: string; // server-defaulted on create
   readonly probability_pct: string | number; // server-defaulted on create
-  readonly stage: "prospecting" | "qualification" | "proposal" | "negotiation" | "won" | "lost"; // server-defaulted on create
+  readonly stage: "prospecting" | "qualification" | "proposal" | "negotiation" | "won" | "lost"; // server-generated (sequence); server-defaulted on create
   readonly expected_close_date?: string;
   readonly lost_reason?: string;
 }
@@ -382,11 +409,21 @@ export interface Payment {
   readonly bill_id?: string; // -> Bill
   readonly amount: string | number;
   readonly cash_amount?: string | number;
+  readonly fee_amount?: string | number;
   readonly currency: string; // server-defaulted on create
-  readonly state: "draft" | "pending" | "completed" | "failed" | "refunded"; // server-defaulted on create
+  readonly state: "draft" | "pending" | "completed" | "failed" | "refunded"; // server-generated (sequence); server-defaulted on create
   readonly paid_at?: string;
   readonly reference?: string;
   readonly bank_reference?: string; // classification: commercial_sensitive
+  readonly bank_statement_line_id?: string; // -> BankStatementLine
+}
+
+/** Payment Bank Line — Finance. Served at `/v1/payment-bank-lines`. */
+export interface PaymentBankLine {
+  readonly id: string;
+  readonly payment_id: string; // -> Payment
+  readonly bank_statement_line_id: string; // -> BankStatementLine; unique
+  readonly amount: string | number;
 }
 
 /** Position — Human Resources. Served at `/v1/positions`. */
@@ -427,7 +464,7 @@ export interface Project {
   readonly name: string;
   readonly account_id?: string; // -> Account
   readonly manager_id?: string; // -> Employee
-  readonly state: "planning" | "active" | "on_hold" | "completed" | "cancelled"; // server-defaulted on create
+  readonly state: "planning" | "active" | "on_hold" | "completed" | "cancelled"; // server-generated (sequence); server-defaulted on create
   readonly start_date?: string;
   readonly end_date?: string;
   readonly budget?: string | number; // classification: commercial_sensitive
@@ -440,7 +477,7 @@ export interface ProjectTask {
   readonly project_id: string; // -> Project
   readonly name: string;
   readonly assignee_id?: string; // -> Employee
-  readonly state: "todo" | "in_progress" | "review" | "done" | "cancelled"; // server-defaulted on create
+  readonly state: "todo" | "in_progress" | "review" | "done" | "cancelled"; // server-generated (sequence); server-defaulted on create
   readonly priority: "low" | "medium" | "high" | "urgent"; // server-defaulted on create
   readonly due_date?: string;
   readonly estimated_hours?: string | number;
@@ -452,7 +489,7 @@ export interface PurchaseOrder {
   readonly po_number: string; // server-generated (sequence); server-defaulted on create; unique
   readonly vendor_id: string; // -> Vendor
   readonly warehouse_id?: string; // -> Warehouse
-  readonly state: "draft" | "submitted" | "approved" | "received" | "closed" | "cancelled"; // server-defaulted on create
+  readonly state: "draft" | "submitted" | "approved" | "received" | "closed" | "cancelled"; // server-generated (sequence); server-defaulted on create
   readonly order_date: string;
   readonly expected_date?: string;
   readonly subtotal: string | number; // server-defaulted on create
@@ -470,7 +507,7 @@ export interface PurchaseOrderLine {
   readonly description?: string;
   readonly quantity: string | number;
   readonly unit_price: string | number;
-  readonly received_quantity: string | number; // server-defaulted on create
+  readonly received_quantity: string | number; // server-generated (sequence); server-defaulted on create
   readonly line_total: string | number; // server-defaulted on create
 }
 
@@ -480,7 +517,7 @@ export interface Quote {
   readonly quote_number: string; // server-generated (sequence); server-defaulted on create; unique
   readonly account_id: string; // -> Account
   readonly opportunity_id?: string; // -> Opportunity
-  readonly state: "draft" | "sent" | "accepted" | "rejected" | "expired"; // server-defaulted on create
+  readonly state: "draft" | "sent" | "accepted" | "rejected" | "expired"; // server-generated (sequence); server-defaulted on create
   readonly valid_until?: string;
   readonly currency: string; // server-defaulted on create
   readonly subtotal: string | number; // server-defaulted on create
@@ -506,7 +543,7 @@ export interface SalesOrder {
   readonly so_number: string; // server-generated (sequence); server-defaulted on create; unique
   readonly account_id: string; // -> Account
   readonly quote_id?: string; // -> Quote
-  readonly state: "draft" | "confirmed" | "fulfilled" | "invoiced" | "closed" | "cancelled"; // server-defaulted on create
+  readonly state: "draft" | "confirmed" | "fulfilled" | "invoiced" | "closed" | "cancelled"; // server-generated (sequence); server-defaulted on create
   readonly order_date: string;
   readonly requested_delivery_date?: string;
   readonly currency: string; // server-defaulted on create
@@ -533,7 +570,7 @@ export interface Shipment {
   readonly shipment_number: string; // server-generated (sequence); server-defaulted on create; unique
   readonly sales_order_id: string; // -> SalesOrder
   readonly warehouse_id?: string; // -> Warehouse
-  readonly state: "pending" | "picked" | "packed" | "shipped" | "delivered" | "cancelled"; // server-defaulted on create
+  readonly state: "pending" | "picked" | "packed" | "shipped" | "delivered" | "cancelled"; // server-generated (sequence); server-defaulted on create
   readonly carrier?: string;
   readonly tracking_number?: string;
   readonly shipped_at?: string;
@@ -602,9 +639,13 @@ export interface TaxReturn {
   readonly input_tax: string | number; // server-defaulted on create
   readonly net_payable: string | number; // server-defaulted on create
   readonly currency: string; // server-defaulted on create
-  readonly state: "draft" | "ready" | "filed" | "paid" | "amended"; // server-defaulted on create
+  readonly state: "draft" | "ready" | "filed" | "paid" | "amended"; // server-generated (sequence); server-defaulted on create
   readonly filed_at?: string;
   readonly filing_reference?: string;
+  readonly credit_disposition?: "refund_received" | "carried_forward";
+  readonly remitted_at?: string; // server-generated (sequence)
+  readonly remittance_entry_number?: string; // server-generated (sequence)
+  readonly remittance_count?: string | number; // server-generated (sequence)
 }
 
 /** Tax Rule — Pricing & Tax. Served at `/v1/tax-rules`. */
@@ -632,7 +673,7 @@ export interface Timesheet {
   readonly work_date: string;
   readonly hours: string | number;
   readonly billable: boolean; // server-defaulted on create
-  readonly state: "draft" | "submitted" | "approved" | "rejected"; // server-defaulted on create
+  readonly state: "draft" | "submitted" | "approved" | "rejected"; // server-generated (sequence); server-defaulted on create
   readonly notes?: string;
 }
 
@@ -686,7 +727,7 @@ export interface WorkOrder {
   readonly warehouse_id?: string; // -> Warehouse
   readonly quantity: string | number; // server-defaulted on create
   readonly completed_quantity: string | number; // server-defaulted on create
-  readonly state: "planned" | "released" | "in_progress" | "completed" | "cancelled"; // server-defaulted on create
+  readonly state: "planned" | "released" | "in_progress" | "completed" | "cancelled"; // server-generated (sequence); server-defaulted on create
   readonly planned_start?: string;
   readonly planned_end?: string;
 }
@@ -711,6 +752,24 @@ export const ERP_ENTITY_META = {
     transitions: [] as const,
     numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
   },
+  BankAccount: {
+    slug: "bank-accounts",
+    stateField: null,
+    filterable: ["ledger_account_id"] as const,
+    sortable: [] as const,
+    searchable: ["name", "currency", "account_identifier"] as const,
+    transitions: [] as const,
+    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+  },
+  BankStatementLine: {
+    slug: "bank-statement-lines",
+    stateField: null,
+    filterable: ["booking_date", "amount", "currency", "description", "reference", "bank_account_id"] as const,
+    sortable: ["booking_date", "amount", "currency", "description", "reference"] as const,
+    searchable: ["currency", "description", "reference"] as const,
+    transitions: [] as const,
+    numericFields: ["amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+  },
   Bill: {
     slug: "bills",
     stateField: "state",
@@ -718,12 +777,12 @@ export const ERP_ENTITY_META = {
     sortable: ["bill_number", "vendor_id", "bill_date", "due_date", "state", "total"] as const,
     searchable: ["bill_number"] as const,
     transitions: ["approve", "mark_overdue", "mark_paid", "void"] as const,
-    numericFields: ["subtotal", "tax_total", "total", "booking_rate"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["subtotal", "tax_total", "total", "withholding_total", "booking_rate"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
   },
   BillLine: {
     slug: "bill-lines",
     stateField: null,
-    filterable: ["bill_id", "item_id", "tax_code_id"] as const,
+    filterable: ["bill_id", "item_id", "tax_code_id", "purchase_order_line_id"] as const,
     sortable: [] as const,
     searchable: ["description"] as const,
     transitions: [] as const,
@@ -812,11 +871,11 @@ export const ERP_ENTITY_META = {
   },
   FiscalPeriod: {
     slug: "fiscal-periods",
-    stateField: null,
-    filterable: ["fiscal_year_id"] as const,
+    stateField: "status",
+    filterable: ["status", "fiscal_year_id"] as const,
     sortable: [] as const,
     searchable: ["name"] as const,
-    transitions: [] as const,
+    transitions: ["start_close", "close", "reopen", "lock"] as const,
     numericFields: ["period_number"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
   },
   FiscalYear: {
@@ -939,11 +998,20 @@ export const ERP_ENTITY_META = {
   Payment: {
     slug: "payments",
     stateField: "state",
-    filterable: ["payment_number", "direction", "method", "amount", "currency", "state", "account_id", "invoice_id", "bill_id"] as const,
+    filterable: ["payment_number", "direction", "method", "amount", "currency", "state", "account_id", "invoice_id", "bill_id", "bank_statement_line_id"] as const,
     sortable: ["payment_number", "direction", "method", "amount", "currency", "state"] as const,
     searchable: ["payment_number", "currency"] as const,
     transitions: ["submit", "complete", "fail", "refund"] as const,
-    numericFields: ["amount", "cash_amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["amount", "cash_amount", "fee_amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+  },
+  PaymentBankLine: {
+    slug: "payment-bank-lines",
+    stateField: null,
+    filterable: ["payment_id", "bank_statement_line_id"] as const,
+    sortable: [] as const,
+    searchable: [] as const,
+    transitions: [] as const,
+    numericFields: ["amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
   },
   Position: {
     slug: "positions",
@@ -1094,9 +1162,9 @@ export const ERP_ENTITY_META = {
     stateField: "state",
     filterable: ["state", "jurisdiction_id", "fiscal_period_id"] as const,
     sortable: [] as const,
-    searchable: ["return_number", "currency", "filing_reference"] as const,
-    transitions: ["mark_ready", "file", "mark_paid", "amend", "refile"] as const,
-    numericFields: ["output_tax", "input_tax", "net_payable"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    searchable: ["return_number", "currency", "filing_reference", "remittance_entry_number"] as const,
+    transitions: ["mark_ready", "file", "mark_paid", "amend", "refile", "reverse_payment"] as const,
+    numericFields: ["output_tax", "input_tax", "net_payable", "remittance_count"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
   },
   TaxRule: {
     slug: "tax-rules",
@@ -1156,12 +1224,13 @@ export const ERP_ENTITY_META = {
 
 export type ErpEntityName = keyof typeof ERP_ENTITY_META;
 
-export const ERP_ENTITY_NAMES = ["Account", "AccountingBook", "Bill", "BillLine", "BillOfMaterials", "BomLine", "Contact", "CostCenter", "Currency", "Department", "Employee", "ExchangeRate", "Expense", "FiscalPeriod", "FiscalYear", "FixedAsset", "GoodsReceipt", "Invoice", "InvoiceLine", "Item", "JournalEntry", "JournalLine", "Lead", "LeaveRequest", "LedgerAccount", "MaintenanceOrder", "Opportunity", "Payment", "Position", "PriceList", "PriceListItem", "Project", "ProjectTask", "PurchaseOrder", "PurchaseOrderLine", "Quote", "QuoteLine", "SalesOrder", "SalesOrderLine", "Shipment", "StockLevel", "StockMovement", "TaxCode", "TaxJurisdiction", "TaxReturn", "TaxRule", "Timesheet", "Vendor", "Warehouse", "WhtCertificate", "WorkOrder"] as const;
+export const ERP_ENTITY_NAMES = ["Account", "AccountingBook", "BankAccount", "BankStatementLine", "Bill", "BillLine", "BillOfMaterials", "BomLine", "Contact", "CostCenter", "Currency", "Department", "Employee", "ExchangeRate", "Expense", "FiscalPeriod", "FiscalYear", "FixedAsset", "GoodsReceipt", "Invoice", "InvoiceLine", "Item", "JournalEntry", "JournalLine", "Lead", "LeaveRequest", "LedgerAccount", "MaintenanceOrder", "Opportunity", "Payment", "PaymentBankLine", "Position", "PriceList", "PriceListItem", "Project", "ProjectTask", "PurchaseOrder", "PurchaseOrderLine", "Quote", "QuoteLine", "SalesOrder", "SalesOrderLine", "Shipment", "StockLevel", "StockMovement", "TaxCode", "TaxJurisdiction", "TaxReturn", "TaxRule", "Timesheet", "Vendor", "Warehouse", "WhtCertificate", "WorkOrder"] as const;
 
 /** Entities carrying a lifecycle, and the transitions each accepts. */
 export type ErpTransition = {
   readonly Bill: "approve" | "mark_overdue" | "mark_paid" | "void";
   readonly Expense: "submit" | "approve" | "reimburse" | "reject";
+  readonly FiscalPeriod: "start_close" | "close" | "reopen" | "lock";
   readonly FixedAsset: "send_to_maintenance" | "return_to_service" | "retire" | "dispose";
   readonly Invoice: "send" | "mark_overdue" | "mark_paid" | "void";
   readonly JournalEntry: "post" | "reverse";
@@ -1176,7 +1245,7 @@ export type ErpTransition = {
   readonly Quote: "send" | "accept" | "reject" | "expire";
   readonly SalesOrder: "confirm" | "fulfill" | "invoice" | "close" | "cancel";
   readonly Shipment: "pick" | "pack" | "ship" | "deliver" | "cancel";
-  readonly TaxReturn: "mark_ready" | "file" | "mark_paid" | "amend" | "refile";
+  readonly TaxReturn: "mark_ready" | "file" | "mark_paid" | "amend" | "refile" | "reverse_payment";
   readonly Timesheet: "submit" | "approve" | "reject";
   readonly WorkOrder: "release" | "start" | "complete" | "cancel";
 };

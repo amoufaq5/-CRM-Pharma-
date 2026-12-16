@@ -157,12 +157,15 @@ async function main(): Promise<void> {
         }),
       ),
   });
+  // The agent keys by tenant and agent id — never the key — so an operator can see which ERP
+  // identity this process will present for each tenant (docs/ADR-0002).
   console.log(
     JSON.stringify({
       ts: new Date().toISOString(),
       type: "credential",
       kind: built.kind,
       kid: built.kid,
+      agentKeys: built.agentKeys,
     }),
   );
   if (built.warning !== null) {
@@ -173,6 +176,21 @@ async function main(): Promise<void> {
     baseUrl: env("ERP_BASE_URL"),
     credential: built.credential,
     fetch: globalThis.fetch as unknown as FetchLike,
+    // Each time the client confirms an ERP agent (`GET /v1/agent/self`) it says which agent,
+    // which roles and which writes it may do alone. The roles are the isolation rule's evidence:
+    // a refused one (`erp_admin`) never reaches this line, because the client refuses first.
+    onAgentIdentity: (e) =>
+      console.log(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          type: "erp_agent",
+          tenantId: e.tenantId,
+          agentId: e.agentId,
+          name: e.name,
+          roles: e.roles,
+          automaticWrites: e.automaticWrites,
+        }),
+      ),
   });
 
   // One relay config, two consumers. The sender and the prober must agree about the host,

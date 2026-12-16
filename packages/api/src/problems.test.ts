@@ -182,6 +182,14 @@ describe("toProblem covers every domain error", () => {
       "we asked the ERP to filter on a field its text-comparing store cannot answer " +
       "correctly (rules 3 and 4). It means OUR query was built wrong, inside the " +
       "scheduler, and only we can fix it — a client never chose the filter",
+    CredentialRoutingError:
+      "ErpClient refused to send a credential it holds for one tenant on a request for " +
+      "another, or a malformed agent key (docs/ADR-0002). Raised inside the scheduler before " +
+      "anything is sent; no request path constructs an ErpClient",
+    AgentIdentityRefusedError:
+      "the ERP's `GET /v1/agent/self` named an agent the CRM must not be (an administrator " +
+      "role, a different agent id) or refused the key. A deployment condition an ERP " +
+      "administrator fixes, raised inside the scheduler; no request path reaches it",
 
     // @crm/credential. The service credential and its key lifecycle. The only part of this
     // package on a request path is `GET /.well-known/jwks.json`.
@@ -213,6 +221,13 @@ describe("toProblem covers every domain error", () => {
     SignerError:
       "the local Ed25519 signer could not sign. A key or a crypto-library problem in the " +
       "process, not a request",
+    AgentKeyConfigError:
+      "boot-time validation of ERP_AGENT_KEYS / ERP_AGENT_KEYS_FILE; the scheduler must fail " +
+      "to start rather than answer a request, and the message names positions, never keys",
+    AgentKeyUnavailableError:
+      "a tenant whose principal row asks for an agent key this process does not hold, or " +
+      "holds for a different agent. Raised while the scheduler reaches the ERP for that " +
+      "tenant, never on a request",
 
     // @crm/db. The substrate. Two of the three have no request path at all.
     InvalidTenantIdError:
@@ -256,6 +271,19 @@ describe("toProblem covers every domain error", () => {
     "@crm/relay.TargetConfirmedAbsentError":
       "the other half of the same read-back, carrying the original write failure for " +
       "classify to rule on. Same lifetime, same reason",
+    // The five agent-approval outcomes (0077, docs/ADR-0002). Minted by `dispatch` when the ERP
+    // answers `agent_approval_required`, consumed by `classify` in the same package, which turns
+    // each into an `Outcome` — the same lifetime as the two read-back errors above.
+    "@crm/relay.AwaitingApprovalError":
+      "the row's request is waiting for a person in the ERP; classify turns it into retry_approval",
+    "@crm/relay.ApprovedByPersonError":
+      "a person in the ERP approved the row's request; classify settles the row as person_approved",
+    "@crm/relay.ApprovalRefusedError":
+      "a person rejected the request, it expired, or the approved request failed; classify dead-letters the row",
+    "@crm/relay.ProposalFilingRefusedError":
+      "the ERP refused to take the proposal at all; classify retries or dead-letters by its code",
+    "@crm/relay.ApprovalUnresolvedError":
+      "the proposal list or the filing could not be read; classify retries it as transient",
   };
 
   /**

@@ -185,7 +185,7 @@ describe("query building", () => {
     const { client, calls } = harness();
     // Sorted by `incurred_on` on `Expense` rather than `updated_at` on `Opportunity`:
     // `Opportunity.sortableFields` is EMPTY in the real schema (true of 34 of the ERP's
-    // 51 entities), so there is nothing legal to sort it by, and `updated_at` is served
+    // 54 entities), so there is nothing legal to sort it by, and `updated_at` is served
     // on nothing.
     await client.list(TENANT, "Expense", {
       filters: [{ field: "state", op: "in", value: ["approved", "reimbursed"] }],
@@ -429,5 +429,159 @@ describe("a replayed refusal is asked again", () => {
     const client = new ErpClient({ baseUrl: "https://erp.example/", credential, fetch: fetchImpl });
     await client.create(TENANT, "Expense", { id: "crm-exp-4" }, "k").catch(() => undefined);
     expect(writeKeys(calls)).toHaveLength(2);
+  });
+});
+
+describe("an ERP agent key (docs/ADR-0002)", () => {
+  const AGENT = "22222222-2222-4222-8222-222222222222";
+  const SECRET = "A".repeat(43);
+  const KEY = `cea_${TENANT}_${AGENT}_${SECRET}`;
+
+  function agentHarness(selfBody: unknown, selfStatus = 200, key = KEY) {
+    const calls: Call[] = [];
+    const events: unknown[] = [];
+    let now = 0;
+    const fetchImpl: FetchLike = (url, init) => {
+      calls.push({ url, method: init.method, headers: init.headers, ...(init.body !== undefined ? { body: init.body } : {}) });
+      if (url.endsWith("/v1/agent/self")) return Promise.resolve(response(selfStatus, selfBody));
+      if (url.endsWith("/v1/meta/schema")) return Promise.resolve(response(200, ERP_SCHEMA_FIXTURE));
+      return Promise.resolve(response(200, { data: [], page: { nextCursor: null } }));
+    };
+    const credential: TenantCredential = {
+      authorization: () => Promise.resolve({ scheme: "agent_key" as const, key }),
+    };
+    const client = new ErpClient({
+      baseUrl: "https://erp.example",
+      credential,
+      fetch: fetchImpl,
+      now: () => now,
+      onAgentIdentity: (e) => events.push(e),
+    });
+    return { client, calls, events, advance: (ms: number) => (now += ms) };
+  }
+
+  const NARROW = { agentId: AGENT, name: "crm", roles: ["erp_viewer", "warehouse_clerk"], automaticWrites: ["StockMovement.create"] };
+
+  it("sends the key as x-api-key, never as a bearer token, beside the tenant header", async () => {
+    const { client, calls } = agentHarness(NARROW);
+    await client.list(TENANT, "Item");
+    const req = calls.at(-1)!;
+    expect(req.headers["x-api-key"]).toBe(KEY);
+    expect(req.headers["authorization"]).toBeUndefined();
+    expect(req.headers["x-tenant-id"]).toBe(TENANT);
+  });
+
+  it("confirms the agent once per window, and again after it", async () => {
+    const { client, calls, advance } = agentHarness(NARROW);
+    await client.list(TENANT, "Item");
+    await client.list(TENANT, "Item");
+    expect(calls.filter((c) => c.url.endsWith("/v1/agent/self"))).toHaveLength(1);
+    advance(5 * 60 * 1000 + 1);
+    await client.list(TENANT, "Item");
+    expect(calls.filter((c) => c.url.endsWith("/v1/agent/self"))).toHaveLength(2);
+  });
+
+  it("reports the confirmed identity with ids and roles, and never the key", async () => {
+    const { client, events } = agentHarness(NARROW);
+    await client.list(TENANT, "Item");
+    expect(events).toEqual([{ tenantId: TENANT, ...NARROW }]);
+    expect(JSON.stringify(events)).not.toContain(SECRET);
+  });
+
+  it.each(["erp_admin", "platform_admin"])(
+    "refuses an agent holding %s before reading or writing a single record",
+    async (role) => {
+      const { client, calls } = agentHarness({ ...NARROW, roles: ["erp_viewer", role] });
+      await expect(client.list(TENANT, "Item")).rejects.toMatchObject({ name: "AgentIdentityRefusedError" });
+      await expect(client.create(TENANT, "StockMovement", { id: "x" })).rejects.toMatchObject({
+        name: "AgentIdentityRefusedError",
+      });
+      // Only the self reads went out: no schema, no list, no write.
+      expect(calls.every((c) => c.url.endsWith("/v1/agent/self"))).toBe(true);
+    },
+  );
+
+  it("refuses when the ERP answers for a different agent than the key names", async () => {
+    const { client } = agentHarness({ ...NARROW, agentId: "33333333-3333-4333-8333-333333333333" });
+    await expect(client.list(TENANT, "Item")).rejects.toThrow(/key names agent 2222/);
+  });
+
+  it("turns a 401 on the self read into a refusal that names the likely causes", async () => {
+    const { client } = agentHarness({ type: "https://crossengin.io/errors/unauthorized", title: "x", status: 401 }, 401);
+    await expect(client.list(TENANT, "Item")).rejects.toThrow(/suspended or revoked/);
+  });
+
+  it("refuses a malformed self body rather than confirming an identity it could not read", async () => {
+    const { client } = agentHarness({ agentId: AGENT, roles: "erp_viewer" });
+    await expect(client.list(TENANT, "Item")).rejects.toMatchObject({ code: "malformed_agent_self" });
+  });
+
+  it("never sends one tenant's key on another tenant's request", async () => {
+    const other = "44444444-4444-4444-8444-444444444444";
+    const { client, calls } = agentHarness(NARROW, 200, `cea_${other}_${AGENT}_${SECRET}`);
+    await expect(client.list(TENANT, "Item")).rejects.toMatchObject({ name: "CredentialRoutingError" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses a malformed key without sending it", async () => {
+    const { client, calls } = agentHarness(NARROW, 200, "cea_not-a-key");
+    await expect(client.list(TENANT, "Item")).rejects.toMatchObject({ name: "CredentialRoutingError" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses a bearer credential that is really an agent key", async () => {
+    const calls: Call[] = [];
+    const client = new ErpClient({
+      baseUrl: "https://erp.example",
+      credential: { token: () => Promise.resolve(KEY) },
+      fetch: (url, init) => {
+        calls.push({ url, method: init.method, headers: init.headers });
+        return Promise.resolve(response(200, {}));
+      },
+    });
+    await expect(client.list(TENANT, "Item")).rejects.toMatchObject({ name: "CredentialRoutingError" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("reads and files proposals, keeping only rows it can read", async () => {
+    const proposal = {
+      id: "55555555-5555-4555-8555-555555555555",
+      operationId: "expense.reimburse",
+      params: { id: "crm-exp-1" },
+      body: {},
+      rationale: "r",
+      status: "pending",
+      expiresAt: "2026-12-20T00:00:00.000Z",
+      decidedAt: null,
+      decisionNote: null,
+      resultStatus: null,
+      resultError: null,
+      resultRecordId: null,
+      createdAt: "2026-12-13T00:00:00.000Z",
+    };
+    const calls: Call[] = [];
+    const client = new ErpClient({
+      baseUrl: "https://erp.example",
+      credential: { authorization: () => Promise.resolve({ scheme: "agent_key" as const, key: KEY }) },
+      fetch: (url, init) => {
+        calls.push({ url, method: init.method, headers: init.headers, ...(init.body !== undefined ? { body: init.body } : {}) });
+        if (url.endsWith("/v1/agent/self")) return Promise.resolve(response(200, NARROW));
+        if (init.method === "POST") return Promise.resolve(response(201, { proposal, existing: false }));
+        return Promise.resolve(response(200, { pending: [proposal, { id: 7 }], decided: [] }));
+      },
+    });
+    const listed = await client.agentProposals(TENANT);
+    expect(listed.pending.map((p) => p.id)).toEqual([proposal.id]);
+    expect(listed.unreadable).toBe(1);
+    const filed = await client.fileAgentProposal(TENANT, {
+      operationId: "expense.reimburse",
+      params: { id: "crm-exp-1" },
+      body: {},
+      rationale: "r",
+    });
+    expect(filed).toEqual({ proposal, existing: false });
+    const post = calls.find((c) => c.method === "POST")!;
+    expect(post.url).toBe("https://erp.example/v1/agent/proposals");
+    expect(JSON.parse(post.body!)).toEqual({ operationId: "expense.reimburse", params: { id: "crm-exp-1" }, body: {}, rationale: "r" });
   });
 });

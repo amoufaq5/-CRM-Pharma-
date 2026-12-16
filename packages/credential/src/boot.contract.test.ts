@@ -74,10 +74,10 @@ describe("the service credential, end to end", () => {
 
   it("mints a token that verifies against the JWKS the API publishes", async () => {
     const key = await published();
-    await principal("INSERT INTO crm.erp_service_principal (tenant_id, erp_role) VALUES ($1, 'controller')");
+    await principal("INSERT INTO crm.erp_service_principal (tenant_id, credential, erp_role) VALUES ($1, 'service_token', 'controller')");
 
     const built = await buildServiceCredential({ pool, env: env(key.pem) });
-    expect(built.kind).toBe("signing");
+    expect(built.kind).toBe("per_tenant");
     expect(built.kid).toBe(key.kid);
     expect(built.warning).toBeNull();
 
@@ -133,13 +133,66 @@ describe("the service credential, end to end", () => {
     // Revocation without deleting the record. Note what it does NOT do: a token
     // already issued stays valid at the ERP until it expires.
     const key = await published();
-    await principal("INSERT INTO crm.erp_service_principal (tenant_id, erp_role) VALUES ($1, 'controller')");
+    await principal("INSERT INTO crm.erp_service_principal (tenant_id, credential, erp_role) VALUES ($1, 'service_token', 'controller')");
     const built = await buildServiceCredential({ pool, env: env(key.pem) });
     await built.credential.token(TENANT);
 
     await principal("UPDATE crm.erp_service_principal SET enabled = false WHERE tenant_id = $1");
     const fresh = await buildServiceCredential({ pool, env: env(key.pem) });
     await expect(fresh.credential.token(TENANT)).rejects.toThrow(/disabled/);
+  });
+
+  /**
+   * The isolation rule at mint (docs/ADR-0002): a service-token tenant configured as
+   * `erp_admin` gets no token. A CHECK could not hold this without also blocking the row
+   * from being disabled, so it is refused here, on every mint.
+   */
+  it("refuses to mint for a tenant configured as erp_admin", async () => {
+    const key = await published();
+    await principal(
+      "INSERT INTO crm.erp_service_principal (tenant_id, credential, erp_role) VALUES ($1, 'service_token', 'erp_admin')",
+    );
+    const built = await buildServiceCredential({ pool, env: env(key.pem) });
+    await expect(built.credential.token(TENANT)).rejects.toThrow(/refuses to act as/);
+  });
+
+  describe("an agent-key tenant (0077)", () => {
+    const AGENT = "77777777-7777-4777-8777-777777777777";
+    const KEY = `cea_${TENANT}_${AGENT}_${"B".repeat(43)}`;
+
+    it("presents the tenant's agent key, with no signing key in the process at all", async () => {
+      await principal(`INSERT INTO crm.erp_service_principal (tenant_id, agent_id) VALUES ($1, '${AGENT}')`);
+      const built = await buildServiceCredential({ pool, env: { ERP_AGENT_KEYS: KEY } });
+      expect(built.kind).toBe("per_tenant");
+      expect(built.kid).toBeNull();
+      expect(built.agentKeys).toEqual([{ tenantId: TENANT, agentId: AGENT }]);
+      expect(await built.credential.authorization(TENANT)).toEqual({ scheme: "agent_key", key: KEY });
+      // And refuses to dress the key up as a bearer token.
+      await expect(built.credential.token(TENANT)).rejects.toThrow(/not a bearer token/);
+    });
+
+    it("refuses a key for a different agent than the row pins", async () => {
+      await principal(
+        "INSERT INTO crm.erp_service_principal (tenant_id, agent_id) VALUES ($1, '88888888-8888-4888-8888-888888888888')",
+      );
+      const built = await buildServiceCredential({ pool, env: { ERP_AGENT_KEYS: KEY } });
+      await expect(built.credential.authorization(TENANT)).rejects.toThrow(/pins agent 8888/);
+    });
+
+    it("refuses an agent row when the process holds no key for the tenant", async () => {
+      await principal(`INSERT INTO crm.erp_service_principal (tenant_id, agent_id) VALUES ($1, '${AGENT}')`);
+      const other = `cea_99999999-9999-4999-8999-999999999999_${AGENT}_${"C".repeat(43)}`;
+      const built = await buildServiceCredential({ pool, env: { ERP_AGENT_KEYS: other } });
+      await expect(built.credential.authorization(TENANT)).rejects.toThrow(/holds no key for this tenant/);
+    });
+
+    it("refuses a service-token row in a process that holds only agent keys", async () => {
+      await principal(
+        "INSERT INTO crm.erp_service_principal (tenant_id, credential, erp_role) VALUES ($1, 'service_token', 'controller')",
+      );
+      const built = await buildServiceCredential({ pool, env: { ERP_AGENT_KEYS: KEY } });
+      await expect(built.credential.authorization(TENANT)).rejects.toThrow(/no CRM signing key/);
+    });
   });
 
   it("carries the static development credential through with a warning", async () => {

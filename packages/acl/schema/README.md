@@ -1,7 +1,9 @@
 # ERP schema baseline
 
 `baseline.json` is a captured `GET /v1/meta/schema` from a real `operate-server`
-serving `pack-erp-core` — **51 entities**. It exists so CI can run the drift check
+serving `pack-erp-core` — **54 entities**, captured 2026-12-16 by `scripts/verify-live-erp.sh`
+against CrossEngin `1dcc386` as the CRM's ERP agent (it was 51 before the ERP added
+`BankAccount`, `BankStatementLine` and `PaymentBankLine`). It exists so CI can run the drift check
 without reaching a live server, and so a change in the ERP's served shape arrives
 as a reviewable diff rather than as a filter that quietly starts returning the
 wrong rows.
@@ -16,15 +18,23 @@ believe it.
 
 ## Refreshing it
 
-Three steps, and the middle one is the one that gets missed:
+The ERP's shipped compose runs `--credential-login`, so the capture is taken AS THE CRM'S ERP
+AGENT (docs/ADR-0002), with its `cea_…` key. The capture includes a `viewer` block, so it records
+which roles it was taken under — the agent's, never an administrator's. The easiest way to get a
+running ERP with an agent is the live gate, which does all three steps against the ERP it boots:
 
 ```bash
-# 1. Regenerate the types from the live server.
-ERP_BASE_URL=… ERP_TENANT_ID=… ERP_TOKEN=… pnpm --filter @crm/acl erp:codegen
+LIVE_RECAPTURE_BASELINE=1 ./scripts/verify-live-erp.sh
+```
+
+By hand, against an ERP you already run:
+
+```bash
+# 1. Regenerate the types from the live server (the key names its own tenant).
+ERP_BASE_URL=… ERP_AGENT_KEY=cea_… pnpm --filter @crm/acl erp:codegen
 
 # 2. Re-capture the baseline itself, so CI's drift gate sees what you saw.
-ERP_BASE_URL=… ERP_TENANT_ID=… ERP_TOKEN=… \
-  curl -fsS -H "authorization: Bearer $ERP_TOKEN" -H "x-tenant-id: $ERP_TENANT_ID" \
+curl -fsS -H "x-api-key: $ERP_AGENT_KEY" -H "x-tenant-id: <the tenant id in the key>" \
   "$ERP_BASE_URL/v1/meta/schema" | jq -S . > packages/acl/schema/baseline.json
 
 # 3. Regenerate from the baseline, so the committed bytes are the ones CI compares.
@@ -33,6 +43,9 @@ pnpm --filter @crm/acl erp:codegen:baseline
 # then commit both, with the diff reviewed.
 pnpm --filter @crm/acl erp:codegen:check   # the gate CI runs
 ```
+
+Put the key in a shell variable read from a file rather than typing it on a command line, which
+lands in shell history.
 
 Step 3 used to be load-bearing for a worse reason: the generated header named the
 file it was produced from, so a live `erp:codegen` and the baseline gate emitted
@@ -52,12 +65,12 @@ rows than it asked for, with no error anywhere.
 Three measured facts the CRM is built around. Each is a property of the ERP, not a
 choice of ours, and each one broke something before it was known:
 
-- **`updated_at` is served on nothing.** 0 of 51 entities declare it; 0 expose it
+- **`updated_at` is served on nothing.** 0 of 54 entities declare it; 0 expose it
   as filterable. So there is no incremental polling against `pack-erp-core` at
   all. `PollingChangeSource` asks the schema and reports
   `mode: "full_sweep"` rather than sending a filter the ERP would drop — a silent
   fallback would recreate the ERP's own dropped-filter bug one layer up.
-- **34 of 51 entities have no sortable fields whatsoever**, so a `sort` on them
+- **36 of 54 entities have no sortable fields whatsoever**, so a `sort` on them
   falls back to the view's default order without saying so. Keyset pagination over
   an unsorted view can revisit and skip rows.
 - **`CostCenter.code` is not filterable** — only `parent_id` and `manager_id` are.

@@ -22,7 +22,7 @@ import { appPool, TENANT_SYNC as TENANT, registerFixtureTenant} from "@crm/db/te
 /**
  * A schema in which `Item.updated_at` IS filterable and sortable. It is NOT the ERP's.
  *
- * No entity a real `operate-server` serves publishes `updated_at` at all — 0 of 51,
+ * No entity a real `operate-server` serves publishes `updated_at` at all — 0 of 54,
  * measured — so an incremental read is impossible against `pack-erp-core` and
  * `PollingChangeSource` reports `mode: "full_sweep"` instead.
  *
@@ -227,7 +227,7 @@ describe("snapshot refresh against a real database", () => {
    *
    * `since` bounds nothing, so the pass reads everything — and the high-water mark is
    * deliberately NOT advanced. The reason is not just honesty about the mode: a full pass
-   * walks pages of a view the ERP did not sort (34 of 51 entities publish no sortable field
+   * walks pages of a view the ERP did not sort (36 of 54 entities publish no sortable field
    * at all), so a keyset walk over it can revisit and skip rows. The max `updated_at` over
    * what was read can therefore sit above the newest record actually stored, and resuming
    * from it would skip the ones that were missed. A watermark promises everything older is

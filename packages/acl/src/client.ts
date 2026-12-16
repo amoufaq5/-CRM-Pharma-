@@ -1,5 +1,18 @@
 import { randomUUID } from "node:crypto";
 
+import {
+  AGENT_KEY_PREFIX,
+  AgentIdentityRefusedError,
+  CredentialRoutingError,
+  checkAgentIdentity,
+  parseAgentKey,
+  parseAgentProposal,
+  parseAgentSelf,
+  type AgentProposal,
+  type AgentProposalRequest,
+  type AgentSelf,
+  type ErpAuthorization,
+} from "./agent.js";
 import { toErpError, ErpError } from "./problems.js";
 import { TenantSchema, UiSchemaSchema, type UiSchema } from "./ui-schema.js";
 
@@ -26,9 +39,35 @@ export type FetchLike = (
  * everything else, so an RS256 issuer yields zero usable keys and every request
  * 401s.
  */
-export interface TenantCredential {
+export type TenantCredential = BearerTenantCredential | AuthorizingTenantCredential;
+
+/** The original shape: a bearer token per tenant (the Ed25519 service token, or the dev `ERP_TOKEN`). */
+export interface BearerTenantCredential {
   /** A bearer token for this tenant. Called per request; implementations cache. */
   token(tenantId: string): Promise<string>;
+}
+
+/**
+ * A credential that decides PER TENANT which scheme it presents — an ERP agent key sent as
+ * `x-api-key`, or a bearer token (docs/ADR-0002). The client never chooses a header itself:
+ * the scheme comes from here, and nothing a caller of this client passes can add one.
+ */
+export interface AuthorizingTenantCredential {
+  authorization(tenantId: string): Promise<ErpAuthorization>;
+}
+
+function authorizationOf(credential: TenantCredential, tenantId: string): Promise<ErpAuthorization> {
+  if ("authorization" in credential) return credential.authorization(tenantId);
+  return credential.token(tenantId).then((token) => ({ scheme: "bearer" as const, token }));
+}
+
+/** What the client learned about an agent when it confirmed one, for a boot or status log. */
+export interface AgentIdentityEvent {
+  readonly tenantId: string;
+  readonly agentId: string;
+  readonly name: string;
+  readonly roles: readonly string[];
+  readonly automaticWrites: readonly string[];
 }
 
 export interface ErpClientOptions {
@@ -49,6 +88,14 @@ export interface ErpClientOptions {
    * costs exactly one extra request" has to be assertable rather than promised.
    */
   readonly onIdempotentReplay?: (info: { readonly method: string; readonly path: string; readonly status: number }) => void;
+  /**
+   * How long a confirmed agent identity is trusted before `GET /v1/agent/self` is asked
+   * again. Default 5 minutes — the same window as the schema cache, and long enough that the
+   * check costs one request per tenant per window rather than one per call.
+   */
+  readonly agentIdentityTtlMs?: number;
+  /** Called once each time an agent identity is (re)confirmed. Carries ids and roles, never the key. */
+  readonly onAgentIdentity?: (event: AgentIdentityEvent) => void;
 }
 
 export interface ListOptions {
@@ -88,12 +135,20 @@ export class ErpClient {
   private readonly schemas = new Map<string, TenantSchema>();
   /** De-duplicates concurrent schema fetches for the same tenant. */
   private readonly inflight = new Map<string, Promise<TenantSchema>>();
+  private readonly agentIdentityTtlMs: number;
+  /**
+   * Confirmed agent identities, keyed by tenant and the agent the key names. The KEY ITSELF is
+   * not a map key: a structure holding secrets as keys is one `console.log(map)` from a leak.
+   */
+  private readonly agents = new Map<string, { readonly self: AgentSelf; readonly at: number }>();
+  private readonly agentInflight = new Map<string, Promise<AgentSelf>>();
 
   constructor(private readonly options: ErpClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.schemaTtlMs = options.schemaTtlMs ?? DEFAULT_SCHEMA_TTL_MS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.now = options.now ?? (() => Date.now());
+    this.agentIdentityTtlMs = options.agentIdentityTtlMs ?? DEFAULT_SCHEMA_TTL_MS;
   }
 
   /**
@@ -282,6 +337,86 @@ export class ErpClient {
     );
   }
 
+  /**
+   * The agent's own policy — `GET /v1/agent/self`, one of the three non-entity routes the
+   * ERP lets an agent call on its own. Refused (403 `not_an_agent`) for a bearer credential.
+   *
+   * Asking it does NOT go through the identity check below, which is built on it.
+   */
+  async agentSelf(tenantId: string): Promise<AgentSelf> {
+    const body = await this.request(tenantId, "GET", "/v1/agent/self", undefined, undefined, { skipAgentCheck: true });
+    const self = parseAgentSelf(body);
+    if (self === null) {
+      throw new ErpError("unknown", 200, "malformed_agent_self", "GET /v1/agent/self answered a body that is not an agent policy", body);
+    }
+    return self;
+  }
+
+  /**
+   * The agent's own requests for a person's approval — `GET /v1/agent/proposals`, which
+   * answers the pending ones (up to 200) and the 50 most recently decided. A row that does
+   * not parse is DROPPED from the answer and counted, not guessed at: a proposal we cannot
+   * read is not one we may settle an outbox row on.
+   */
+  async agentProposals(
+    tenantId: string,
+  ): Promise<{ readonly pending: readonly AgentProposal[]; readonly decided: readonly AgentProposal[]; readonly unreadable: number }> {
+    const body = await this.request(tenantId, "GET", "/v1/agent/proposals");
+    if (typeof body !== "object" || body === null) {
+      throw new ErpError("unknown", 200, "malformed_agent_proposals", "GET /v1/agent/proposals answered a non-object", body);
+    }
+    const b = body as Record<string, unknown>;
+    let unreadable = 0;
+    const read = (v: unknown): AgentProposal[] => {
+      if (!Array.isArray(v)) {
+        unreadable += 1;
+        return [];
+      }
+      const out: AgentProposal[] = [];
+      for (const row of v) {
+        const p = parseAgentProposal(row);
+        if (p === null) unreadable += 1;
+        else out.push(p);
+      }
+      return out;
+    };
+    return { pending: read(b["pending"]), decided: read(b["decided"]), unreadable };
+  }
+
+  /**
+   * Files the exact request the ERP refused with `agent_approval_required`, for a person to
+   * approve in the ERP's inbox (`POST /v1/agent/proposals`). An identical waiting request is
+   * answered with the existing one (`existing: true`) rather than filed twice — that dedupe
+   * is the ERP's, over the request's digest, and is what makes a retry of this call safe.
+   */
+  async fileAgentProposal(
+    tenantId: string,
+    request: AgentProposalRequest,
+  ): Promise<{ readonly proposal: AgentProposal; readonly existing: boolean }> {
+    const body = await this.request(tenantId, "POST", "/v1/agent/proposals", {
+      operationId: request.operationId,
+      params: request.params,
+      body: request.body,
+      rationale: request.rationale,
+    });
+    const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+    const proposal = parseAgentProposal(b["proposal"]);
+    if (proposal === null) {
+      throw new ErpError("unknown", 200, "malformed_agent_proposal", "POST /v1/agent/proposals answered no readable proposal", body);
+    }
+    return { proposal, existing: b["existing"] === true };
+  }
+
+  /** Forgets confirmed agent identities, so the next call re-asks the ERP. */
+  forgetAgentIdentity(tenantId?: string): void {
+    if (tenantId === undefined) {
+      this.agents.clear();
+      return;
+    }
+    const prefix = `${tenantId.toLowerCase()}:`;
+    for (const k of [...this.agents.keys()]) if (k.startsWith(prefix)) this.agents.delete(k);
+  }
+
   /** Builds and validates the query string. Throws before sending on a bad filter. */
   private buildListQuery(schema: TenantSchema, entity: string, options: ListOptions): string {
     const params = new URLSearchParams();
@@ -316,18 +451,111 @@ export class ErpClient {
     return qs === "" ? "" : `?${qs}`;
   }
 
+  /**
+   * Confirms, at most once per `agentIdentityTtlMs`, that the agent this key names is the
+   * agent the ERP answers for, and that it holds none of `CRM_REFUSED_ERP_ROLES`. Refuses
+   * every call for the tenant otherwise (docs/ADR-0002).
+   *
+   * A 401 on the self read is re-thrown as an identity refusal naming the likely causes —
+   * from the far side of a socket, a suspended, revoked or rotated agent all look like an
+   * unexplained 401, and the next person reading the log needs the list.
+   */
+  private async assertAgentIdentity(tenantId: string, key: string): Promise<void> {
+    const named = parseAgentKey(key);
+    if (named === null) {
+      throw new CredentialRoutingError(`the agent key configured for tenant ${tenantId} is not a well-formed cea_ token`);
+    }
+    const cacheKey = `${tenantId.toLowerCase()}:${named.agentId}`;
+    const hit = this.agents.get(cacheKey);
+    if (hit !== undefined && this.now() - hit.at < this.agentIdentityTtlMs) return;
+
+    let pending = this.agentInflight.get(cacheKey);
+    if (pending === undefined) {
+      pending = (async (): Promise<AgentSelf> => {
+        try {
+          return await this.agentSelf(tenantId);
+        } catch (err) {
+          if (err instanceof ErpError && err.status === 401) {
+            throw new AgentIdentityRefusedError(
+              tenantId,
+              `the ERP did not accept the agent key (${err.code}${err.detail !== undefined ? `: ${err.detail}` : ""}). ` +
+                `The agent may be suspended or revoked, its token rotated, or the ERP not running ` +
+                `--agent-admin-role. Check /v1/admin/agents/${named.agentId} in the ERP.`,
+            );
+          }
+          throw err;
+        } finally {
+          this.agentInflight.delete(cacheKey);
+        }
+      })();
+      this.agentInflight.set(cacheKey, pending);
+    }
+    const self = await pending;
+    const refused = checkAgentIdentity(tenantId, named, self);
+    if (refused !== null) {
+      this.agents.delete(cacheKey);
+      throw refused;
+    }
+    this.agents.set(cacheKey, { self, at: this.now() });
+    this.options.onAgentIdentity?.({
+      tenantId,
+      agentId: self.agentId,
+      name: self.name,
+      roles: self.roles,
+      automaticWrites: self.automaticWrites,
+    });
+  }
+
+  /**
+   * The credential headers for one request. The ONLY place either credential header is set.
+   *
+   * An agent key is sent as `x-api-key` and never as a bearer token: the ERP's agent lookup
+   * answers only on that header, and a `cea_` value in `Authorization` would be read as a
+   * malformed JWT. A key whose embedded tenant is not the tenant this request is for is
+   * refused HERE, before a socket is opened — the ERP would refuse it too (`tenant_mismatch`),
+   * but a CRM that relied on that would have already sent one tenant's credential on another
+   * tenant's request.
+   */
+  private async credentialHeaders(
+    tenantId: string,
+    skipAgentCheck: boolean,
+  ): Promise<{ readonly headers: Record<string, string> }> {
+    const auth = await authorizationOf(this.options.credential, tenantId);
+    if (auth.scheme === "bearer") {
+      if (auth.token.startsWith(AGENT_KEY_PREFIX)) {
+        throw new CredentialRoutingError(
+          `the credential for tenant ${tenantId} returned an agent key as a bearer token; it would not authenticate and was not sent`,
+        );
+      }
+      return { headers: { authorization: `Bearer ${auth.token}` } };
+    }
+    const named = parseAgentKey(auth.key);
+    if (named === null) {
+      throw new CredentialRoutingError(`the agent key configured for tenant ${tenantId} is not a well-formed cea_ token; nothing was sent`);
+    }
+    if (named.tenantId !== tenantId.toLowerCase()) {
+      throw new CredentialRoutingError(
+        `the agent key offered for tenant ${tenantId} belongs to tenant ${named.tenantId}; it was not sent`,
+      );
+    }
+    if (!skipAgentCheck) await this.assertAgentIdentity(tenantId, auth.key);
+    return { headers: { "x-api-key": auth.key } };
+  }
+
   private async request(
     tenantId: string,
     method: string,
     path: string,
     body?: Record<string, unknown>,
     idempotencyKey?: string,
+    opts: { readonly skipAgentCheck?: boolean } = {},
   ): Promise<unknown> {
-    const token = await this.options.credential.token(tenantId);
+    const { headers: credentialHeaders } = await this.credentialHeaders(tenantId, opts.skipAgentCheck === true);
     const headers: Record<string, string> = {
-      authorization: `Bearer ${token}`,
+      ...credentialHeaders,
       // Load-bearing: a JWT principal's tenant comes from this header, and the
-      // gateway cross-checks it against the token's claim (ADR-0098).
+      // gateway cross-checks it against the token's claim (ADR-0098). For an agent key
+      // it is the same cross-check against the tenant the key was issued in.
       "x-tenant-id": tenantId,
       accept: "application/json, application/problem+json",
     };

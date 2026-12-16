@@ -100,6 +100,17 @@ services:
     environment:
       <<: *crm-pg-env
       ERP_BASE_URL: ${ERP_BASE_URL}
+      # THE DEFAULT ERP CREDENTIAL (docs/ADR-0002): one ERP agent key per tenant, each
+      # `cea_<tenant>_<agent>_<secret>` as the ERP's /v1/admin/agents returned it once,
+      # separated by whitespace or commas. The ONLY service that gets them — the API, which
+      # is where a rep's token arrives, holds no ERP credential of any kind, and that is
+      # half of the rule that keeps reps out of the ERP. Prefer the _FILE form so the keys
+      # are not in `docker inspect`; setting both is refused.
+      ERP_AGENT_KEYS: ${ERP_AGENT_KEYS:-}
+      ERP_AGENT_KEYS_FILE: ${ERP_AGENT_KEYS_FILE:-}
+      # THE OLDER CREDENTIAL, for an ERP that trusts the CRM's JWKS (--jwks-url/--jwks-key)
+      # and so is NOT running --credential-login, which excludes --jwks-url. A shipped ERP
+      # runs --credential-login; use agent keys against it.
       # The ONLY service that gets the signing key. The API publishes the JWKS from
       # the database and holds no private key, so it cannot mint a token even if it
       # is compromised; keep it that way.
@@ -144,7 +155,7 @@ services:
       ERP_TOKEN: ${ERP_TOKEN:-}
       NODE_ENV: ${SCHEDULER_NODE_ENV:-production}
     volumes:
-      # Mounted read-only when CRM_SIGNING_KEY_FILE points inside it. Remove the
+      # Mounted read-only when CRM_SIGNING_KEY_FILE or ERP_AGENT_KEYS_FILE points inside it. Remove the
       # mount rather than leaving an empty directory if the key comes in by env.
       - ${CRM_SECRETS_DIR:-./secrets}:/run/secrets:ro
     command: ["node", "packages/scheduler/dist/bin/scheduler.js"]

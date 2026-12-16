@@ -36,6 +36,21 @@ export const PERIOD_BACKOFF: BackoffPolicy = {
 };
 
 /**
+ * Waiting for a person in the ERP to approve an agent proposal (docs/ADR-0002).
+ *
+ * The ERP expires an undecided proposal after `--agent-proposal-ttl-hours` (default 168), so the
+ * attempt cap must outlast a week or the relay would dead-letter a request that is still sitting
+ * in somebody's inbox. Full jitter under a one-hour ceiling averages half an hour per attempt, so
+ * 400 attempts is roughly eight days — past the ERP's own expiry, after which the proposal reads
+ * `expired` and the row dead-letters with THAT reason rather than with an attempt count.
+ */
+export const APPROVAL_BACKOFF: BackoffPolicy = {
+  baseMs: 60 * 1_000,
+  maxMs: 60 * 60 * 1_000,
+  maxAttempts: 400,
+};
+
+/**
  * Full-jitter exponential backoff: `random(0, min(max, base * 2^n))`.
  *
  * Full jitter rather than the exponential value itself, because every row in a
@@ -55,8 +70,12 @@ export function nextDelayMs(
   return Math.floor(random() * ceiling);
 }
 
-export function policyFor(kind: "retry_transient" | "retry_ordering" | "retry_period"): BackoffPolicy {
+export function policyFor(
+  kind: "retry_transient" | "retry_ordering" | "retry_period" | "retry_approval",
+): BackoffPolicy {
   switch (kind) {
+    case "retry_approval":
+      return APPROVAL_BACKOFF;
     case "retry_ordering":
       return ORDERING_BACKOFF;
     case "retry_period":

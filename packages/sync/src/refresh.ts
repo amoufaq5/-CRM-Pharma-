@@ -36,7 +36,7 @@ export interface RefreshResult {
    *
    * `ChangeSource` reports `mode: "full_sweep"` when the entity does not publish
    * `updated_at` as both filterable and sortable — which, measured against a real
-   * `operate-server` serving `pack-erp-core`, is ALL 51 of them. Nothing read this flag
+   * `operate-server` serving `pack-erp-core`, is ALL 54 of them. Nothing read this flag
    * until now, so a `snapshot_incremental` job paged the entire entity every five minutes
    * per tenant while the only human-visible line said `mode=incremental`.
    *
@@ -133,7 +133,7 @@ export class SnapshotRefresher {
             // Only advance the mark when the sweep actually finished AND the ERP could
             // bound it. An interrupted run must re-read rather than skip — and so must a
             // DEGRADED one, for a less obvious reason: a full sweep's pages walk a view
-            // the ERP did not sort (34 of 51 entities publish no sortable field at all),
+            // the ERP did not sort (36 of 54 entities publish no sortable field at all),
             // so keyset paging over it can revisit and skip rows. The max `updated_at`
             // over what we happened to read can therefore sit ABOVE the newest record we
             // actually stored, and resuming from it would skip the ones we missed. A

@@ -10,7 +10,7 @@ import { UiSchemaSchema, type UiSchema } from "./ui-schema.js";
  * defect for the life of the project. The hand-written version declared `updated_at` as a
  * field on `Item` and `Opportunity` and listed it in both `filterableFields` and
  * `sortableFields`. A real `operate-server` serving `pack-erp-core` declares it on **none
- * of its 51 entities** and makes it filterable on none of them, because `buildUiSchema`
+ * of its 54 entities** and makes it filterable on none of them, because `buildUiSchema`
  * reads the manifest's own `fields` rather than `resolvedFields`, so the `auditable`
  * trait's columns are never published.
  *
@@ -31,7 +31,7 @@ import { UiSchemaSchema, type UiSchema } from "./ui-schema.js";
  */
 const require_ = createRequire(import.meta.url);
 
-/** The whole captured schema: 51 entities, as the ERP really serves them. */
+/** The whole captured schema: 54 entities, as the ERP really serves them. */
 export const ERP_SCHEMA_FULL: UiSchema = UiSchemaSchema.parse(
   require_("../schema/baseline.json"),
 );
@@ -45,8 +45,8 @@ export const ERP_SCHEMA_FULL: UiSchema = UiSchemaSchema.parse(
  * - **`Item`** — `list_price` is numeric AND filterable, which is the live example of the
  *   range-operator refusal (report R19). Its filterable and sortable sets are identical.
  * - **`Opportunity`** — the naive plural (`opportunitys`), five lifecycle transitions
- *   (the hand-written fixture claimed two), and `sortableFields: []`, which is true of 34
- *   of the ERP's 51 entities and was invisible before.
+ *   (the hand-written fixture claimed two), and `sortableFields: []`, which is true of 36
+ *   of the ERP's 54 entities and was invisible before.
  * - **`Expense`** — the only one of the three with a FILTERABLE DATE (`incurred_on`), so
  *   the "ISO-8601 range filters are safe as text" exemption has a real subject. It had
  *   none before: the old fixture used `updated_at`, which the ERP does not serve.

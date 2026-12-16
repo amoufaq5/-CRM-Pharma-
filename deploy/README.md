@@ -242,104 +242,136 @@ Two properties worth keeping if you move to a secret manager:
 
 ## The ERP credential
 
-Two tiers, and they never mix (ADR-0001 item 10).
+Two tiers, and they never mix (ADR-0001 item 10, docs/ADR-0002).
 
 **Humans into the CRM** — `OIDC_ISSUER` / `OIDC_AUDIENCE` / `OIDC_JWKS_URL` point at any
 OIDC provider, RS256 included. A valid token is still not authorisation: the API resolves
 `sub` through `crm.rep_profile`, and a subject with no profile gets 403 rather than a
-default role. A human's token is never forwarded to the ERP.
+default role. **A rep never reaches the ERP.** The `api` service holds no ERP client and no
+ERP credential at all, and a rep's token is refused by the ERP if anybody tries (both
+fenced: `packages/db/src/erp-isolation.contract.test.ts`, and §8 of
+`scripts/verify-live-erp.sh`).
 
-**The CRM into the ERP** — the CRM signs its own short-lived Ed25519 service token, one per
-tenant. This is what replaces `--api-key`, whose three weaknesses it removes: the token is
-not in argv, it lives ten minutes rather than forever, and rotating it is a database row
-plus a secret rather than an ERP restart.
+**The CRM into the ERP — an ERP agent per company (the default).** The ERP ships with
+`--credential-login` and `--agent-admin-role erp_admin`. In that ERP, an *agent* is a
+non-human identity an ERP administrator creates, with its own roles and its own key
+(`cea_<tenant>_<agent>_<secret>`, sent as `x-api-key`). The ERP decides what an agent may
+do alone:
+
+| what the CRM does | ERP operation | an agent's answer |
+|---|---|---|
+| read the schema | `GET /v1/meta/schema` | automatic |
+| sync items, warehouses, accounts, employees; read back a record | list / read | automatic |
+| mirror a sample receipt or return | `StockMovement.create` | needs the grant `StockMovement.create`, otherwise a person approves |
+| post an approved expense claim | `Expense.create` | needs the grant `Expense.create`, otherwise a person approves — **and see the known defect below** |
+| mark a posted claim reimbursed | `Expense` transition `reimburse` | **always** a person |
+| watch for tenant deletion | `GET /v1/platform/tenants/{id}/tombstones` | never (`agent_person_only`); the shipped ERP does not mount the route either |
+
+When the ERP answers `agent_approval_required`, the scheduler's relay **files the exact
+request** at `POST /v1/agent/proposals` (once — it finds its own request again by a marker
+in the rationale), keeps the outbox row `pending`, and checks back with a backoff from one
+minute to one hour. A person approves it in the ERP (`/agent-requests`, or
+`POST /v1/approvals/{id}/approve`): the ERP runs the request **as that person**, and the
+next attempt settles the row (`settled_by` = `read_back` for a create, `person_approved` for
+a transition). A rejection, an expiry (the ERP's default is 168 hours) or a failure of the
+approved request dead-letters the row with the ERP's reason. An agent that is suspended,
+revoked, rotated or holds `erp_admin`/`platform_admin` is refused by the CRM before any record
+request, with an error naming what to fix.
 
 Who holds what:
 
-| | signing key | JWKS |
-|---|---|---|
-| `scheduler` | yes — the only process with it | — |
-| `api` | **no** | publishes it from `crm.service_key` |
+| | agent keys | signing key | ERP client |
+|---|---|---|---|
+| `scheduler` | yes — the only process with them | only on the older path | yes |
+| `api` | **no** | **no** | **no** |
 
-The API cannot mint a token even if it is compromised, because it has no private key and
-the registry has no column that could hold one (asserted in
-`packages/db/src/schema.contract.test.ts`).
+### Setting it up (per company)
 
-### Setting it up
+In the ERP, as a person holding `erp_admin` **and every role you will give the agent** (an
+agent may only hold roles its creator holds — `agent_role_escalation`):
 
-```bash
-# 1. generate. Prints the private PEM ONCE and publishes its public half.
-pnpm key generate --note "initial"
+1. Give that person a membership carrying the agent's roles. Suggested, and what the live
+   gate uses: `erp_viewer`, `warehouse_clerk`, `erp_accountant`. Add `hr_manager` only if
+   the CRM should see `Employee.work_email` (it is redacted otherwise; so is
+   `Item.standard_cost`). **Never `erp_admin` or `platform_admin`** — the CRM refuses an
+   agent holding either.
+2. Settings → Agents (or `POST /v1/admin/agents`) — create the agent:
+   ```json
+   {"name": "Pharma CRM", "primaryRole": "erp_viewer",
+    "secondaryRoles": ["warehouse_clerk", "erp_accountant"],
+    "automaticWrites": ["StockMovement.create"]}
+   ```
+   `automaticWrites` is the company's choice. Empty means every CRM write waits for a
+   person; `StockMovement.create` and `Expense.create` are the two creates the CRM makes.
+   Transitions are never automatic. The response carries the token **once**.
+3. Note the agent's id from the response.
 
-# 2. put the PEM where the scheduler will read it
-install -m 0600 /dev/stdin deploy/secrets/crm-signing-key.pem   # paste it
-#   then in deploy/.env: CRM_SIGNING_KEY_FILE=/run/secrets/crm-signing-key.pem
-
-# 3. make it the signing key. Refuses until the JWKS has had time to propagate.
-pnpm key activate <kid>
-
-# 4. point the ERP at us
-#   operate-server --jwks-url https://$DOMAIN/.well-known/jwks.json \
-#                  --jwks-refresh-ms 60000 \
-#                  --jwt-issuer "$CRM_TOKEN_ISSUER" \
-#                  --jwt-audience "$ERP_TOKEN_AUDIENCE"
-```
-
-`CRM_TOKEN_ISSUER` and `ERP_TOKEN_AUDIENCE` must match those two ERP flags **exactly**. The
-ERP checks `iss` and `aud` only when the claim is present — which it always is in a token we
-mint — so a mismatch is a clean 401 rather than something subtle.
-
-Each tenant also needs a row saying which ERP role its service principal holds; see
-**Provisioning a tenant** below. There is no default, deliberately.
-
-### Rotating the key
-
-Four steps, and the order is the whole point:
+In the CRM:
 
 ```bash
-pnpm key generate --note "rotation $(date +%F)"   # enters the JWKS as `published`
-# wait — `activate` enforces this, it is not advice
-pnpm key activate <new kid>                        # old one drops to `published`
-# install the new PEM, restart the scheduler
-pnpm key retire <old kid>                          # once its tokens have expired
+# 4. the key, in a file only the scheduler reads. One key per tenant; whitespace or commas
+#    separate several. The key names its own tenant, so nothing else is needed per key.
+install -m 0600 /dev/stdin deploy/secrets/erp-agent-keys   # paste the cea_… token(s)
+#   then in deploy/.env: ERP_AGENT_KEYS_FILE=/run/secrets/erp-agent-keys
 ```
-
-Both waits are enforced by the registry rather than documented and hoped for, because
-neither failure is visible when you cause it:
-
-- **Activating too early** means signing with a key verifiers have not fetched. Every
-  request 401s with `credential_not_found` until a refresh succeeds — and a failed refresh
-  keeps the stale set, so it does not necessarily self-heal.
-- **Retiring too early** removes a key from the JWKS while tokens it signed are still
-  valid, so requests that were authorised a minute ago start failing.
-
-Between steps 3 and 4 the old key is still in the JWKS, which is what makes this a rotation
-rather than an outage: a scheduler that has not restarted yet keeps working.
-
-`pnpm key list` shows every key and its state. `pnpm key kid-of < key.pem` prints the kid a
-PEM signs under — for checking that the secret an environment holds is the key its registry
-row names, which is the mismatch nothing else explains.
-
-The scheduler verifies this at boot and refuses to start if its key is absent or retired. A
-key that is merely `published` starts with a warning: its tokens verify, and that is the
-ordinary state of a process still running from before a rotation.
-
-### Revoking a tenant's access
 
 ```sql
-UPDATE crm.erp_service_principal SET enabled = false WHERE tenant_id = '…';
+-- 5. the tenant's principal row, pinned to the agent (see Provisioning a tenant below)
+INSERT INTO crm.erp_service_principal (tenant_id, credential, agent_id)
+VALUES ('<erp tenant uuid>', 'agent_key', '<agent id>');
 ```
 
-Minting stops within one role-cache window. Note what this does **not** do: a token already
-issued stays valid at the ERP until it expires. There is no revocation list — that is the
-trade a ten-minute lifetime buys, and the reason the TTL is minutes rather than hours. To
-cut access immediately, retire the key (and accept that it cuts every tenant).
+At boot the scheduler logs `{"type":"credential","agentKeys":[{"tenantId":…,"agentId":…}]}`
+— ids only, never a key — and on first use per tenant `{"type":"erp_agent",…,"roles":[…]}`.
+If the row names an agent the key file does not hold, every ERP call for that tenant fails
+with an error naming both.
 
-### Running without it
+**Rotating** is the ERP's `POST /v1/admin/agents/{id}/rotate-token`: replace the key in the
+file and restart the scheduler. The old key stops working at the ERP immediately, so do the
+two close together. **Revoking** is the ERP's agent status (`suspended`, `revoked`) — the
+CRM's next request is refused and the error says so — or, on the CRM side,
+`UPDATE crm.erp_service_principal SET enabled = false WHERE tenant_id = '…'`.
 
-`ERP_TOKEN` is a static development credential, ignored entirely when a signing key is set.
-The scheduler refuses to start with it when `NODE_ENV=production`; set
+### The older path: a CRM-signed service token (not the default)
+
+The CRM can still sign its own short-lived Ed25519 token per tenant and publish its JWKS,
+for an ERP that trusts it with `--jwks-url`. **A shipped ERP cannot be configured that way**:
+it runs `--credential-login`, which its CLI refuses beside `--jwks-url`. Use this only for an
+ERP deliberately run without credential login (or with `--jwks-key`/`--jwks-file`, which the
+ERP does allow beside it but which this CRM has not been verified against). On this path the
+row is `credential = 'service_token'` with an `erp_role`, and **the CRM refuses to mint as
+`erp_admin` or `platform_admin`** whatever the row says. Setting it up:
+
+```bash
+pnpm key generate --note "initial"          # prints the private PEM ONCE, publishes the public half
+install -m 0600 /dev/stdin deploy/secrets/crm-signing-key.pem
+#   deploy/.env: CRM_SIGNING_KEY_FILE=/run/secrets/crm-signing-key.pem
+pnpm key activate <kid>                     # refuses until the JWKS has propagated
+#   operate-server --jwks-url https://$DOMAIN/.well-known/jwks.json --jwks-refresh-ms 60000 \
+#                  --jwt-issuer "$CRM_TOKEN_ISSUER" --jwt-audience "$ERP_TOKEN_AUDIENCE"
+```
+
+Rotation is `generate` → wait → `activate` → restart → `retire` once its tokens have expired;
+both waits are enforced by the registry. `pnpm key list` shows every key. Agent keys and a
+signing key may coexist: each tenant's row says which it uses.
+
+The live gate for this path is `scripts/verify-live-erp-service-token.sh`; it has **not**
+been re-run since the CRM stopped minting as `erp_admin` (docs/ADR-0002).
+
+### Running without either
+
+`ERP_TOKEN` is a static development credential, ignored entirely when agent keys or a
+signing key are set. The scheduler refuses to start with it when `NODE_ENV=production`; set
 `SCHEDULER_NODE_ENV=development` to use it against a throwaway ERP.
+
+### Known defect: posting expense claims
+
+The CRM posts an approved claim as an `Expense` **created in state `approved`**. The ERP now
+refuses any create outside a lifecycle's initial state (`lifecycle_state_not_initial`), so
+with the agent the approved proposal fails in the ERP and the outbox row dead-letters with
+that reason — measured live by `scripts/verify-live-erp.sh`. Until the CRM's posting is
+changed (an owner decision, docs/ADR-0002), expense claims do not reach the ERP. The
+`reimburse` transition works for an `Expense` a person took to `approved` in the ERP.
 
 ## Provisioning a tenant
 
@@ -363,18 +395,18 @@ VALUES ('<erp tenant uuid>', '<oidc sub>', 'EMP-0001', 'A. Rep');
 ```
 
 ```sql
--- 3. which ERP role this tenant's CRM service principal holds. NO DEFAULT: a
---    tenant with no row here cannot get a token, which is the right failure.
---    Exactly one role, and a space in it is refused by a CHECK — the ERP reads
---    only the FIRST space-separated scope as the role, so 'sales_rep controller'
---    would grant sales_rep while reading as though it granted both.
-INSERT INTO crm.erp_service_principal (tenant_id, erp_role)
-VALUES ('<erp tenant uuid>', 'controller');
+-- 3. how the CRM reaches the ERP for this tenant. NO DEFAULT ROW: a tenant with no row
+--    here cannot reach the ERP, which is the right failure. The default CREDENTIAL is the
+--    agent key (docs/ADR-0002); pin the ERP agent's id so a key for a different agent is
+--    refused rather than used.
+INSERT INTO crm.erp_service_principal (tenant_id, credential, agent_id)
+VALUES ('<erp tenant uuid>', 'agent_key', '<erp agent id>');
+--    The older path instead: (tenant_id, credential, erp_role) with 'service_token' and ONE
+--    non-administrator role; the CRM refuses to mint as erp_admin or platform_admin.
 ```
 
-`controller` is what the GL posting in ADR-0001 item 11 needs. A tenant the CRM only reads
-from can hold something narrower — the role is per tenant precisely because each tenant's
-manifest declares its own.
+The agent's roles are the ERP administrator's to set (see **The ERP credential** above), per
+tenant, because each tenant's manifest declares its own.
 
 ```sql
 -- 4. the tenant's FIRST administrator. This one cannot be done over the API, ever:
