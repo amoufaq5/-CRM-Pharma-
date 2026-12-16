@@ -14,6 +14,8 @@ import {
   ObligationList,
   PolicyChangeList,
   RecallableTransferList,
+  SampleIssueList,
+  SampleUnitList,
   TransferPeerList,
   WarehouseList,
   syncOnce,
@@ -69,6 +71,10 @@ export async function drain(opts: { manual: boolean; revive?: boolean }): Promis
   // Which CUSTODY movements are in flight, named before they can leave the queue. Any of
   // them settling changes a balance the screen is showing from its own arithmetic.
   const CUSTODY_KINDS = new Set([
+    // A confirmation puts stock in the bag and a report takes an issue off the to-do list;
+    // either settling makes the issues list and the holdings stale.
+    "issue_confirmation",
+    "issue_discrepancy",
     "disbursement",
     "transfer",
     "acceptance",
@@ -211,6 +217,14 @@ export async function refreshReference(): Promise<void> {
   // Unreadable means "keep what the cache had" rather than "the list is empty", because an
   // empty list is a claim — "nothing is waiting for you" — and this code has no grounds
   // for it.
+  // What the warehouse issued this rep and they have not settled (0082), and the controlled
+  // units they answer for (0083). Both optional in the sense the transfer lists are: a
+  // server older than these routes answers 404, and "keep what the cache had" is the only
+  // honest reading of no answer.
+  const issuesResult = await transport.get("/v1/samples/issues?open=true");
+  const issues = issuesResult.kind === "ok" ? SampleIssueList.safeParse(issuesResult.body) : null;
+  const unitsResult = await transport.get("/v1/samples/units?status=held");
+  const units = unitsResult.kind === "ok" ? SampleUnitList.safeParse(unitsResult.body) : null;
   const incomingResult = await transport.get("/v1/samples/transfers/incoming");
   const incoming = incomingResult.kind === "ok" ? IncomingTransferList.safeParse(incomingResult.body) : null;
   const recallableResult = await transport.get("/v1/samples/transfers/recallable");
@@ -324,6 +338,8 @@ export async function refreshReference(): Promise<void> {
   }
   state.accounts = accounts.data.data;
   state.holdings = holdings.data.data;
+  if (issues !== null && issues.success) state.issues = issues.data.data;
+  if (units !== null && units.success) state.units = units.data.data;
   if (incoming !== null && incoming.success) state.incoming = incoming.data.data;
   if (recallable !== null && recallable.success) state.recallable = recallable.data.data;
   if (peers !== null && peers.success) state.peers = peers.data.data;
@@ -354,6 +370,8 @@ export async function refreshReference(): Promise<void> {
     accounts: accounts.data.data,
     visits: [],
     holdings: holdings.data.data,
+    issues: state.issues,
+    units: state.units,
     incoming: state.incoming,
     recallable: state.recallable,
     peers: state.peers,
@@ -378,6 +396,8 @@ export function adoptSession(session: Session): void {
     state.me = null;
     state.accounts = [];
     state.holdings = [];
+    state.issues = [];
+    state.units = [];
     state.incoming = [];
     state.recallable = [];
     state.peers = [];

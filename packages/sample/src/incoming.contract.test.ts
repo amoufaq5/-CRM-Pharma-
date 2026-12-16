@@ -14,6 +14,9 @@ import {
   type SampleLot,
 } from "./store.js";
 
+/** Declares fixture stock (ADR-0005): a receipt must come from an ERP issue or a declarer who is not the rep. */
+const STOCKKEEPER = "5c0d0004-0000-4000-8000-00000000005c";
+
 /**
  * The receiver's side of a transfer, against a real Postgres.
  *
@@ -78,6 +81,11 @@ describe("the receiving side of a transfer", () => {
            VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status`,
           [id, TENANT, subject, number, name, status],
         );
+        await tx.query(
+          `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name, status)
+           VALUES ($1,$2,'fixture-stockkeeper-4','FIX-SK-4','Fixture stockkeeper','departed') ON CONFLICT DO NOTHING`,
+          [STOCKKEEPER, TENANT],
+        );
       }
     });
   });
@@ -106,6 +114,8 @@ describe("the receiving side of a transfer", () => {
       quantity: qty,
       occurredAt: DAY("2026-01-15"),
       erpWarehouseId: "IN-WH-1",
+      declaredBy: STOCKKEEPER,
+      reason: "fixture stock, declared for the test",
     });
   };
 

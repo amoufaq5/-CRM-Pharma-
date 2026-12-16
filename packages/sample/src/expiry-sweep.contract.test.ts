@@ -19,6 +19,9 @@ import {
   type SampleLot,
 } from "./store.js";
 
+/** Declares fixture stock (ADR-0005): a receipt must come from an ERP issue or a declarer who is not the rep. */
+const STOCKKEEPER = "5c0d0000-0000-4000-8000-00000000005c";
+
 /**
  * The expiry sweep against a real Postgres.
  *
@@ -111,6 +114,11 @@ describe("the expiry sweep", () => {
            VALUES ($1,$2,$3,$3,$3) ON CONFLICT DO NOTHING`,
           [id, TENANT, n],
         );
+        await tx.query(
+          `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name)
+           VALUES ($1,$2,'fixture-stockkeeper-0','FIX-SK-0','Fixture stockkeeper') ON CONFLICT DO NOTHING`,
+          [STOCKKEEPER, TENANT],
+        );
       }
       await tx.query(
         `INSERT INTO crm.territory (id, tenant_id, code, name) VALUES ($1,$2,'SW-T','T')
@@ -161,6 +169,8 @@ describe("the expiry sweep", () => {
       // Well before the expiry: the stock goes stale in the bag.
       occurredAt: day("2026-01-15"),
       erpWarehouseId: WAREHOUSE,
+      declaredBy: STOCKKEEPER,
+      reason: "fixture stock, declared for the test",
     });
     return lot;
   };
@@ -195,6 +205,8 @@ describe("the expiry sweep", () => {
             quantity: 5,
             occurredAt: day("2026-02-01"),
             erpWarehouseId: WAREHOUSE,
+            declaredBy: STOCKKEEPER,
+            reason: "fixture stock, declared for the test",
           }),
         ).rejects.toThrow(/cannot be received into custody/);
       });
@@ -304,6 +316,8 @@ describe("the expiry sweep", () => {
           quantity: 100,
           occurredAt: day("2026-01-15"),
           erpWarehouseId: WAREHOUSE,
+          declaredBy: STOCKKEEPER,
+          reason: "fixture stock, declared for the test",
         });
         expect((await sweepExpiredStock(tx, TENANT, { asOf: day("2026-04-10") })).expiredHoldings).toBe(0);
       });

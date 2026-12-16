@@ -7,6 +7,8 @@ import {
   type CountLineBody,
   type DisbursementBody,
   type DecisionBody,
+  type IssueConfirmBody,
+  type IssueDiscrepancyBody,
   type PolicyBody,
   type RecallBody,
   type ReturnBody,
@@ -118,6 +120,18 @@ export class ApiTransport implements SyncTransport {
    * interpolated raw — it comes from a server response, but a client that trusts that
    * blindly is one bad row away from a request to a path it did not mean.
    */
+  /**
+   * A rep settling an issue the ERP sent them (0082): confirmed as sent, or reported as not.
+   * One route each, one row each — the issue id is in the path and came from the server.
+   */
+  async postIssueConfirmation(issueId: string, body: IssueConfirmBody): Promise<TransportResult> {
+    return this.request("POST", `/v1/samples/issues/${encodeURIComponent(issueId)}/confirm`, body);
+  }
+
+  async postIssueDiscrepancy(issueId: string, body: IssueDiscrepancyBody): Promise<TransportResult> {
+    return this.request("POST", `/v1/samples/issues/${encodeURIComponent(issueId)}/discrepancy`, body);
+  }
+
   async postTransfer(body: TransferBody): Promise<TransportResult> {
     return this.request("POST", "/v1/samples/transfers", body);
   }

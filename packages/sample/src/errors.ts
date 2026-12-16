@@ -155,6 +155,31 @@ export class SampleCountError extends Error {
   }
 }
 
+/**
+ * A controlled lot's movement that does not name its units, or names units it may not move
+ * (0083). Its own class because the remedy is specific: name the serials, or name different ones.
+ */
+export class ControlledUnitsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ControlledUnitsError";
+  }
+}
+
+/**
+ * An ERP issue that cannot be received, disputed or resolved in the state it is in (0082).
+ *
+ * Covers a confirmation of somebody else's issue, of a quantity other than the one issued,
+ * and a resolution of an issue nobody disputed — each a conflict with what the CRM saw the
+ * ERP do, not a typo.
+ */
+export class SampleIssueError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SampleIssueError";
+  }
+}
+
 interface PgErrorShape {
   readonly code?: string;
   readonly constraint?: string;
@@ -171,6 +196,11 @@ const CONSTRAINT_MESSAGES: Readonly<Record<string, string>> = {
   sample_tx_transfer_recall_fields:
     "a recall must name the rep the material was sent to and the transfer_out it takes back",
   sample_tx_reason_required: "an adjustment, destruction or write-off must carry a reason",
+  sample_tx_receipt_provenance:
+    "a receipt must either confirm an ERP issue or be declared, with a reason, by somebody other than the rep receiving it (ADR-0005)",
+  sample_tx_declaration_fields:
+    "a declared receipt must be declared by somebody other than the rep receiving it, and must say why",
+  sample_lot_controlled_is_a_drug: "only a drug sample lot can be controlled",
   sample_tx_recipient_only_on_disbursement:
     "a recipient, signature or visit may only appear on a disbursement",
   sample_lot_drug_needs_expiry:
@@ -231,6 +261,28 @@ export function translateSampleError(err: unknown): Error {
     return new TransferNotSenderError(message);
   }
 
+  if (
+    message.includes("cannot move it") ||
+    message.includes("every unit must be named") ||
+    message.includes("is accountable for") ||
+    message.includes("needs a witness") ||
+    message.includes("counted in whole units") ||
+    message.includes("is of another lot than movement") ||
+    message.includes("controlled unit")
+  ) {
+    return new ControlledUnitsError(message);
+  }
+  if (
+    message.includes("sample issue") ||
+    message.includes("cannot be received by") ||
+    message.includes("is more than was issued") ||
+    message.includes("receives exactly what was issued") ||
+    message.includes("cannot be received now") ||
+    message.includes("what the ERP issued") ||
+    message.includes("already names its lot")
+  ) {
+    return new SampleIssueError(message);
+  }
   if (message.includes("cannot record a")) return new InsufficientHoldingError(message);
   if (message.includes("expired on")) return new LotExpiredError(message);
   if (message.includes("and cannot be disbursed")) return new LotNotReleasedError(message);

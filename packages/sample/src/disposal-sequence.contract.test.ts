@@ -7,6 +7,9 @@ import { TENANT_DISPOSAL_SEQ as TENANT, appPool, registerFixtureTenant} from "@c
 import { disposalHistory, sweepExpiredStock } from "./expiry-sweep.js";
 import { openObligations, receiveSamples, registerLot, type SampleLot } from "./store.js";
 
+/** Declares fixture stock (ADR-0005): a receipt must come from an ERP issue or a declarer who is not the rep. */
+const STOCKKEEPER = "5c0d0001-0000-4000-8000-00000000005c";
+
 /**
  * Two disposal obligations written in one transaction, and whether anything can order
  * them (0036 part 1).
@@ -92,6 +95,11 @@ describe("ordering two disposal obligations written in one transaction", () => {
          VALUES ($1,$2,'dseq-rep','DSEQ-1','dseq-rep') ON CONFLICT DO NOTHING`,
         [REP, TENANT],
       );
+      await tx.query(
+        `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name)
+         VALUES ($1,$2,'fixture-stockkeeper-1','FIX-SK-1','Fixture stockkeeper') ON CONFLICT DO NOTHING`,
+        [STOCKKEEPER, TENANT],
+      );
     });
   });
 
@@ -121,6 +129,8 @@ describe("ordering two disposal obligations written in one transaction", () => {
       quantity: opts.quantity ?? 10,
       occurredAt: day("2026-01-05"),
       erpWarehouseId: WAREHOUSE,
+      declaredBy: STOCKKEEPER,
+      reason: "fixture stock, declared for the test",
     });
     return lot;
   };

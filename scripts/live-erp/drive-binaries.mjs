@@ -193,6 +193,18 @@ function logLines(path) {
 
 const JWT_SHAPE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/;
 
+/**
+ * The rep a DECLARED receipt credits. ADR-0005: a rep never declares stock into their own bag,
+ * so Ada (administrator and compliance in this gate) declares it into Grace's — the audited
+ * exception for stock the ERP issued without a movement the CRM could see.
+ */
+async function declaredFor() {
+  return inCrm(async (tx) => {
+    const { rows } = await tx.query("SELECT id FROM crm.rep_profile WHERE subject = 'rep-grace'");
+    return rows[0]?.id;
+  });
+}
+
 /** Records a receipt through the API, returning the ids its mirror will use. */
 async function receiptThroughApi(token, quantity) {
   const movementId = randomUUID();
@@ -202,9 +214,11 @@ async function receiptThroughApi(token, quantity) {
     body: {
       id: movementId,
       lotId: loadState().lotId,
+      repProfileId: await declaredFor(),
       quantity,
       occurredAt: new Date().toISOString(),
       erpWarehouseId: "wh-1",
+      reason: "declared by the live gate: the ERP issue predates the CRM's location mapping",
     },
   });
   return { movementId, targetRecordId: `crm-sm-${movementId}`, res };
@@ -317,8 +331,9 @@ if (PHASE === "api-write") {
     `members=${[...new Set(keys.flatMap((k) => Object.keys(k)))].join(",")}`,
   );
 
-  // 10h. THE ONE WRITE THAT CROSSES THE BOUNDARY. `POST /v1/samples/receipts` is the
-  // only route in the API that writes `crm.outbox`: material leaving the warehouse
+  // 10h. THE ONE WRITE THAT CROSSES THE BOUNDARY. A DECLARED receipt (`POST
+  // /v1/samples/receipts`, administrators and compliance only since ADR-0005) is a route that
+  // writes `crm.outbox`: material leaving the warehouse
   // is the one sample movement the ERP needs to know about, and the mirrored
   // `StockMovement` is enqueued in the same transaction as the receipt.
   const { targetRecordId, res: receipt } = await receiptThroughApi(token, "12.000");
@@ -356,9 +371,11 @@ if (PHASE === "api-write") {
     body: {
       id: randomUUID(),
       lotId: loadState().lotId,
+      repProfileId: await declaredFor(),
       quantity: "1.000",
       occurredAt: new Date().toISOString(),
       erpWarehouseId: "wh-invented",
+      reason: "declared by the live gate to measure the depot check",
     },
   });
   expect(
@@ -372,9 +389,11 @@ if (PHASE === "api-write") {
     body: {
       id: randomUUID(),
       lotId: loadState().lotId,
+      repProfileId: await declaredFor(),
       quantity: "1.000",
       occurredAt: new Date().toISOString(),
       erpWarehouseId: "wh-shut",
+      reason: "declared by the live gate to measure the depot check",
     },
   });
   expect(

@@ -90,6 +90,23 @@ export const NOTIFICATION_KINDS = [
    * than a page tonight. `urgent` stays what 0064 made it: a deadline that has already passed.
    */
   "referential_orphans_found",
+  /**
+   * The warehouse issued samples to a rep in the ERP and the CRM saw it (0082, ADR-0005).
+   *
+   * To the rep, who has to confirm what physically arrived before any of it can be handed
+   * out. The subject is the issue, so the notice closes when the issue is received.
+   */
+  "sample_issue_awaiting_receipt",
+  /**
+   * A rep reported that what arrived differs from what the ERP issued (0082). To the rep's
+   * supervisors, who resolve it; closes when they do.
+   */
+  "sample_issue_disputed",
+  /**
+   * The periodic reconciliation found a rep's CRM holdings disagree with what the ERP issued
+   * and received back (0084). To the rep's supervisors; closes when a later run is clean.
+   */
+  "sample_reconciliation_difference",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

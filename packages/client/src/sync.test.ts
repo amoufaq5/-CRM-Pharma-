@@ -24,6 +24,8 @@ import {
   enqueueReturn,
   enqueueWriteOff,
   enqueueDisbursement,
+  enqueueIssueConfirmation,
+  enqueueIssueDiscrepancy,
   enqueueRecall,
   enqueueSignature,
   enqueueTransfer,
@@ -114,6 +116,14 @@ function recordingTransport(answers: readonly TransportResult[]): SyncTransport 
     putSignature: async (disbursementId, body) => {
       signatures.push({ disbursementId, body });
       calls.push(`signature:${disbursementId}`);
+      return next();
+    },
+    postIssueConfirmation: async (issueId) => {
+      calls.push(`confirm:${issueId}`);
+      return next();
+    },
+    postIssueDiscrepancy: async (issueId) => {
+      calls.push(`discrepancy:${issueId}`);
       return next();
     },
     postTransfer: async (body) => {
@@ -1028,5 +1038,87 @@ describe("syncOnce with a return", () => {
     const report = await sync({ store, transport, now, random: () => 0.5 });
     expect(report.retrying).toEqual(["r1"]);
     expect(store.entries[0]?.state).toBe("pending");
+  });
+});
+
+describe("syncOnce with ERP issues (0082)", () => {
+  const now = (): number => 10_000;
+  const LOT = "01995b2a-9c40-7c3a-b7e1-2f4d6a8b0c1e";
+  const ISSUE = "01995b2a-9c40-7c3a-b7e1-2f4d6a8b0c99";
+
+  const confirmed = (): readonly OutboxEntry[] =>
+    enqueueIssueConfirmation([], { id: "c1", occurredAt: "2026-10-08T08:00:00.000Z" }, 1000, {
+      ...MINE,
+      issueOf: ISSUE,
+      lotOf: LOT,
+      quantity: "10.000",
+    });
+
+  const handOver = (entries: readonly OutboxEntry[]): readonly OutboxEntry[] =>
+    enqueueDisbursement(
+      entries,
+      {
+        id: "d1",
+        lotId: LOT,
+        quantity: "2",
+        occurredAt: "2026-10-08T09:00:00.000Z",
+        erpAccountId: "ACC-1",
+        recipientName: "Dr Ada",
+        signatureSha256: "b".repeat(64),
+      },
+      1000,
+      { ...MINE, dependsOn: ["c1"] },
+    );
+
+  it("sends a confirmation BEFORE the hand-over that spends it, in one drain", async () => {
+    // A rep who confirmed a delivery in the car park and handed two packs out at the next
+    // clinic, all with no signal: the confirmation is what puts the stock on the server, so it
+    // has to land first or the hand-over is refused for stock the server never heard of.
+    const store = memoryStore(handOver(confirmed()));
+    const transport = recordingTransport([{ kind: "ok", status: 201, body: {} }, ok(["d1"])]);
+    const report = await sync({ store, transport, now });
+
+    expect(transport.calls).toEqual([`confirm:${ISSUE}`, "disbursements"]);
+    expect(report.accepted).toEqual(["c1", "d1"]);
+    expect(store.entries).toEqual([]);
+  });
+
+  it("holds the hand-over while its confirmation is still waiting", async () => {
+    const store = memoryStore(handOver(confirmed()));
+    const transport = recordingTransport([{ kind: "network" }]);
+    const report = await sync({ store, transport, now, random: () => 0.5 });
+
+    expect(transport.calls).toEqual([`confirm:${ISSUE}`]);
+    expect(report.remaining).toBe(2);
+  });
+
+  it("REFUSES the hand-over in the same pass when its confirmation is refused", async () => {
+    // A refused confirmation means the stock was never confirmed, so nothing may be handed out
+    // against it: the hand-over is refused visibly, naming why, rather than sent to be refused
+    // for insufficient stock.
+    const store = memoryStore(handOver(confirmed()));
+    const transport = recordingTransport([
+      { kind: "status", status: 409, problemKind: "conflict", detail: "sample issue is disputed, not awaiting receipt" },
+    ]);
+    const report = await sync({ store, transport, now });
+
+    expect(transport.calls).toEqual([`confirm:${ISSUE}`]);
+    expect(report.rejected.map((r) => r.id).sort()).toEqual(["c1", "d1"]);
+    expect(store.entries.every((e) => e.state === "rejected")).toBe(true);
+  });
+
+  it("sends a discrepancy report to its own route, with the issue in the path", async () => {
+    const store = memoryStore(
+      enqueueIssueDiscrepancy(
+        [],
+        { id: "r1", kind: "short", receivedQuantity: "8", note: "two packs missing", occurredAt: "2026-10-08T08:00:00.000Z" },
+        1000,
+        { ...MINE, issueOf: ISSUE },
+      ),
+    );
+    const transport = recordingTransport([{ kind: "ok", status: 200, body: {} }]);
+    const report = await sync({ store, transport, now });
+    expect(transport.calls).toEqual([`discrepancy:${ISSUE}`]);
+    expect(report.accepted).toEqual(["r1"]);
   });
 });

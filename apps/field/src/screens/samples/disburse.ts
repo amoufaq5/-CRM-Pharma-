@@ -1,4 +1,11 @@
-import { DisbursementBody, enqueueDisbursement, enqueueSignature, type Holding } from "@crm/client";
+import {
+  DisbursementBody,
+  checkHandOut,
+  confirmationsForLot,
+  enqueueDisbursement,
+  enqueueSignature,
+  type Holding,
+} from "@crm/client";
 
 import { clearFormDraft } from "../../app/draft.js";
 import { mintId } from "../../app/mint.js";
@@ -12,6 +19,7 @@ import { capture } from "../../signature.js";
 import { actions, button, notice, section } from "../../ui/components.js";
 import { escapeHtml, text } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
+import { handOutMessage } from "./custody/hand-over.js";
 import { t, th } from "./i18n.js";
 import { pad } from "./pad.js";
 
@@ -79,20 +87,32 @@ async function saveDisbursement(form: HTMLFormElement): Promise<void> {
   const store = runtime.store;
   if (holding === null || store === null) return;
 
-  const live = pad.current();
-  if (live === null || live.isEmpty()) {
+  const data = new FormData(form);
+  const recipientName = String(data.get("recipientName") ?? "").trim();
+  const quantity = String(data.get("quantity") ?? "").trim();
+
+  // THE OFFLINE RULE (ADR-0005): only stock confirmed — on the server or by a confirmation
+  // still queued here — and never more than held. The holding on screen is exactly that, so
+  // it is the figure checked; a controlled lot never reaches this form (its button opens the
+  // hand-over screen, which names the units).
+  const live = state.holdings.find((h) => h.lot_id === holding.lot_id) ?? holding;
+  const refusal = checkHandOut({ quantity, held: live.quantity_on_hand, controlled: live.controlled === true });
+  if (refusal !== null) {
+    say("error", handOutMessage(refusal, live));
+    render();
+    return;
+  }
+
+  const padNow = pad.current();
+  if (padNow === null || padNow.isEmpty()) {
     say("error", t("signatureRequired"));
     render();
     return;
   }
 
-  const data = new FormData(form);
-  const recipientName = String(data.get("recipientName") ?? "").trim();
-  const quantity = String(data.get("quantity") ?? "").trim();
-
   let signature;
   try {
-    signature = await capture(await live.toPng());
+    signature = await capture(await padNow.toPng());
   } catch (err) {
     say("error", (err as Error).message);
     render();
@@ -127,7 +147,10 @@ async function saveDisbursement(form: HTMLFormElement): Promise<void> {
     return;
   }
   const signatureId = mintId();
-  let queue = enqueueDisbursement(state.outbox, parsed.data, Date.now(), { createdBy: author });
+  let queue = enqueueDisbursement(state.outbox, parsed.data, Date.now(), {
+    createdBy: author,
+    dependsOn: confirmationsForLot(state.outbox, holding.lot_id),
+  });
   queue = enqueueSignature(
     queue,
     { id: signatureId, contentType: signature.contentType, contentBase64: signature.base64 },

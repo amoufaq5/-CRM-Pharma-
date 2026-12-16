@@ -5,6 +5,9 @@ import { icons } from "../../ui/icons.js";
 import { renderCountForm, renderCounts, wireCounts } from "./counts.js";
 import { renderDisburseForm, wireDisburseForm } from "./disburse.js";
 import { renderHoldings, renderObligations, wireHoldings } from "./holdings.js";
+import "./custody/index.js";
+import { renderIssues } from "./custody/issues.js";
+import { renderCustodyLinks } from "./custody/ledger.js";
 import { t } from "./i18n.js";
 import { pad } from "./pad.js";
 import { renderReturnForm, wireReturnForm } from "./return.js";
@@ -62,6 +65,16 @@ registerRoute({
   area: "samples",
   title: () => t("title"),
   render: (ctx) =>
-    [renderObligations(ctx.now), renderHoldings(), renderTransfers(ctx.now), renderCounts(ctx.now)].join(""),
+    [
+      renderObligations(ctx.now),
+      // What the warehouse issued and the rep has not yet confirmed comes first: until it is
+      // confirmed none of it is in the holdings below, and it is the one list a rep has to act
+      // on before they can hand anything out.
+      renderIssues(state.issues, state.outbox),
+      renderHoldings(),
+      renderTransfers(ctx.now),
+      renderCounts(ctx.now),
+      renderCustodyLinks(state.counts),
+    ].join(""),
   tab: { order: 20, label: () => t("tab"), icon: icons.samples },
 });

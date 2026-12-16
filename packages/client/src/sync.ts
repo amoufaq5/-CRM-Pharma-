@@ -5,6 +5,8 @@ import {
   type CountBody,
   type CountLineBody,
   type DisbursementBody,
+  type IssueConfirmBody,
+  type IssueDiscrepancyBody,
   type RecallBody,
   type ReturnBody,
   type SignatureBody,
@@ -59,6 +61,8 @@ export interface SyncTransport {
    * than an omission here: a transfer, an acceptance and a recall each answer 201 with the
    * ledger row they wrote. So a batch is one, as it is for a signature.
    */
+  postIssueConfirmation(issueId: string, body: IssueConfirmBody): Promise<TransportResult>;
+  postIssueDiscrepancy(issueId: string, body: IssueDiscrepancyBody): Promise<TransportResult>;
   postTransfer(body: TransferBody): Promise<TransportResult>;
   postAcceptance(transferId: string, body: AcceptBody): Promise<TransportResult>;
   postRecall(transferId: string, body: RecallBody): Promise<TransportResult>;
@@ -203,6 +207,22 @@ export const SEND_PLANS: Readonly<Record<OutboxKind, KindPlan>> = {
     reply: "per_row",
     send: (batch, transport) => transport.postVisits(allOf(batch, "visit").map((e) => e.body)),
   },
+  issue_confirmation: {
+    batchMax: 1,
+    reply: "single",
+    send: (batch, transport) => {
+      const entry = only(batch, "issue_confirmation");
+      return transport.postIssueConfirmation(entry.issueOf, entry.body);
+    },
+  },
+  issue_discrepancy: {
+    batchMax: 1,
+    reply: "single",
+    send: (batch, transport) => {
+      const entry = only(batch, "issue_discrepancy");
+      return transport.postIssueDiscrepancy(entry.issueOf, entry.body);
+    },
+  },
   disbursement: {
     batchMax: SYNC_BATCH_MAX,
     reply: "per_row",
@@ -280,6 +300,10 @@ export const SEND_PLANS: Readonly<Record<OutboxKind, KindPlan>> = {
  */
 const SEND_ORDER: readonly OutboxKind[] = [
   "visit",
+  // Before the hand-overs: a confirmation is what puts the stock in the bag, and a hand-over
+  // recorded against it offline waits for it. A report changes nothing a later row needs.
+  "issue_confirmation",
+  "issue_discrepancy",
   "disbursement",
   "signature",
   "transfer",

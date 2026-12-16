@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { erpMirrorFor, mirrorRecordId } from "./erp-mirror.js";
+import { erpMirrorFor, erpReturnMirrorsAtLocation, mirrorRecordId } from "./erp-mirror.js";
 import type { SampleLot, SampleTransaction, TransactionKind } from "./store.js";
 
 /**
@@ -38,6 +38,8 @@ function tx(kind: TransactionKind, overrides: Partial<SampleTransaction> = {}): 
     counterparty_rep_profile_id: null,
     transfer_of: null,
     reason: null,
+    issue_id: null,
+    declared_by: null,
     occurred_at: new Date("2026-10-05T09:00:00.000Z"),
     recorded_at: new Date("2026-10-05T11:00:00.000Z"),
     ...overrides,
@@ -155,6 +157,37 @@ describe("erpMirrorFor", () => {
   /** A movement with no warehouse has nothing to post against; refusing beats guessing. */
   it("mirrors nothing when the warehouse is missing", () => {
     expect(erpMirrorFor(tx("receipt", { erp_warehouse_id: null }), LOT)).toBeNull();
+  });
+});
+
+describe("ADR-0005: the ERP issued it, so the ERP already knows", () => {
+  it("mirrors nothing for a receipt that confirms an ERP issue — the ERP moved that stock itself", () => {
+    expect(erpMirrorFor(tx("receipt", { issue_id: "44444444-4444-4444-8444-444444444444" }), LOT)).toBeNull();
+  });
+
+  it("still mirrors a declared receipt, which the ERP never issued", () => {
+    const mirror = erpMirrorFor(tx("receipt", { declared_by: "55555555-5555-4555-8555-555555555555", reason: "found" }), LOT);
+    expect(mirror?.payload["movement_type"]).toBe("issue");
+  });
+
+  it("mirrors a return from a rep's location as the ERP's own pair of transfers, one reference", () => {
+    const halves = erpReturnMirrorsAtLocation(tx("return_to_warehouse"), LOT, "REP-LOC-1");
+    expect(halves.map((h) => [h.payload["warehouse_id"], h.payload["movement_type"]])).toEqual([
+      ["REP-LOC-1", "transfer_out"],
+      ["WH-1", "transfer_in"],
+    ]);
+    expect(new Set(halves.map((h) => h.payload["reference"]))).toEqual(new Set([tx("return_to_warehouse").id]));
+    expect(halves.map((h) => h.targetRecordId)).toEqual([
+      `crm-sm-${tx("return_to_warehouse").id}-out`,
+      `crm-sm-${tx("return_to_warehouse").id}-in`,
+    ]);
+    // Written in the reason convention the issue poll reads, so a return is legible as a lot.
+    expect(String(halves[0]!.payload["reason"])).toMatch(/lot:\S+ exp:\d{4}-\d{2}-\d{2}/);
+  });
+
+  it("has nothing to mirror at a location for any kind but a return", () => {
+    expect(erpReturnMirrorsAtLocation(tx("disbursement"), LOT, "REP-LOC-1")).toEqual([]);
+    expect(erpReturnMirrorsAtLocation(tx("receipt"), LOT, "REP-LOC-1")).toEqual([]);
   });
 });
 

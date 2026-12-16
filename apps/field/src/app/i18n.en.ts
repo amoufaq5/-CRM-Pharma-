@@ -36,4 +36,6 @@ export const en = {
   entryDestroyed: "Destroyed {quantity} of {lot}",
   entryWrittenOff: "Written off {quantity} of {lot}",
   entryReturn: "Returned {quantity} of {lot} to {warehouse}",
+  entryIssueConfirmation: "Confirmed receipt of {quantity} of {lot}",
+  entryIssueDiscrepancy: "Reported a delivery problem ({quantity} received)",
 } satisfies Catalog;

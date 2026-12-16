@@ -2,7 +2,12 @@ import type { PoolClient } from "pg";
 
 import { raiseNotification } from "@crm/notify";
 
-import { SampleCountError, SampleLotNotFoundError, translateSampleError } from "./errors.js";
+import {
+  ControlledUnitsError,
+  SampleCountError,
+  SampleLotNotFoundError,
+  translateSampleError,
+} from "./errors.js";
 
 /**
  * Sample and promotional-material custody.
@@ -58,6 +63,8 @@ export interface SampleHolding {
   readonly lot_number: string;
   readonly expiry_date: string | null;
   readonly material_kind: MaterialKind;
+  /** Counted unit by unit (0083), so every movement out of it names its serials. */
+  readonly controlled: boolean;
   readonly quantity_on_hand: string;
   readonly quantity_in_transit: string;
   readonly last_movement_at: Date | null;
@@ -95,6 +102,10 @@ export interface SampleTransaction {
   readonly counterparty_rep_profile_id: string | null;
   readonly transfer_of: string | null;
   readonly reason: string | null;
+  /** The ERP issue a receipt confirms (0082). Null for every other kind. */
+  readonly issue_id: string | null;
+  /** Who declared a receipt the ERP never issued — the audited exception (0082). */
+  readonly declared_by: string | null;
   readonly occurred_at: Date;
   readonly recorded_at: Date;
 }
@@ -117,7 +128,7 @@ const TX_COLUMNS =
   "id, lot_id, rep_profile_id, kind, quantity::text AS quantity, " +
   "erp_account_id::text AS erp_account_id, erp_contact_id::text AS erp_contact_id, visit_id, " +
   "recipient_name, signature_sha256, erp_warehouse_id::text AS erp_warehouse_id, " +
-  "counterparty_rep_profile_id, transfer_of, reason, occurred_at, recorded_at";
+  "counterparty_rep_profile_id, transfer_of, reason, issue_id, declared_by, occurred_at, recorded_at";
 
 // ---- lots -----------------------------------------------------------------
 
@@ -207,7 +218,95 @@ interface MovementBase {
   readonly repProfileId: string;
   readonly quantity: string | number;
   readonly occurredAt: Date;
+  /**
+   * The serials of the units moved, when the lot is controlled (0083).
+   *
+   * Required for a controlled lot on every movement a person makes, and refused here before
+   * the database is asked, so the caller hears which serials rather than a commit-time
+   * count mismatch. An acceptance and a recall carry the units the transfer moved by
+   * construction, so they take none. Ignored for an ordinary lot.
+   */
+  readonly serials?: readonly string[];
 }
+
+async function lotIsControlled(tx: PoolClient, lotId: string): Promise<boolean> {
+  const { rows } = await tx.query<{ controlled: boolean }>(
+    "SELECT controlled FROM crm.sample_lot WHERE id = $1",
+    [lotId],
+  );
+  return rows[0]?.controlled ?? false;
+}
+
+function checkSerials(
+  row: { lotId: string; kind: TransactionKind; quantity: string | number },
+  serials: readonly string[] | undefined,
+): readonly string[] {
+  const qty = Number(row.quantity);
+  if (!Number.isInteger(qty)) {
+    throw new ControlledUnitsError(`lot ${row.lotId} is controlled and is counted in whole units; ${row.quantity} is not one`);
+  }
+  if (serials === undefined || serials.length === 0) {
+    throw new ControlledUnitsError(
+      `lot ${row.lotId} is controlled: a ${row.kind} of ${qty} must name the serial of every unit`,
+    );
+  }
+  const distinct = new Set(serials.map((s) => s.trim()));
+  if (distinct.size !== serials.length) {
+    throw new ControlledUnitsError(`lot ${row.lotId}: a serial is named twice`);
+  }
+  if (distinct.size !== qty) {
+    throw new ControlledUnitsError(
+      `lot ${row.lotId} is controlled: a ${row.kind} of ${qty} names ${distinct.size} serial(s)`,
+    );
+  }
+  return [...distinct];
+}
+
+/**
+ * Names the units a controlled movement moved. A receipt registers them first; every other
+ * movement finds them on the lot. The database decides whether each move is allowed (0083).
+ */
+async function moveUnits(
+  tx: PoolClient,
+  tenantId: string,
+  movement: SampleTransaction,
+  serials: readonly string[],
+  witness: string | null,
+): Promise<void> {
+  try {
+    if (movement.kind === "receipt") {
+      // A serial already on this lot is not re-registered: the movement trigger then
+      // refuses it unless it is still unheld, which is what stops one pack being received twice.
+      await tx.query(
+        `INSERT INTO crm.sample_unit (tenant_id, lot_id, serial)
+         SELECT $1, $2, s FROM unnest($3::text[]) AS s
+         ON CONFLICT (tenant_id, lot_id, serial) DO NOTHING`,
+        [tenantId, movement.lot_id, serials],
+      );
+    }
+    const { rows } = await tx.query<{ id: string; serial: string }>(
+      `SELECT id, serial FROM crm.sample_unit WHERE lot_id = $1 AND serial = ANY($2::text[])`,
+      [movement.lot_id, serials],
+    );
+    if (rows.length !== serials.length) {
+      const known = new Set(rows.map((r) => r.serial));
+      const unknown = serials.filter((s) => !known.has(s));
+      throw new ControlledUnitsError(`lot ${movement.lot_id} has no unit with serial ${unknown.join(", ")}`);
+    }
+    await tx.query(
+      `INSERT INTO crm.sample_unit_movement
+         (tenant_id, transaction_id, unit_id, from_status, to_status, accountable_rep_profile_id,
+          witness_rep_profile_id)
+       SELECT $1, $2, u, '', '', $3, $4 FROM unnest($5::uuid[]) AS u`,
+      [tenantId, movement.id, movement.rep_profile_id, witness, rows.map((r) => r.id)],
+    );
+  } catch (err) {
+    throw translateSampleError(err);
+  }
+}
+
+/** The kinds that inherit their units from the transfer they settle (0083). */
+const UNITS_FOLLOW: ReadonlySet<TransactionKind> = new Set(["transfer_in", "transfer_recall"]);
 
 async function insertMovement(
   tx: PoolClient,
@@ -228,15 +327,21 @@ async function insertMovement(
     counterpartyRepProfileId?: string | null;
     transferOf?: string | null;
     reason?: string | null;
+    issueId?: string | null;
+    declaredBy?: string | null;
+    serials?: readonly string[];
+    witnessRepProfileId?: string | null;
   },
 ): Promise<SampleTransaction> {
+  const controlled = await lotIsControlled(tx, row.lotId);
+  const serials = controlled && !UNITS_FOLLOW.has(row.kind) ? checkSerials(row, row.serials) : null;
   try {
     const { rows } = await tx.query<SampleTransaction>(
       `INSERT INTO crm.sample_transaction
          (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_account_id, erp_contact_id,
           visit_id, recipient_name, signature_sha256, erp_warehouse_id,
-          counterparty_rep_profile_id, transfer_of, reason, occurred_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+          counterparty_rep_profile_id, transfer_of, reason, occurred_at, issue_id, declared_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
        -- A redelivered offline movement collapses into the row already there
        -- rather than handing the samples out twice in the record. The device-minted
        -- id is what makes that possible; same guarantee the outbox relies on.
@@ -259,9 +364,14 @@ async function insertMovement(
         row.transferOf ?? null,
         row.reason ?? null,
         row.occurredAt,
+        row.issueId ?? null,
+        row.declaredBy ?? null,
       ],
     );
-    if (rows[0] !== undefined) return rows[0];
+    if (rows[0] !== undefined) {
+      if (serials !== null) await moveUnits(tx, tenantId, rows[0], serials, row.witnessRepProfileId ?? null);
+      return rows[0];
+    }
     // The insert was a no-op, so the row already exists: return it. A replayed
     // sync must look like success, not like a conflict.
     const existing = await getTransaction(tx, row.id);
@@ -282,10 +392,29 @@ async function insertMovement(
 export function receiveSamples(
   tx: PoolClient,
   tenantId: string,
-  input: MovementBase & { erpWarehouseId: string },
+  input: MovementBase & { erpWarehouseId: string } & ReceiptProvenance,
 ): Promise<SampleTransaction> {
-  return insertMovement(tx, tenantId, { ...input, kind: "receipt", erpWarehouseId: input.erpWarehouseId });
+  return insertMovement(tx, tenantId, {
+    ...input,
+    kind: "receipt",
+    erpWarehouseId: input.erpWarehouseId,
+    issueId: "issueId" in input ? input.issueId : null,
+    declaredBy: "declaredBy" in input ? input.declaredBy : null,
+    reason: "declaredBy" in input ? input.reason : null,
+  });
 }
+
+/**
+ * Where a receipt's stock came from (0082, ADR-0005). There is no third option.
+ *
+ * `issueId`: the rep is confirming an ERP issue the CRM saw — the only way stock normally
+ * enters a bag. `declaredBy`: a manager or administrator records stock the ERP never issued,
+ * with a reason, and may not be the rep receiving it. The database refuses a receipt that
+ * says neither, so the rule does not depend on every caller remembering it.
+ */
+export type ReceiptProvenance =
+  | { readonly issueId: string }
+  | { readonly declaredBy: string; readonly reason: string };
 
 /** Material is handed to a prescriber. Needs a recipient and a signature hash. */
 export function disburseSamples(
@@ -390,7 +519,12 @@ export function returnToWarehouse(
 export function writeOff(
   tx: PoolClient,
   tenantId: string,
-  input: MovementBase & { kind: "destruction" | "expiry_writeoff"; reason: string },
+  input: MovementBase & {
+    kind: "destruction" | "expiry_writeoff";
+    reason: string;
+    /** For a controlled lot's destruction: the second person who saw it (0083). */
+    witnessRepProfileId?: string | null;
+  },
 ): Promise<SampleTransaction> {
   return insertMovement(tx, tenantId, input);
 }
@@ -424,7 +558,7 @@ export async function holdingsFor(
 ): Promise<readonly SampleHolding[]> {
   const { rows } = await tx.query<SampleHolding>(
     `SELECT h.rep_profile_id, h.lot_id, l.erp_item_id::text AS erp_item_id, l.lot_number,
-            l.expiry_date::text AS expiry_date, l.material_kind,
+            l.expiry_date::text AS expiry_date, l.material_kind, l.controlled,
             h.quantity_on_hand::text AS quantity_on_hand,
             h.quantity_in_transit::text AS quantity_in_transit,
             h.last_movement_at, h.last_counted_at,
@@ -450,13 +584,32 @@ export async function holdingsFor(
   return rows;
 }
 
+/**
+ * A ledger row as a person reads it: the lot by its number and both reps by name.
+ *
+ * Read here rather than resolved on a device, because the device can only name what it holds
+ * or knows: a lot it has since handed out in full, the sender of a transfer it accepted, or —
+ * on a manager's audit of a rep's ledger — anything at all, would otherwise read as an id.
+ */
+export interface LedgerRow extends SampleTransaction {
+  readonly lot_number: string;
+  readonly erp_item_id: string;
+  readonly rep_name: string;
+  readonly counterparty_name: string | null;
+}
+
 export async function ledgerFor(
   tx: PoolClient,
   opts: { repProfileId?: string; lotId?: string; erpAccountId?: string; limit?: number } = {},
-): Promise<readonly SampleTransaction[]> {
+): Promise<readonly LedgerRow[]> {
   const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
-  const { rows } = await tx.query<SampleTransaction>(
-    `SELECT ${TX_COLUMNS} FROM crm.sample_transaction
+  const { rows } = await tx.query<LedgerRow>(
+    `SELECT ${TX_COLUMNS},
+            (SELECT l.lot_number FROM crm.sample_lot l WHERE l.id = t.lot_id) AS lot_number,
+            (SELECT l.erp_item_id::text FROM crm.sample_lot l WHERE l.id = t.lot_id) AS erp_item_id,
+            (SELECT r.display_name FROM crm.rep_profile r WHERE r.id = t.rep_profile_id) AS rep_name,
+            (SELECT r.display_name FROM crm.rep_profile r WHERE r.id = t.counterparty_rep_profile_id) AS counterparty_name
+       FROM crm.sample_transaction t
       WHERE ($1::uuid IS NULL OR rep_profile_id = $1 OR counterparty_rep_profile_id = $1)
         AND ($2::uuid IS NULL OR lot_id = $2)
         AND ($3::text IS NULL OR erp_account_id::text = $3)
@@ -580,6 +733,12 @@ export async function recordCountLine(
   readonly expected_quantity: string;
   readonly device_expected_quantity: string | null;
 }> {
+  if (await lotIsControlled(tx, input.lotId)) {
+    // A number is not a finding for a controlled lot: which units were seen is (0083).
+    throw new ControlledUnitsError(
+      `lot ${input.lotId} is controlled: count it by naming the serials seen, not by a quantity`,
+    );
+  }
   try {
     const { rows } = await tx.query<{
       lot_id: string;
@@ -614,6 +773,87 @@ export async function recordCountLine(
   } catch (err) {
     throw translateSampleError(err);
   }
+}
+
+/**
+ * Counts a controlled lot by the units seen (0083).
+ *
+ * Replaces any earlier answer for the lot, because a count line is the counter's current
+ * finding and a re-scan is a correction. Refuses a serial the counted rep is not
+ * accountable for: a count can find a unit missing, never declare one into custody — that
+ * would be the self-declared stock ADR-0005 forbids, arriving through a count instead of a
+ * receipt.
+ */
+export async function recordCountUnits(
+  tx: PoolClient,
+  tenantId: string,
+  input: { countId: string; lotId: string; serials: readonly string[] },
+): Promise<{ readonly lot_id: string; readonly seen: number; readonly accountable: number }> {
+  if (!(await lotIsControlled(tx, input.lotId))) {
+    throw new ControlledUnitsError(`lot ${input.lotId} is not controlled: count it by quantity`);
+  }
+  const serials = [...new Set(input.serials.map((s) => s.trim()))];
+  const count = await getCount(tx, input.countId);
+  if (count === null) throw new SampleCountError(`no sample count ${input.countId}`);
+  if (count.status !== "open") throw new SampleCountError(`sample count ${input.countId} is ${count.status}, not open`);
+  const { rows: units } = await tx.query<{ id: string; serial: string }>(
+    `SELECT id, serial FROM crm.sample_unit
+      WHERE lot_id = $1 AND holder_rep_profile_id = $2 AND status = 'held'`,
+    [input.lotId, count.rep_profile_id],
+  );
+  const bySerial = new Map(units.map((u) => [u.serial, u.id]));
+  const strangers = serials.filter((s) => !bySerial.has(s));
+  if (strangers.length > 0) {
+    throw new ControlledUnitsError(
+      `serial ${strangers.join(", ")} is not a unit this rep is accountable for on lot ${input.lotId}; a count cannot add a controlled unit`,
+    );
+  }
+  try {
+    await recordCountLineRow(tx, tenantId, input.countId, input.lotId, serials.length);
+    await tx.query("DELETE FROM crm.sample_count_unit WHERE count_id = $1 AND unit_id IN (SELECT id FROM crm.sample_unit WHERE lot_id = $2)", [
+      input.countId,
+      input.lotId,
+    ]);
+    await tx.query(
+      `INSERT INTO crm.sample_count_unit (tenant_id, count_id, unit_id)
+       SELECT $1, $2, u FROM unnest($3::uuid[]) AS u`,
+      [tenantId, input.countId, serials.map((s) => bySerial.get(s)!)],
+    );
+  } catch (err) {
+    throw translateSampleError(err);
+  }
+  return { lot_id: input.lotId, seen: serials.length, accountable: units.length };
+}
+
+async function recordCountLineRow(
+  tx: PoolClient,
+  tenantId: string,
+  countId: string,
+  lotId: string,
+  counted: number,
+): Promise<void> {
+  await tx.query(
+    `INSERT INTO crm.sample_count_line (tenant_id, count_id, lot_id, counted_quantity, expected_quantity)
+     SELECT $1, $2, $3, $4,
+            COALESCE((SELECT h.quantity_on_hand FROM crm.sample_holding h
+                       JOIN crm.sample_count c ON c.id = $2
+                      WHERE h.rep_profile_id = c.rep_profile_id AND h.lot_id = $3), 0)
+     ON CONFLICT (count_id, lot_id) DO UPDATE SET counted_quantity = EXCLUDED.counted_quantity`,
+    [tenantId, countId, lotId, counted],
+  );
+}
+
+/** Which units a count saw, per controlled lot. */
+export async function countUnits(
+  tx: PoolClient,
+  countId: string,
+): Promise<readonly { readonly lot_id: string; readonly serial: string }[]> {
+  const { rows } = await tx.query<{ lot_id: string; serial: string }>(
+    `SELECT u.lot_id, u.serial FROM crm.sample_count_unit cu JOIN crm.sample_unit u ON u.id = cu.unit_id
+      WHERE cu.count_id = $1 ORDER BY u.lot_id, u.serial`,
+    [countId],
+  );
+  return rows;
 }
 
 /**

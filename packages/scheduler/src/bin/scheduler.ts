@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Pool } from "pg";
 import { ErpClient, type FetchLike } from "@crm/acl";
+import { erpStockMovementReader } from "../stock-movements.js";
 import { buildServiceCredential } from "@crm/credential";
 import {
   EndpointProbeRunner,
@@ -273,6 +274,8 @@ async function main(): Promise<void> {
     // which no aggregate can reconstruct afterwards.
     relay: new OutboxRelay({ pool, client, workerId, onEvent: logRelayEvent }),
     refresher: new SnapshotRefresher({ pool, client }),
+    // ADR-0005: the issue poll reads the ERP's stock movements at each rep's location.
+    stockMovements: erpStockMovementReader(client),
     // Both senders read each endpoint's secret from the environment by name, so nothing
     // secret is in the database and the process needs no configuration beyond the
     // variables those endpoints point at.

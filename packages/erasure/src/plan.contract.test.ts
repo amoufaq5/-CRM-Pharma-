@@ -335,7 +335,7 @@ describe("retention dispositions and the erasure plan (0051)", () => {
         expect([...plan.eraseOrder].sort()).toEqual(plan.erase.map((t) => t.table).sort());
       },
     );
-    // And the register is exactly as it was: twenty-three still undecided. Nineteen at 0051,
+    // And the register is exactly as it was: thirty still undecided. Nineteen at 0051,
     // plus `disposal_policy_change` (0059) — the record of who changed a regulated deadline,
     // which has to be decided WITH `disposal_obligation` because retaining either alone
     // leaves a record that cannot be read — `notification_endpoint_change` (0060), which
@@ -343,11 +343,14 @@ describe("retention dispositions and the erasure plan (0051)", () => {
     // `config_change` (0061), which poses it about every configuration table at once, and
     // `config_proposal` (0062), which is the authority those changes rest on and so has to be
     // decided with it — a retained change whose proposal was erased names an approver nobody
-    // can find.
+    // can find. Thirty since 0082-0084 added ADR-0005's seven custody tables — the ERP issue,
+    // the controlled unit and its movements, a count's seen units, the reconciliation runs, the
+    // movement mirror and the stock-location map — each still a question for the controlled-
+    // substance and pharmacovigilance retention rules to answer.
     const { rows } = await client.query<{ n: string }>(
       "SELECT count(*)::text AS n FROM crm.data_disposition WHERE disposition = 'undecided'",
     );
-    expect(rows[0]!.n).toBe("23");
+    expect(rows[0]!.n).toBe("30");
   });
 
   it("counts real rows, in one snapshot", async () => {

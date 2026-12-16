@@ -39,6 +39,9 @@ import {
   type SampleLot,
 } from "./store.js";
 
+/** Declares fixture stock (ADR-0005): a receipt must come from an ERP issue or a declarer who is not the rep. */
+const STOCKKEEPER = "5c0d0006-0000-4000-8000-00000000005c";
+
 /**
  * Sample custody against a real Postgres.
  *
@@ -132,6 +135,11 @@ describe("sample custody", () => {
            VALUES ($1,$2,$3,$4,$3) ON CONFLICT DO NOTHING`,
           [id, TENANT, subject, number],
         );
+        await tx.query(
+          `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name)
+           VALUES ($1,$2,'fixture-stockkeeper-6','FIX-SK-6','Fixture stockkeeper') ON CONFLICT DO NOTHING`,
+          [STOCKKEEPER, TENANT],
+        );
       }
       await tx.query(
         `INSERT INTO crm.territory (id, tenant_id, code, name) VALUES ($1,$2,'SM-TERR','Territory')
@@ -192,6 +200,8 @@ describe("sample custody", () => {
       quantity: qty,
       occurredAt: DAY(receivedOn),
       erpWarehouseId: "SM-WH-1",
+      declaredBy: STOCKKEEPER,
+      reason: "fixture stock, declared for the test",
     });
   };
 
@@ -315,6 +325,8 @@ describe("sample custody", () => {
           quantity: "12.345",
           occurredAt: DAY("2026-10-01"),
           erpWarehouseId: "SM-WH-1",
+          declaredBy: STOCKKEEPER,
+          reason: "fixture stock, declared for the test",
         });
         expect(await onHand(tx, lot.id)).toBe("12.345");
       });
@@ -1107,6 +1119,8 @@ describe("sample custody", () => {
           quantity: 4,
           occurredAt: DAY("2026-10-01"),
           erpWarehouseId: "SM-WH-OLD",
+          declaredBy: STOCKKEEPER,
+          reason: "fixture stock, declared for the test",
         });
         await receiveSamples(tx, TENANT, {
           id: randomUUID(),
@@ -1115,6 +1129,8 @@ describe("sample custody", () => {
           quantity: 4,
           occurredAt: DAY("2026-10-05"),
           erpWarehouseId: "SM-WH-NEW",
+          declaredBy: STOCKKEEPER,
+          reason: "fixture stock, declared for the test",
         });
         const [holding] = await holdingsFor(tx, REP);
         expect(holding?.last_received_from).toBe("SM-WH-NEW");

@@ -11,6 +11,8 @@ import type {
   Obligation,
   OutboxEntry,
   RecallableTransfer,
+  SampleIssue,
+  SampleUnit,
   TransferPeer,
   Warehouse,
   ConfigChange,
@@ -48,6 +50,10 @@ export interface State {
   me: Me | null;
   accounts: readonly Account[];
   holdings: readonly Holding[];
+  /** What the warehouse issued this rep and they have not yet settled (0082). */
+  issues: readonly SampleIssue[];
+  /** The controlled units this rep answers for (0083). */
+  units: readonly SampleUnit[];
   /** The two open halves of a transfer, and who one can be addressed to. */
   incoming: readonly IncomingTransfer[];
   recallable: readonly RecallableTransfer[];
@@ -136,6 +142,8 @@ export const state: State = {
   me: null,
   accounts: [],
   holdings: [],
+  issues: [],
+  units: [],
   incoming: [],
   recallable: [],
   peers: [],

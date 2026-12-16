@@ -5,6 +5,9 @@ import { render } from "../../shell/render.js";
 import { actions, button, list, listItem, notice, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
 import { clearMessage, say } from "../../ui/toast.js";
+import { href } from "../../router.js";
+import { th as custodyTh } from "./custody/i18n.js";
+import { linkButton } from "./custody/parts.js";
 import { t, th } from "./i18n.js";
 import { pad } from "./pad.js";
 
@@ -60,7 +63,13 @@ export function renderHoldings(): string {
           }`,
           ...(expired ? { metaTone: "error" as const } : {}),
           actions: [
-            button({ label: th("disburse"), data: { disburse: h.lot_id }, disabled: expired || empty }),
+            // A controlled lot is handed over unit by unit, which the hand-over SCREEN can do
+            // (it names the serials) and the quick form cannot — so the button goes there.
+            h.controlled === true
+              ? expired || empty
+                ? button({ label: th("disburse"), disabled: true })
+                : linkButton(href("/samples/hand-over/:lotId", { lotId: h.lot_id }), th("disburse"), "primary")
+              : button({ label: th("disburse"), data: { disburse: h.lot_id }, disabled: expired || empty }),
             button({ label: th("transfer"), variant: "secondary", data: { transfer: h.lot_id }, disabled: empty }),
             button({ label: th("writeOff"), variant: "secondary", data: { writeOff: h.lot_id }, disabled: empty }),
             button({ label: th("sendBack"), variant: "secondary", data: { return: h.lot_id }, disabled: empty }),
@@ -112,14 +121,15 @@ export function renderObligations(now: number): string {
             state: where,
           }),
           ...(o.days_overdue > 0 && !gone && !pending ? { metaTone: "error" as const } : {}),
-          actions:
+          actions: `${
             gone || pending
               ? ""
               : `${button({ label: th("disposeOfIt"), data: { writeOff: o.lot_id } })}${button({
                   label: th("sendBack"),
                   variant: "secondary",
                   data: { return: o.lot_id },
-                })}`,
+                })}`
+          }${linkButton(href("/samples/obligations/:lotId", { lotId: o.lot_id }), custodyTh("obligationHistory"))}`,
         });
       }),
     )}`,

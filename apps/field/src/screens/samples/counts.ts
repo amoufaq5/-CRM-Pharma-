@@ -22,6 +22,9 @@ import { actions, button, list, listItem, notice, section } from "../../ui/compo
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
 import { expiryMeta, today } from "./holdings.js";
+import { href } from "../../router.js";
+import { th as custodyTh } from "./custody/i18n.js";
+import { linkButton } from "./custody/parts.js";
 import { t, th } from "./i18n.js";
 
 /**
@@ -119,7 +122,11 @@ export function renderCounts(now: number): string {
             listItem({
               name: th("openCountName", { date: formatDate(c.counted_at) }),
               meta: th("openCountMeta", { note: c.note === null ? t("openCountNoNote") : c.note, ago: ago(state.cachedAt, now) }),
-              actions: button({ label: th("abandonIt"), variant: "secondary", data: { cancelCount: c.id } }),
+              actions: `${linkButton(href("/samples/counts/:id", { id: c.id }), custodyTh("countDetail"))}${button({
+                label: th("abandonIt"),
+                variant: "secondary",
+                data: { cancelCount: c.id },
+              })}`,
             }),
           ),
         )}${notice("note", th("openCountNote"))}`,

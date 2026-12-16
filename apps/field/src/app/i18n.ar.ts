@@ -44,4 +44,6 @@ export const ar: TranslationOf<typeof en> = {
   entryDestroyed: "أُتلف {quantity} من {lot}",
   entryWrittenOff: "شُطب {quantity} من {lot}",
   entryReturn: "أُعيد {quantity} من {lot} إلى {warehouse}",
+  entryIssueConfirmation: "تأكيد استلام {quantity} من {lot}",
+  entryIssueDiscrepancy: "إبلاغ عن مشكلة في التسليم (المستلَم {quantity})",
 };

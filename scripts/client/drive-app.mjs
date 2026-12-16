@@ -331,6 +331,33 @@ function sweepAsOf(asOf) {
 }
 
 /** One rep's balance for a lot, as `on_hand|in_transit`, or "" if they hold no row. */
+/**
+ * Stock reaches a rep the only way ADR-0005 allows: the warehouse ISSUES it in the ERP and the
+ * rep CONFIRMS it. There is no ERP poll in this harness, so the issue the poll would have
+ * found is written here, as the admin, exactly as `ingestLocationMovements` writes one — and
+ * the confirmation goes through the route a rep's device uses. `POST /v1/samples/receipts` is
+ * the administrators' audited exception now and refuses a rep outright.
+ */
+async function issueAndConfirm({ lot, quantity, issuedAt, occurredAt, subject = "rep-ada", bearer = token }) {
+  const issueId = sql(
+    `INSERT INTO crm.sample_issue (tenant_id, erp_movement_id, rep_profile_id, erp_location_id, erp_item_id,
+                                   quantity, issued_at, source_erp_warehouse_id, erp_reference,
+                                   lot_number, expiry_date, lot_id, status)
+     SELECT '${tenant}', 'gate-' || replace(gen_random_uuid()::text, '-', ''), r.id, 'wh-rep-' || r.subject,
+            l.erp_item_id, ${Number(quantity)}, '${issuedAt}', 'wh-live-1', 'GATE-ISSUE',
+            l.lot_number, l.expiry_date, l.id, 'awaiting_receipt'
+       FROM crm.rep_profile r, crm.sample_lot l
+      WHERE r.tenant_id = '${tenant}' AND r.subject = '${subject}' AND l.id = '${lot}'
+     RETURNING id`,
+  ).split("\n")[0];
+  const res = await fetch(new URL(`v1/samples/issues/${issueId}/confirm`, appUrl), {
+    method: "POST",
+    headers: { authorization: `Bearer ${bearer}`, "x-tenant-id": tenant, "content-type": "application/json" },
+    body: JSON.stringify({ id: crypto.randomUUID().replace(/-4(?=[0-9a-f]{3}-)/, "-7"), occurredAt }),
+  });
+  return { res, issueId };
+}
+
 function holding(subject, lot = lotId) {
   return sql(
     `SELECT h.quantity_on_hand || '|' || h.quantity_in_transit
@@ -1012,16 +1039,11 @@ async function main() {
     // SOMETHING MOVES WHILE THE COUNT IS IN THE BAG. A warehouse receipt is confirmed
     // elsewhere — another device, a desk — so by the time the line arrives the server holds
     // 7 where the rep was shown 5 and counted 4. This is the case 0056 exists for.
-    const receipt = await fetch(new URL("v1/samples/receipts", appUrl), {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "x-tenant-id": tenant, "content-type": "application/json" },
-      body: JSON.stringify({
-        id: crypto.randomUUID().replace(/-4(?=[0-9a-f]{3}-)/, "-7"),
-        lotId,
-        quantity: "2",
-        occurredAt: new Date().toISOString(),
-        erpWarehouseId: "wh-live-1",
-      }),
+    const { res: receipt } = await issueAndConfirm({
+      lot: lotId,
+      quantity: "2",
+      issuedAt: new Date(Date.now() - 3_600_000).toISOString(),
+      occurredAt: new Date().toISOString(),
     });
     is(receipt.status, 201, "a receipt lands from somewhere else while the count sits unsent on the device");
 
@@ -1067,31 +1089,24 @@ async function main() {
     // before this one is about one lot. Received TWENTY DAYS AGO, fifteen days before the
     // lot expired — which is the only honest way to hold expired stock: 0020 refuses a
     // receipt of it outright, because a warehouse that ships expired material takes it back.
-    const staleReceipt = await fetch(new URL("v1/samples/receipts", appUrl), {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "x-tenant-id": tenant, "content-type": "application/json" },
-      body: JSON.stringify({
-        id: crypto.randomUUID().replace(/-4(?=[0-9a-f]{3}-)/, "-7"),
-        lotId: expiredLot,
-        quantity: "6",
-        occurredAt: new Date(Date.now() - 20 * 86_400_000).toISOString(),
-        erpWarehouseId: "wh-live-1",
-      }),
+    const { res: staleReceipt } = await issueAndConfirm({
+      lot: expiredLot,
+      quantity: "6",
+      issuedAt: new Date(Date.now() - 21 * 86_400_000).toISOString(),
+      occurredAt: new Date(Date.now() - 20 * 86_400_000).toISOString(),
     });
     is(staleReceipt.status, 201, "stock received while it was still in date goes stale in the bag");
 
-    const refusedToday = await fetch(new URL("v1/samples/receipts", appUrl), {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "x-tenant-id": tenant, "content-type": "application/json" },
-      body: JSON.stringify({
-        id: crypto.randomUUID().replace(/-4(?=[0-9a-f]{3}-)/, "-7"),
-        lotId: expiredLot,
-        quantity: "1",
-        occurredAt: new Date().toISOString(),
-        erpWarehouseId: "wh-live-1",
-      }),
+    const { res: refusedToday, issueId: refusedIssue } = await issueAndConfirm({
+      lot: expiredLot,
+      quantity: "1",
+      issuedAt: new Date(Date.now() - 3_600_000).toISOString(),
+      occurredAt: new Date().toISOString(),
     });
     is(refusedToday.status, 409, "while receiving it TODAY is refused — that is what makes the back-dated one honest");
+    // The refused issue would otherwise sit on the rep's screen as a delivery to check; in a
+    // real tenant a manager settles it, and this chapter is about the stale stock, not that.
+    sql(`DELETE FROM crm.sample_issue WHERE id = '${refusedIssue}'`);
 
     // The REAL nightly sweep raises the obligation. One written by this gate would prove
     // nothing about the one a rep actually sees.

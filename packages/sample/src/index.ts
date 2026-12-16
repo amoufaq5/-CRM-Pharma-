@@ -1,4 +1,6 @@
 export {
+  ControlledUnitsError,
+  SampleIssueError,
   DisposalPolicyError,
   IncompleteRecordError,
   InsufficientHoldingError,
@@ -35,7 +37,10 @@ export {
   openObligations,
   outstandingTransfers,
   receiveSamples,
+  type ReceiptProvenance,
   recordCountLine,
+  recordCountUnits,
+  countUnits,
   registerLot,
   returnToWarehouse,
   setLotStatus,
@@ -53,6 +58,7 @@ export {
   type SampleHolding,
   type SampleLot,
   type SampleTransaction,
+  type LedgerRow,
   type TeamExpiringHolding,
   type TeamExposure,
   type TransactionKind,
@@ -73,7 +79,55 @@ export {
   type ExpirySweepOptions,
   type ExpirySweepResult,
 } from "./expiry-sweep.js";
-export { enqueueErpMirror, erpMirrorFor, mirrorRecordId, type ErpStockMirror } from "./erp-mirror.js";
+export {
+  enqueueErpMirror,
+  erpMirrorFor,
+  erpReturnMirrorsAtLocation,
+  mirrorRecordId,
+  type ErpStockMirror,
+} from "./erp-mirror.js";
+export {
+  DISCREPANCY_KINDS,
+  ISSUE_RESOLUTIONS,
+  confirmIssue,
+  disputeIssue,
+  getIssue,
+  ingestLocationMovements,
+  issuesFor,
+  nameIssueLot,
+  parseIssueReason,
+  resolveIssue,
+  teamIssues,
+  type DiscrepancyKind,
+  type ErpStockMovementRow,
+  type IngestResult,
+  type IssueResolution,
+  type IssueStatus,
+  type SampleIssue,
+} from "./issues.js";
+export {
+  compareRep,
+  findingsFingerprint,
+  reconcileRep,
+  setStockLocation,
+  stockLocationOf,
+  stockLocations,
+  teamReconciliation,
+  type Finding,
+  type FindingKind,
+  type ReconciliationRun,
+  type RepStockLocation,
+} from "./reconcile.js";
+export { pollIssues, reconcileAll, type IssuePollReport, type StockMovementReader } from "./issue-poll.js";
+export {
+  getUnit,
+  unitHistory,
+  unitsFor,
+  unitsOfMovement,
+  type SampleUnit,
+  type UnitMovement,
+  type UnitStatus,
+} from "./units.js";
 export {
   recallOf,
   recallTransfer,

@@ -18,3 +18,4 @@ export {
   type TenantRow,
 } from "./store.js";
 export { Scheduler, type SchedulerEvent, type SchedulerOptions } from "./scheduler.js";
+export { erpStockMovementReader } from "./stock-movements.js";

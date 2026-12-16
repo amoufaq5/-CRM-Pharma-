@@ -148,3 +148,17 @@ a.tab[aria-current="page"] { color: var(--accent); background: #0c2726; }
   a.tab { flex: 0 0 auto; flex-direction: row; gap: .4rem; font-size: .9rem; padding-inline: .75rem; }
   #app { padding-block-end: calc(4rem + var(--safe-bottom)); }
 }
+
+/* ---- sample custody records (0082–0084) ------------------------------------
+   Facts are a two-column list that collapses to one on a narrow phone; logical properties
+   only, so Arabic mirrors with no second rule. */
+dl.facts { display: grid; gap: .35rem; margin: 0; }
+dl.facts > div { display: grid; grid-template-columns: minmax(7rem, 38%) minmax(0, 1fr); gap: .75rem; padding-block: .35rem; border-block-end: 1px solid var(--line); }
+dl.facts dt { color: var(--muted); font-size: .85rem; }
+dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+fieldset.plain { border: 0; margin: 0; padding: 0; display: grid; gap: .3rem; min-inline-size: 0; }
+fieldset.plain legend { font-size: .85rem; color: var(--muted); padding: 0; margin-block-end: .3rem; }
+.serials { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: .25rem .75rem; }
+.serial-cloud { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; }
+textarea.serials-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+h3.subhead { font-size: .85rem; color: var(--muted); margin-block: .75rem .4rem; font-weight: 600; }
