@@ -136,8 +136,8 @@ import {
   getVisit,
   getVisitProducts,
   listVisits,
-  recordVisit,
-  setVisitProducts,
+  recordVisitWithProducts,
+  type RecordVisitInput,
   transitionVisit,
   VISIT_STATUSES,
   type VisitStatus,
@@ -878,6 +878,22 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
       .optional(),
   });
 
+  /** The store's input from a parsed body — the rep is always the caller, never the body. */
+  const visitInput = (input: z.infer<typeof VisitBody>, repProfileId: string): RecordVisitInput => ({
+    id: input.id,
+    repProfileId,
+    erpAccountId: input.erpAccountId,
+    erpContactId: input.erpContactId ?? null,
+    ...(input.visitType !== undefined ? { visitType: input.visitType } : {}),
+    ...(input.status !== undefined ? { status: input.status } : {}),
+    plannedFor: input.plannedFor ?? null,
+    occurredAt: input.occurredAt ?? null,
+    durationMinutes: input.durationMinutes ?? null,
+    checkin: input.checkin ?? null,
+    outcome: input.outcome ?? null,
+    notes: input.notes ?? null,
+  });
+
   /**
    * Records a visit. Upsert by the DEVICE-MINTED id, so a retried offline sync
    * collapses into the same row.
@@ -892,27 +908,12 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       const input = parse(VisitBody, ctx.body);
       const p = ctx.principal;
-      const result = await inTenant(deps, p, async (tx) => {
-        const visit = await recordVisit(tx, p.tenantId, {
-          id: input.id,
-          repProfileId: p.repProfileId,
-          erpAccountId: input.erpAccountId,
-          erpContactId: input.erpContactId ?? null,
-          ...(input.visitType !== undefined ? { visitType: input.visitType } : {}),
-          ...(input.status !== undefined ? { status: input.status } : {}),
-          plannedFor: input.plannedFor ?? null,
-          occurredAt: input.occurredAt ?? null,
-          durationMinutes: input.durationMinutes ?? null,
-          checkin: input.checkin ?? null,
-          outcome: input.outcome ?? null,
-          notes: input.notes ?? null,
-        });
-        const products =
-          input.products !== undefined
-            ? await setVisitProducts(tx, p.tenantId, visit.id, input.products)
-            : await getVisitProducts(tx, visit.id);
-        return { visit, products };
-      });
+      // One call for the row and its detailing lines: a completed visit sent WITH the
+      // products detailed could never be recorded when this was two (see
+      // `recordVisitWithProducts`), which is the call report a rep files most often.
+      const result = await inTenant(deps, p, (tx) =>
+        recordVisitWithProducts(tx, p.tenantId, visitInput(input, p.repProfileId), input.products),
+      );
       return { status: 200, body: result };
     },
   });
@@ -1034,25 +1035,9 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
       const results: Array<{ id: string; ok: boolean; error?: string; type?: string }> = [];
       for (const input of visits) {
         try {
-          await inTenant(deps, p, async (tx) => {
-            const visit = await recordVisit(tx, p.tenantId, {
-              id: input.id,
-              repProfileId: p.repProfileId,
-              erpAccountId: input.erpAccountId,
-              erpContactId: input.erpContactId ?? null,
-              ...(input.visitType !== undefined ? { visitType: input.visitType } : {}),
-              ...(input.status !== undefined ? { status: input.status } : {}),
-              plannedFor: input.plannedFor ?? null,
-              occurredAt: input.occurredAt ?? null,
-              durationMinutes: input.durationMinutes ?? null,
-              checkin: input.checkin ?? null,
-              outcome: input.outcome ?? null,
-              notes: input.notes ?? null,
-            });
-            if (input.products !== undefined) {
-              await setVisitProducts(tx, p.tenantId, visit.id, input.products);
-            }
-          });
+          await inTenant(deps, p, (tx) =>
+            recordVisitWithProducts(tx, p.tenantId, visitInput(input, p.repProfileId), input.products),
+          );
           results.push({ id: input.id, ok: true });
         } catch (err) {
           // The device needs to know WHICH failed and whether retrying helps, so

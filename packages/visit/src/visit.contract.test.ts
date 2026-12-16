@@ -9,6 +9,7 @@ import {
   getVisitProducts,
   listVisits,
   recordVisit,
+  recordVisitWithProducts,
   setVisitProducts,
   transitionVisit,
 } from "./store.js";
@@ -364,6 +365,73 @@ describe("visits", () => {
           await setVisitProducts(tx, TENANT, V1, [{ erpItemId: "item_a" }, { erpItemId: "item_a" }]);
         }),
       ).rejects.toThrow(/visit_product_visit_id_erp_item_id_key|duplicate key/);
+    });
+
+    it("records a visit that arrives COMPLETED together with the products detailed", async () => {
+      // The commonest call report there is: filed after the fact, already completed, with
+      // what was discussed. Written as two statements it could never succeed — the row was
+      // final before its lines were written — so it is one act that writes the lines first.
+      const result = await withTenantContext(c, TENANT, (tx) =>
+        recordVisitWithProducts(
+          tx,
+          TENANT,
+          { ...base(), status: "completed", outcome: "successful", durationMinutes: 20 },
+          [
+            { erpItemId: "item_a", keyMessage: "efficacy", reaction: "positive" },
+            { erpItemId: "item_b" },
+          ],
+        ),
+      );
+      expect(result.visit.status).toBe("completed");
+      expect(result.visit.outcome).toBe("successful");
+      expect(result.products.map((x) => [x.position, x.erp_item_id, x.reaction])).toEqual([
+        [1, "item_a", "positive"],
+        [2, "item_b", null],
+      ]);
+    });
+
+    it("completes a PLANNED visit with its products in one call", async () => {
+      await withTenantContext(c, TENANT, (tx) =>
+        recordVisit(tx, TENANT, { id: V1, repProfileId: rep, erpAccountId: "acct_auh", plannedFor: "2026-06-15" }),
+      );
+      const result = await withTenantContext(c, TENANT, (tx) =>
+        recordVisitWithProducts(tx, TENANT, { ...base(), status: "completed", outcome: "no_access" }, [
+          { erpItemId: "item_a" },
+        ]),
+      );
+      expect(result.visit.status).toBe("completed");
+      expect(result.products).toHaveLength(1);
+    });
+
+    it("accepts a REPLAY of a completed visit with the same lines, and changes nothing", async () => {
+      const body = { ...base(), status: "completed" as const, outcome: "successful" };
+      const lines = [{ erpItemId: "item_a", keyMessage: "efficacy", reaction: "positive" }];
+      const first = await withTenantContext(c, TENANT, (tx) => recordVisitWithProducts(tx, TENANT, body, lines));
+      // The device resent it because the reply was lost. Refusing would leave it in the
+      // outbox for ever; rewriting the lines would be editing a finished record.
+      const again = await withTenantContext(c, TENANT, (tx) => recordVisitWithProducts(tx, TENANT, body, lines));
+      expect(again.products.map((x) => x.id)).toEqual(first.products.map((x) => x.id));
+    });
+
+    it("still refuses DIFFERENT lines on a visit that is already final", async () => {
+      const body = { ...base(), status: "completed" as const, outcome: "successful" };
+      await withTenantContext(c, TENANT, (tx) => recordVisitWithProducts(tx, TENANT, body, [{ erpItemId: "item_a" }]));
+      await expect(
+        withTenantContext(c, TENANT, (tx) => recordVisitWithProducts(tx, TENANT, body, [{ erpItemId: "item_b" }])),
+      ).rejects.toBeInstanceOf(VisitIsFinalError);
+    });
+
+    it("refuses a completed visit with no time, with the CHECK it would have met anyway", async () => {
+      await expect(
+        withTenantContext(c, TENANT, (tx) =>
+          recordVisitWithProducts(
+            tx,
+            TENANT,
+            { id: V2, repProfileId: rep, erpAccountId: "acct_auh", status: "completed", outcome: "successful" },
+            [{ erpItemId: "item_a" }],
+          ),
+        ),
+      ).rejects.toThrow(/visit_occurred_when_done/);
     });
 
     it("cascades when a non-final visit is deleted", async () => {

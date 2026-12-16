@@ -19,3 +19,4 @@ import "./notifications/index.js";
 import "./outbox/index.js";
 import "./samples/index.js";
 import "./settings/index.js";
+import "./visits/index.js";

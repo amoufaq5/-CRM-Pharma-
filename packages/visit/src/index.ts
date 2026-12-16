@@ -19,10 +19,12 @@ export {
   getVisitProducts,
   listVisits,
   recordVisit,
+  recordVisitWithProducts,
   setVisitProducts,
   transitionVisit,
   type RecordVisitInput,
   type Visit,
   type VisitProduct,
+  type VisitProductInput,
   type VisitQuery,
 } from "./store.js";
