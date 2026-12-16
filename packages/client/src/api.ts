@@ -179,6 +179,15 @@ export function problemKind(type: string): string {
  * TEXT, not a number, because a float cannot represent 0.1 and a third decimal place of a
  * drug sample is not a rounding detail.
  */
+/**
+ * The serials of a controlled lot's units (0083) — the server's own pattern.
+ *
+ * A controlled lot is counted one unit at a time, so every movement of one names the units
+ * it moves, and the server refuses a movement whose serials do not number its quantity.
+ */
+export const SERIAL_PATTERN = /^[A-Za-z0-9._/-]{1,64}$/;
+export const Serials = z.array(z.string().regex(SERIAL_PATTERN, "not a valid serial")).min(1).max(500);
+
 export const DecimalQuantity = z
   .string()
   .regex(/^\d{1,13}(\.\d{1,3})?$/, "expected a decimal quantity");
@@ -208,6 +217,8 @@ export const DisbursementBody = z.object({
   recipientName: z.string().min(1).max(200),
   signatureSha256: z.string().regex(/^[0-9a-f]{64}$/, "expected a lowercase sha256 hex digest"),
   visitId: Uuid.nullish(),
+  /** The units handed over, for a controlled lot (0083): one serial per unit, `quantity` of them. */
+  serials: Serials.optional(),
 });
 export type DisbursementBody = z.infer<typeof DisbursementBody>;
 
@@ -251,6 +262,12 @@ export const Holding = z.object({
    * absent mean the same thing here — there is nowhere to return this material to.
    */
   last_received_from: z.string().nullish(),
+  /**
+   * A controlled lot (0083): counted unit by unit, so a hand-over has to name the serials.
+   * Optional because a cache written before this field existed has none, and absent reads as
+   * "not controlled" only for the screen's choice of form — the server decides either way.
+   */
+  controlled: z.boolean().optional(),
 });
 export type Holding = z.infer<typeof Holding>;
 
@@ -279,6 +296,7 @@ export const TransferBody = z.object({
   quantity: DecimalQuantity,
   occurredAt: z.string().datetime(),
   toRepProfileId: Uuid,
+  serials: Serials.optional(),
 });
 export type TransferBody = z.infer<typeof TransferBody>;
 
@@ -444,6 +462,9 @@ export const WriteOffBody = z.object({
   occurredAt: z.string().datetime(),
   kind: z.enum(WRITE_OFF_KINDS),
   reason: z.string().min(1).max(500),
+  serials: Serials.optional(),
+  /** Required by the server to destroy a controlled unit: a second person saw it go (0083). */
+  witnessRepProfileId: Uuid.optional(),
 });
 export type WriteOffBody = z.infer<typeof WriteOffBody>;
 
@@ -706,6 +727,7 @@ export const ReturnBody = z.object({
   occurredAt: z.string().datetime(),
   erpWarehouseId: ErpRecordId,
   reason: z.string().max(500).nullish(),
+  serials: Serials.optional(),
 });
 export type ReturnBody = z.infer<typeof ReturnBody>;
 
@@ -786,3 +808,345 @@ export const MyNotifyAddress = z
   })
   .passthrough();
 export type MyNotifyAddress = z.infer<typeof MyNotifyAddress>;
+
+// ---- custody that starts in the ERP (0082–0084) ------------------------------------
+
+/**
+ * Where an ERP issue stands, in the server's words (0082).
+ *
+ * A rep cannot receive stock by saying so. The warehouse issues it in the ERP, the CRM finds
+ * the issue on its poll, and the rep CONFIRMS what arrived — or reports what did not.
+ *
+ *   - `awaiting_lot`     the ERP movement carried no lot the CRM could read, so a manager has
+ *                        to name it before anybody can confirm it;
+ *   - `awaiting_receipt` the rep's to confirm or dispute;
+ *   - `received`         confirmed: the receipt is in the custody ledger;
+ *   - `disputed`         the rep reported a difference; nothing is in the ledger until a
+ *                        manager resolves it;
+ *   - `resolved`         a manager decided, and the ledger carries whatever was decided.
+ */
+export const ISSUE_STATUSES = ["awaiting_lot", "awaiting_receipt", "received", "disputed", "resolved"] as const;
+export type IssueStatus = (typeof ISSUE_STATUSES)[number];
+
+export const DISCREPANCY_KINDS = ["short", "damaged", "wrong_lot", "wrong_expiry"] as const;
+export type DiscrepancyKind = (typeof DISCREPANCY_KINDS)[number];
+
+export const ISSUE_RESOLUTIONS = ["accept_reported", "confirm_issued", "nothing_received"] as const;
+export type IssueResolution = (typeof ISSUE_RESOLUTIONS)[number];
+
+/** A row of `GET /v1/samples/issues` and `GET /v1/team/samples/issues`. */
+export const SampleIssue = z
+  .object({
+    id: Uuid,
+    rep_profile_id: Uuid,
+    rep_name: z.string(),
+    erp_item_id: z.string(),
+    quantity: z.string(),
+    issued_at: z.string(),
+    source_erp_warehouse_id: z.string().nullable(),
+    erp_reference: z.string().nullable(),
+    lot_number: z.string().nullable(),
+    expiry_date: z.string().nullable(),
+    lot_id: Uuid.nullable(),
+    controlled: z.boolean(),
+    material_kind: z.string().nullish(),
+    status: z.enum(ISSUE_STATUSES),
+    confirmed_at: z.string().nullable(),
+    discrepancy_kind: z.enum(DISCREPANCY_KINDS).nullable(),
+    discrepancy_received_quantity: z.string().nullable(),
+    observed_lot_number: z.string().nullable(),
+    observed_expiry_date: z.string().nullable(),
+    discrepancy_note: z.string().nullable(),
+    disputed_at: z.string().nullable(),
+    resolution: z.enum(ISSUE_RESOLUTIONS).nullable(),
+    resolved_quantity: z.string().nullable(),
+    resolution_note: z.string().nullable(),
+    resolved_at: z.string().nullable(),
+  })
+  .passthrough();
+export type SampleIssue = z.infer<typeof SampleIssue>;
+
+export const SampleIssueList = z.object({ data: z.array(SampleIssue) });
+
+/**
+ * What `POST /v1/samples/issues/:id/confirm` accepts: "it arrived, all of it".
+ *
+ * No lot and no quantity — both are the ISSUE's, read by the server, because a confirmation
+ * that disagreed with the issue would be a discrepancy and has its own route. `serials` is
+ * for a controlled lot, whose units the rep reads off the packs: the ERP carries none.
+ */
+export const IssueConfirmBody = z.object({
+  id: Uuid,
+  occurredAt: z.string().datetime(),
+  serials: Serials.optional(),
+});
+export type IssueConfirmBody = z.infer<typeof IssueConfirmBody>;
+
+/**
+ * What `POST /v1/samples/issues/:id/discrepancy` accepts: "this is not what came".
+ *
+ * Writes NOTHING to the custody ledger. A rep who reports a short delivery holds none of it
+ * until a manager resolves the report, which is the owner's rule: a rep does not decide what
+ * they hold.
+ */
+export const IssueDiscrepancyBody = z
+  .object({
+    id: Uuid,
+    kind: z.enum(DISCREPANCY_KINDS),
+    receivedQuantity: DecimalQuantity,
+    observedLotNumber: z.string().regex(SERIAL_PATTERN).nullish(),
+    observedExpiryDate: IsoDate.nullish(),
+    note: z.string().trim().min(1).max(500),
+    occurredAt: z.string().datetime(),
+  })
+  .refine((b) => b.kind !== "wrong_lot" || (b.observedLotNumber ?? null) !== null, {
+    message: "say which lot arrived",
+    path: ["observedLotNumber"],
+  })
+  .refine((b) => b.kind !== "wrong_expiry" || (b.observedExpiryDate ?? null) !== null, {
+    message: "say which expiry the packs carry",
+    path: ["observedExpiryDate"],
+  });
+export type IssueDiscrepancyBody = z.infer<typeof IssueDiscrepancyBody>;
+
+/** A manager naming the lot of an issue the ERP sent without one. */
+export const IssueLotBody = z.object({
+  lotNumber: z.string().regex(SERIAL_PATTERN),
+  expiryDate: IsoDate,
+  materialKind: z.enum(["drug_sample", "promo_material"]),
+  controlled: z.boolean(),
+});
+export type IssueLotBody = z.infer<typeof IssueLotBody>;
+
+/** A manager settling a disputed issue. */
+export const IssueResolveBody = z.object({
+  id: Uuid,
+  resolution: z.enum(ISSUE_RESOLUTIONS),
+  note: z.string().trim().min(1).max(500),
+  occurredAt: z.string().datetime(),
+  serials: Serials.optional(),
+});
+export type IssueResolveBody = z.infer<typeof IssueResolveBody>;
+
+/** A row of a custody ledger: `GET /v1/samples/ledger` and `GET /v1/team/samples/ledger`. */
+export const LedgerEntry = z
+  .object({
+    id: Uuid,
+    lot_id: Uuid,
+    rep_profile_id: Uuid,
+    kind: z.string(),
+    quantity: z.string(),
+    erp_account_id: z.string().nullable(),
+    recipient_name: z.string().nullable(),
+    signature_sha256: z.string().nullable(),
+    erp_warehouse_id: z.string().nullable(),
+    counterparty_rep_profile_id: Uuid.nullable(),
+    transfer_of: Uuid.nullable(),
+    reason: z.string().nullable(),
+    issue_id: Uuid.nullable().optional(),
+    declared_by: Uuid.nullable().optional(),
+    occurred_at: z.string(),
+    recorded_at: z.string(),
+    // Read by the server so a lot handed out in full, or a colleague this device has never
+    // listed, is still named. Optional: a server a build behind sends neither.
+    lot_number: z.string().optional(),
+    erp_item_id: z.string().optional(),
+    rep_name: z.string().optional(),
+    counterparty_name: z.string().nullable().optional(),
+  })
+  .passthrough();
+export type LedgerEntry = z.infer<typeof LedgerEntry>;
+
+export const LedgerList = z.object({ data: z.array(LedgerEntry) });
+
+/** A row of `GET /v1/samples/expiring` (and the team's, which names the rep). */
+export const ExpiringHolding = z
+  .object({
+    rep_profile_id: Uuid,
+    display_name: z.string().optional(),
+    lot_id: Uuid,
+    erp_item_id: z.string(),
+    lot_number: z.string(),
+    expiry_date: z.string(),
+    days_remaining: z.number().int(),
+    quantity_on_hand: z.string(),
+  })
+  .passthrough();
+export type ExpiringHolding = z.infer<typeof ExpiringHolding>;
+
+export const ExpiringHoldingList = z.object({ data: z.array(ExpiringHolding) });
+
+/** A row of `GET /v1/team/samples/exposure`: one rep's bag, as a manager sees it. */
+export const TeamExposure = z
+  .object({
+    rep_profile_id: Uuid,
+    display_name: z.string(),
+    lots_held: z.number().int(),
+    units_on_hand: z.string(),
+    units_in_transit: z.string(),
+    earliest_expiry: z.string().nullable(),
+    expired_lots: z.number().int(),
+    last_counted_at: z.string().nullable(),
+  })
+  .passthrough();
+export type TeamExposure = z.infer<typeof TeamExposure>;
+
+export const TeamExposureList = z.object({ data: z.array(TeamExposure) });
+
+/** `GET /v1/team/samples/obligations` rows carry the rep's name as well. */
+export const TeamObligation = Obligation.and(z.object({ display_name: z.string() }).passthrough());
+export type TeamObligation = z.infer<typeof TeamObligation>;
+export const TeamObligationList = z.object({ data: z.array(TeamObligation) });
+
+/** A row of `GET /v1/samples/obligations/:lotId/history`: one obligation in a chain. */
+export const ObligationHistoryEntry = z
+  .object({
+    id: Uuid,
+    sequence_number: z.number().int(),
+    continues_obligation_id: Uuid.nullable(),
+    quantity_at_discovery: z.string(),
+    expired_on: z.string(),
+    discovered_on: z.string(),
+    due_by: z.string(),
+    status: z.enum(["open", "overdue", "resolved"]),
+    resolved_on: z.string().nullable(),
+    resolution: z.string().nullable(),
+    resolving_transaction_id: Uuid.nullable(),
+    resolving_transaction_kind: z.string().nullable(),
+  })
+  .passthrough();
+export type ObligationHistoryEntry = z.infer<typeof ObligationHistoryEntry>;
+
+export const ObligationHistoryList = z.object({ data: z.array(ObligationHistoryEntry) });
+
+/** A row of `GET /v1/samples/disbursements/:id/signature`: a signature filed for a hand-over. */
+export const SignatureRecord = z
+  .object({
+    id: Uuid,
+    content_type: z.string(),
+    byte_size: z.number().int(),
+    content_sha256: z.string(),
+    status: z.string(),
+    uploaded_by: Uuid,
+    uploaded_at: z.string(),
+    supersedes_attachment_id: Uuid.nullable(),
+    superseded_by_attachment_id: Uuid.nullable(),
+    superseded_reason: z.string().nullable(),
+  })
+  .passthrough();
+export type SignatureRecord = z.infer<typeof SignatureRecord>;
+
+export const SignatureRecordList = z.object({ data: z.array(SignatureRecord) });
+
+export const UNIT_STATUSES = [
+  "registered",
+  "held",
+  "in_transit",
+  "disbursed",
+  "returned",
+  "destroyed",
+  "written_off",
+  "missing",
+] as const;
+export type UnitStatus = (typeof UNIT_STATUSES)[number];
+
+/** A row of `GET /v1/samples/units`: one unit of a controlled lot, and who answers for it. */
+export const SampleUnit = z
+  .object({
+    id: Uuid,
+    lot_id: Uuid,
+    lot_number: z.string(),
+    serial: z.string(),
+    status: z.string(),
+    holder_rep_profile_id: Uuid.nullable(),
+    holder_name: z.string().nullable(),
+    updated_at: z.string(),
+  })
+  .passthrough();
+export type SampleUnit = z.infer<typeof SampleUnit>;
+
+export const SampleUnitList = z.object({ data: z.array(SampleUnit) });
+
+/** One step of a unit's history, in `GET /v1/samples/units/:id/history`. */
+export const UnitMovement = z
+  .object({
+    transaction_id: Uuid,
+    kind: z.string(),
+    from_status: z.string(),
+    to_status: z.string(),
+    accountable_rep_profile_id: Uuid,
+    accountable_name: z.string(),
+    witness_rep_profile_id: Uuid.nullable(),
+    witness_name: z.string().nullable(),
+    erp_account_id: z.string().nullable(),
+    recipient_name: z.string().nullable(),
+    occurred_at: z.string(),
+  })
+  .passthrough();
+export type UnitMovement = z.infer<typeof UnitMovement>;
+
+export const UnitMovementList = z.object({ data: z.array(UnitMovement) });
+
+/** `GET /v1/samples/units/:id/history`: the unit as it stands now, and every step that brought it there. */
+export const SampleUnitHistory = SampleUnit.extend({ history: z.array(UnitMovement) });
+export type SampleUnitHistory = z.infer<typeof SampleUnitHistory>;
+
+/** `GET /v1/samples/counts/:id`: the document, its lines and, for a controlled lot, its units. */
+export const CountDetail = Count.and(
+  z
+    .object({
+      lines: z.array(
+        z
+          .object({
+            lot_id: Uuid,
+            lot_number: z.string(),
+            counted_quantity: z.string(),
+            expected_quantity: z.string(),
+            variance: z.string(),
+            device_expected_quantity: z.string().nullable(),
+            device_variance: z.string().nullable(),
+          })
+          .passthrough(),
+      ),
+      units: z.array(z.object({ lot_id: Uuid, serial: z.string() }).passthrough()).optional(),
+    })
+    .passthrough(),
+);
+export type CountDetail = z.infer<typeof CountDetail>;
+
+/** `POST /v1/samples/counts/:id/units`: the serials of one controlled lot that were found. */
+export const CountUnitsBody = z.object({
+  lotId: Uuid,
+  serials: z.array(z.string().regex(SERIAL_PATTERN)).max(500),
+});
+export type CountUnitsBody = z.infer<typeof CountUnitsBody>;
+
+/** One finding of a reconciliation between the CRM and the ERP (0084). */
+export const ReconciliationFinding = z
+  .object({
+    kind: z.string(),
+    erp_item_id: z.string().nullable(),
+    detail: z.string(),
+    erp_quantity: z.string().optional(),
+    crm_quantity: z.string().optional(),
+    pending_quantity: z.string().optional(),
+    subject_id: z.string().optional(),
+  })
+  .passthrough();
+export type ReconciliationFinding = z.infer<typeof ReconciliationFinding>;
+
+/** A row of `GET /v1/team/samples/reconciliation`. */
+export const Reconciliation = z
+  .object({
+    id: Uuid,
+    rep_profile_id: Uuid,
+    display_name: z.string(),
+    erp_location_id: z.string(),
+    run_at: z.string(),
+    difference_count: z.number().int(),
+    findings: z.array(ReconciliationFinding),
+  })
+  .passthrough();
+export type Reconciliation = z.infer<typeof Reconciliation>;
+
+export const ReconciliationList = z.object({ data: z.array(Reconciliation) });

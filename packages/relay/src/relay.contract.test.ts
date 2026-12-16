@@ -10,6 +10,11 @@ import { claimBatch, outboxLag, reclaimStale } from "./store.js";
 
 import { appPool, TENANT_RELAY as TENANT, registerFixtureTenant} from "@crm/db/testing";
 
+/** The database's `now()`, rounded UP to a whole millisecond (see sequence.contract.test.ts). */
+const DUE_NOW_SQL = `SELECT date_trunc('milliseconds', now())
+                          + CASE WHEN now() > date_trunc('milliseconds', now())
+                                 THEN interval '1 millisecond' ELSE interval '0' END AS now`;
+
 /**
  * `appPool()`, not `testPool()`: this pool is handed to code that opens its OWN
  * connections, and those inherit the pool's role. The admin pool would run every one of
@@ -329,13 +334,14 @@ describe("concurrent workers and leases", () => {
       // `next_attempt_at` defaults to Postgres's `now()` and `claimBatch` compares it to the
       // instant the caller supplies, so a Node clock even slightly behind the server's makes
       // both claims return nothing and this test fail as "expected 0 to be 6" — about two
-      // workers that were doing exactly the right thing.
+      // workers that were doing exactly the right thing. Rounded up to the millisecond for the
+      // other reason recorded there: a `Date` truncates the microseconds `now()` carries.
       const [first, second] = await Promise.all([
         withTenantContext(a, TENANT, async (tx) =>
-          claimBatch(tx, TENANT, "worker-a", 3, (await tx.query<{ now: Date }>("SELECT now() AS now")).rows[0]!.now),
+          claimBatch(tx, TENANT, "worker-a", 3, (await tx.query<{ now: Date }>(DUE_NOW_SQL)).rows[0]!.now),
         ),
         withTenantContext(b, TENANT, async (tx) =>
-          claimBatch(tx, TENANT, "worker-b", 3, (await tx.query<{ now: Date }>("SELECT now() AS now")).rows[0]!.now),
+          claimBatch(tx, TENANT, "worker-b", 3, (await tx.query<{ now: Date }>(DUE_NOW_SQL)).rows[0]!.now),
         ),
       ]);
       const ids = [...first, ...second].map((r) => r.id);

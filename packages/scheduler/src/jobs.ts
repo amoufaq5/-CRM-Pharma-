@@ -19,6 +19,10 @@ export const JOB_NAMES = [
   "tenant_deletion_watch",
   "notify_approvals",
   "referential_check",
+  /** 0082, ADR-0005: read what the ERP moved into each rep's stock location. */
+  "sample_issue_poll",
+  /** 0084: compare each rep's ledger with what the ERP issued and received back. */
+  "sample_reconcile",
 ] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
@@ -126,6 +130,12 @@ export const DEFAULT_INTERVALS_MS: Readonly<Record<JobName, number>> = {
   tenant_deletion_watch: 24 * 60 * 60_000,
   notify_approvals: 15 * 60_000,
   referential_check: 24 * 60 * 60_000,
+  // Every fifteen minutes: an issue a rep cannot see is stock they cannot hand out. A full
+  // read per location (the ERP offers no "since", ADR-0005 F3), which is why not faster.
+  sample_issue_poll: 15 * 60_000,
+  // Nightly, like the referential check, and for the same reason: a difference is for a
+  // person this week, not a page tonight.
+  sample_reconcile: 24 * 60 * 60_000,
 };
 
 /**

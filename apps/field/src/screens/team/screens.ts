@@ -16,7 +16,8 @@ import type { TeamFailedWrite, TeamMember } from "./wire.js";
  *
  * WHAT THIS AREA DRAWS AND WHAT IT ONLY LINKS TO. A rep's visits and the stock they carry are
  * screens of their own areas (visits, samples), registered there at `/team/reps/:id/visits` and
- * `/team/reps/:id/samples`; this area links by path and registers neither. The failed ERP writes
+ * `/team/samples/ledger/:repId`; this area links by path and registers neither (links.test.ts
+ * proves both paths are routes once every area is registered). The failed ERP writes
  * are drawn here, because `GET /v1/team/erp-writes/failed` is the team's own route and the
  * retry is the manager's act.
  */
@@ -31,7 +32,8 @@ const words = (): RemoteWords => ({
 /** The routes this area links to and other areas register. One place, so a rename is one edit. */
 export const TEAM_LINKS = {
   visits: "/team/reps/:id/visits",
-  samples: "/team/reps/:id/samples",
+  // The samples area's own team route for one rep's ledger; its parameter is `repId`.
+  samples: "/team/samples/ledger/:repId",
 } as const;
 
 function statusChip(status: string): string {
@@ -140,7 +142,7 @@ export function renderRepPage(repProfileId: string): string {
     `<li><a class="menu-link grow" href="${href(TEAM_LINKS.visits, { id: repProfileId })}"><span class="name">${th(
       "visits",
     )}</span><span class="meta">${th("visitsDescription")}</span></a></li>`,
-    `<li><a class="menu-link grow" href="${href(TEAM_LINKS.samples, { id: repProfileId })}"><span class="name">${th(
+    `<li><a class="menu-link grow" href="${href(TEAM_LINKS.samples, { repId: repProfileId })}"><span class="name">${th(
       "samples",
     )}</span><span class="meta">${th("samplesDescription")}</span></a></li>`,
   ]);

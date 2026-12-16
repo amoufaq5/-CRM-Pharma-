@@ -197,10 +197,11 @@ describe("attachments", () => {
 
       await tx.query(
         `INSERT INTO crm.sample_transaction
-           (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at)
-         VALUES ($1,$2,$3,$4,'receipt',100,$5, now())
+           (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at, declared_by, reason)
+         VALUES ($1,$2,$3,$4,'receipt',100,$5, now(),$6,'fixture stock, declared for the test')
          ON CONFLICT (id) DO NOTHING`,
-        [randomUUID(), TENANT, lotId, REP, WAREHOUSE],
+        // A receipt names an ERP issue or a declarer who is not the rep (0082, ADR-0005).
+        [randomUUID(), TENANT, lotId, REP, WAREHOUSE, BOSS],
       );
 
       disbursementId = randomUUID();

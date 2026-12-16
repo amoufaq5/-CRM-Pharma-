@@ -235,6 +235,15 @@ export function toProblem(err: unknown): ApiError {
       return new ApiError("insufficient_stock", message);
     case "IncompleteRecordError":
       return new ApiError("validation_failed", message);
+    // ADR-0005. A controlled lot's movement that names the wrong units, or none: the body is
+    // well formed and the units' custody refuses it, but the remedy is in the request (name
+    // the serials), so it is a validation failure a form can render.
+    case "ControlledUnitsError":
+      return new ApiError("validation_failed", message);
+    // An ERP issue in a state that refuses the act — confirmed already, disputed, made to
+    // another rep. The request was well formed; the issue's state refuses it.
+    case "SampleIssueError":
+      return new ApiError("conflict", message);
     case "LedgerImmutableError":
     case "TransferMismatchError":
     // A transfer that already has its one terminal event — accepted, or recalled

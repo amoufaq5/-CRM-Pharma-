@@ -9,6 +9,8 @@ import type {
   IncomingTransfer,
   Me,
   RecallableTransfer,
+  SampleIssue,
+  SampleUnit,
   TransferPeer,
   Visit,
   Warehouse,
@@ -50,6 +52,14 @@ export interface CachedReference {
    * throws on an older record would lose a rep's whole queue on an upgrade.
    */
   readonly holdings?: readonly Holding[];
+  /**
+   * What the warehouse issued this rep and they have not yet settled (0082). Cached because a
+   * delivery arrives where the rep is, which is not where the signal is, and confirming it is
+   * the only way stock enters their custody.
+   */
+  readonly issues?: readonly SampleIssue[];
+  /** The controlled units this rep answers for (0083), so a hand-over offline can name them. */
+  readonly units?: readonly SampleUnit[];
   /**
    * The two halves of an open transfer, and who one can be addressed to.
    *

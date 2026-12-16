@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { createHash, createSign, generateKeyPairSync, randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import { withTenantContext } from "@crm/db";
+import { ingestLocationMovements, reconcileAll } from "@crm/sample";
 import {
   appPool,
   testPool,
@@ -65,6 +66,15 @@ describe("the API, end to end", () => {
   let auh = "";
   let dxb = "";
 
+  /** ADR-0005's append-only custody tables, whose guards the fixture lifts to clear them. */
+  const CUSTODY_GUARDED = [
+    "crm.sample_issue",
+    "crm.sample_unit",
+    "crm.sample_unit_movement",
+    "crm.sample_reconciliation",
+    "crm.rep_stock_location",
+  ];
+
   beforeAll(async () => {
     p = appPool();
     admin = await p.connect();
@@ -104,7 +114,7 @@ describe("the API, end to end", () => {
         // and both reference rep_profile with ON DELETE RESTRICT, so the fixture has to
         // disable those guards explicitly and in dependency order.
         for (const table of ["crm.call_plan", "crm.call_plan_target", "crm.call_plan_product",
-                             "crm.sample_transaction", "crm.sample_holding"]) {
+                             "crm.sample_transaction", "crm.sample_holding", ...CUSTODY_GUARDED]) {
           await tx.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
         }
         // Notifications reference rep_profile with ON DELETE RESTRICT, and obligations
@@ -141,8 +151,17 @@ describe("the API, end to end", () => {
         // references it (0056, ON DELETE RESTRICT), so the ledger goes first. The
         // production erasure derives this order from the live FK graph; a fixture has to
         // be told, and this one was the first thing the new key caught.
+        // ADR-0005's custody tables (0082-0084): units and their movements before the ledger
+        // rows they name, issues after the receipts that confirm them, all before the lot.
+        await tx.query("DELETE FROM crm.sample_reconciliation WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.sample_count_unit WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.sample_unit_movement WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.sample_count_line WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.sample_transaction WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.sample_issue WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.sample_unit WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.sample_erp_movement WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.rep_stock_location WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.sample_count WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.sample_holding WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.sample_lot WHERE tenant_id = $1", [t]);
@@ -152,7 +171,7 @@ describe("the API, end to end", () => {
         await tx.query("DELETE FROM crm.call_plan WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.cycle WHERE tenant_id = $1", [t]);
         for (const table of ["crm.call_plan", "crm.call_plan_target", "crm.call_plan_product",
-                             "crm.sample_transaction", "crm.sample_holding"]) {
+                             "crm.sample_transaction", "crm.sample_holding", ...CUSTODY_GUARDED]) {
           await tx.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
         }
         // A completed visit can carry detailing lines, and those are as final as the visit
@@ -265,6 +284,28 @@ describe("the API, end to end", () => {
     });
     const text = await res.text();
     return { status: res.status, body: text === "" ? null : JSON.parse(text), headers: res.headers };
+  }
+
+  /**
+   * Puts stock in a rep's bag the only way left that needs no ERP (ADR-0005): the manager,
+   * holding the compliance grant, declares it with a reason. A rep no longer declares their own.
+   */
+  async function declareStock(
+    repProfileId: string,
+    body: Record<string, unknown>,
+  ): Promise<{ status: number; body: any; headers: Headers }> {
+    await withTenantContext(admin, TENANT, (tx) =>
+      tx.query(
+        `INSERT INTO crm.rep_role (tenant_id, rep_profile_id, role, granted_by, valid_from)
+         SELECT $1, $2, 'compliance', $3, CURRENT_DATE
+          WHERE NOT EXISTS (SELECT 1 FROM crm.rep_role WHERE rep_profile_id = $2 AND role = 'compliance')`,
+        [TENANT, manager, otherRep],
+      ),
+    );
+    return call("POST", "/v1/samples/receipts", {
+      auth: token({ sub: "idp|mgr", tenant: TENANT }),
+      body: { repProfileId, reason: "fixture stock, declared for the test", ...body },
+    });
   }
 
   describe("health", () => {
@@ -753,9 +794,7 @@ describe("the API, end to end", () => {
       quantity: number,
       occurredAt = "2026-10-01T08:00:00.000Z",
     ): Promise<{ status: number; body: Record<string, unknown> }> =>
-      call("POST", "/v1/samples/receipts", {
-        body: { id: randomUUID(), lotId, quantity, occurredAt, erpWarehouseId: "rec_wh1" },
-      });
+      declareStock(rep, { id: randomUUID(), lotId, quantity, occurredAt, erpWarehouseId: "rec_wh1" });
 
     /**
      * The receipt is the one movement that crosses into ERP stock, so it is the one
@@ -951,14 +990,12 @@ describe("the API, end to end", () => {
       // here, the movement was written, and the ERP refused the mirrored StockMovement
       // hours later from inside the relay queue — where nobody is standing. 422 now.
       const lotId = await aLot();
-      const res = await call("POST", "/v1/samples/receipts", {
-        body: {
-          id: randomUUID(),
-          lotId,
-          quantity: 5,
-          occurredAt: "2026-10-01T08:00:00.000Z",
-          erpWarehouseId: "rec_invented",
-        },
+      const res = await declareStock(rep, {
+        id: randomUUID(),
+        lotId,
+        quantity: 5,
+        occurredAt: "2026-10-01T08:00:00.000Z",
+        erpWarehouseId: "rec_invented",
       });
       expect(res.status).toBe(422);
       expect(res.body.detail).toContain("rec_invented");
@@ -979,14 +1016,12 @@ describe("the API, end to end", () => {
       // `lot_expired` and `insufficient_stock` get. A client shows it differently: pick
       // another depot, rather than check what you typed.
       const lotId = await aLot();
-      const res = await call("POST", "/v1/samples/receipts", {
-        body: {
-          id: randomUUID(),
-          lotId,
-          quantity: 5,
-          occurredAt: "2026-10-01T08:00:00.000Z",
-          erpWarehouseId: "rec_whx",
-        },
+      const res = await declareStock(rep, {
+        id: randomUUID(),
+        lotId,
+        quantity: 5,
+        occurredAt: "2026-10-01T08:00:00.000Z",
+        erpWarehouseId: "rec_whx",
       });
       expect(res.status).toBe(409);
       expect(res.body.detail).toContain("closed");
@@ -1082,15 +1117,12 @@ describe("the API, end to end", () => {
         } else {
           expect(
             (
-              await call("POST", "/v1/samples/receipts", {
-                auth: token({ sub: "idp|rep2", tenant: TENANT }),
-                body: {
-                  id: randomUUID(),
-                  lotId,
-                  quantity,
-                  occurredAt: "2026-08-01T08:00:00.000Z",
-                  erpWarehouseId: "rec_wh1",
-                },
+              await declareStock(otherRep, {
+                id: randomUUID(),
+                lotId,
+                quantity,
+                occurredAt: "2026-08-01T08:00:00.000Z",
+                erpWarehouseId: "rec_wh1",
               })
             ).status,
           ).toBe(201);
@@ -1624,9 +1656,10 @@ describe("the API, end to end", () => {
           );
           await tx.query(
             `INSERT INTO crm.sample_transaction
-               (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at)
-             VALUES (gen_random_uuid(),$1,$2,$3,'receipt',$4,'rec_wh1','2026-10-01T08:00:00Z')`,
-            [TENANT, lot.rows[0]!.id, repId, qty],
+               (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at, declared_by, reason)
+             VALUES (gen_random_uuid(),$1,$2,$3,'receipt',$4,'rec_wh1','2026-10-01T08:00:00Z',$5,'fixture stock, declared for the test')`,
+            // A receipt names an ERP issue or a declarer who is not the rep (0082, ADR-0005).
+            [TENANT, lot.rows[0]!.id, repId, qty, repId === manager ? rep : manager],
           );
         });
       };
@@ -1708,9 +1741,9 @@ describe("the API, end to end", () => {
           lotId = lot.rows[0]!.id;
           await tx.query(
             `INSERT INTO crm.sample_transaction
-               (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at)
-             VALUES (gen_random_uuid(),$1,$2,$3,'receipt',20,'rec_wh1','2026-10-01T08:00:00Z')`,
-            [TENANT, lotId, rep],
+               (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at, declared_by, reason)
+             VALUES (gen_random_uuid(),$1,$2,$3,'receipt',20,'rec_wh1','2026-10-01T08:00:00Z',$4,'fixture stock, declared for the test')`,
+            [TENANT, lotId, rep, manager],
           );
         });
 
@@ -1757,9 +1790,9 @@ describe("the API, end to end", () => {
           lotId = lot.rows[0]!.id;
           await tx.query(
             `INSERT INTO crm.sample_transaction
-               (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at)
-             VALUES (gen_random_uuid(),$1,$2,$3,'receipt',20,'rec_wh1','2026-10-01T08:00:00Z')`,
-            [TENANT, lotId, rep],
+               (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at, declared_by, reason)
+             VALUES (gen_random_uuid(),$1,$2,$3,'receipt',20,'rec_wh1','2026-10-01T08:00:00Z',$4,'fixture stock, declared for the test')`,
+            [TENANT, lotId, rep, manager],
           );
         });
         const countId = randomUUID();
@@ -1925,14 +1958,12 @@ describe("the API, end to end", () => {
         );
         lotId = l.rows[0]!.id;
       });
-      await call("POST", "/v1/samples/receipts", {
-        body: {
-          id: randomUUID(),
-          lotId,
-          quantity: 10,
-          occurredAt: "2026-10-01T08:00:00.000Z",
-          erpWarehouseId: "rec_wh1",
-        },
+      await declareStock(rep, {
+        id: randomUUID(),
+        lotId,
+        quantity: 10,
+        occurredAt: "2026-10-01T08:00:00.000Z",
+        erpWarehouseId: "rec_wh1",
       });
       await call("POST", "/v1/samples/transfers", {
         body: {
@@ -3657,8 +3688,12 @@ describe("the API, end to end", () => {
       const lotId = await aLotFor();
       expect(
         (
-          await call("POST", "/v1/samples/receipts", {
-            body: { id: randomUUID(), lotId, quantity: 10, occurredAt: "2026-10-01T08:00:00.000Z", erpWarehouseId: "rec_wh1" },
+          await declareStock(rep, {
+            id: randomUUID(),
+            lotId,
+            quantity: 10,
+            occurredAt: "2026-10-01T08:00:00.000Z",
+            erpWarehouseId: "rec_wh1",
           })
         ).status,
       ).toBe(201);
@@ -4016,6 +4051,215 @@ describe("the API, end to end", () => {
       for (const method of ["DELETE", "PATCH"]) {
         expect((await call(method, `/v1/attachments/${up.body.id}`)).status, method).toBe(405);
       }
+    });
+  });
+
+  /**
+   * ADR-0005 over HTTP: stock reaches a rep as an ERP issue they confirm; a rep never declares
+   * it; a difference goes to the manager; a controlled lot is received unit by unit.
+   */
+  describe("custody that starts in the ERP", () => {
+    const mgrAuth = (): string => token({ sub: "idp|mgr", tenant: TENANT });
+    const repAuth = (): string => token({ sub: "idp|rep1", tenant: TENANT });
+    const otherAuth = (): string => token({ sub: "idp|rep2", tenant: TENANT });
+
+    const seedLot = async (controlled = false): Promise<string> =>
+      withTenantContext(admin, TENANT, async (tx) => {
+        const { rows } = await tx.query<{ id: string }>(
+          `INSERT INTO crm.sample_lot (tenant_id, erp_item_id, lot_number, expiry_date, material_kind, controlled)
+           VALUES ($1,'rec_iss',$2,'2027-12-31','drug_sample',$3) RETURNING id`,
+          [TENANT, `SEED-${randomUUID().slice(0, 6)}`, controlled],
+        );
+        return rows[0]!.id;
+      });
+
+    /** What the issue poll records when the ERP shows a transfer into the rep's location. */
+    const erpIssues = async (quantity = "6", reason = "lot:L-API-1 exp:2027-05-31"): Promise<string> =>
+      withTenantContext(admin, TENANT, async (tx) => {
+        const reference = `ISS-${randomUUID().slice(0, 8)}`;
+        await ingestLocationMovements(tx, TENANT, {
+          repProfileId: rep,
+          erpLocationId: "rec_loc_rep1",
+          movements: [
+            {
+              id: `sm_${randomUUID().slice(0, 12)}`,
+              warehouse_id: "rec_loc_rep1",
+              item_id: "rec_iss",
+              movement_type: "transfer_in",
+              quantity,
+              reference,
+              reason,
+              occurred_at: "2026-10-01T08:00:00Z",
+            },
+          ],
+          sources: new Map([[reference, "rec_wh1"]]),
+          now: new Date("2026-10-02T08:00:00Z"),
+        });
+        const { rows } = await tx.query<{ id: string }>(
+          "SELECT id FROM crm.sample_issue WHERE erp_reference = $1",
+          [reference],
+        );
+        return rows[0]!.id;
+      });
+
+    it("refuses a rep declaring stock, and points them at the issue", async () => {
+      const lotId = await seedLot();
+      const res = await call("POST", "/v1/samples/receipts", {
+        auth: repAuth(),
+        body: {
+          id: randomUUID(),
+          lotId,
+          repProfileId: rep,
+          quantity: 5,
+          occurredAt: "2026-10-01T08:00:00.000Z",
+          erpWarehouseId: "rec_wh1",
+          reason: "found in the car boot",
+        },
+      });
+      expect(res.status).toBe(403);
+      expect(res.body.detail).toContain("/v1/samples/issues");
+    });
+
+    it("refuses a compliance officer declaring stock into their own bag", async () => {
+      const lotId = await seedLot();
+      const res = await declareStock(manager, {
+        id: randomUUID(),
+        lotId,
+        quantity: 5,
+        occurredAt: "2026-10-01T08:00:00.000Z",
+        erpWarehouseId: "rec_wh1",
+      });
+      expect(res.status).toBe(403);
+    });
+
+    it("records a declared receipt with who declared it and why", async () => {
+      const lotId = await seedLot();
+      const res = await declareStock(rep, {
+        id: randomUUID(),
+        lotId,
+        quantity: 5,
+        occurredAt: "2026-10-01T08:00:00.000Z",
+        erpWarehouseId: "rec_wh1",
+      });
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ declared_by: manager, issue_id: null, rep_profile_id: rep });
+    });
+
+    it("lets the rep see and confirm what the warehouse issued, once, and only theirs", async () => {
+      await seedLot();
+      const issueId = await erpIssues();
+      const mine = await call("GET", "/v1/samples/issues?open=true", { auth: repAuth() });
+      expect(mine.status).toBe(200);
+      expect(mine.body.data.map((i: { id: string }) => i.id)).toEqual([issueId]);
+      expect(mine.body.data[0]).toMatchObject({ status: "awaiting_receipt", quantity: "6.000", lot_number: "L-API-1" });
+
+      const body = { id: randomUUID(), occurredAt: "2026-10-02T09:00:00.000Z" };
+      const stranger = await call("POST", `/v1/samples/issues/${issueId}/confirm`, { auth: otherAuth(), body });
+      expect(stranger.status).toBe(404);
+
+      const confirmed = await call("POST", `/v1/samples/issues/${issueId}/confirm`, { auth: repAuth(), body });
+      expect(confirmed.status).toBe(201);
+      expect(confirmed.body.issue.status).toBe("received");
+      expect(confirmed.body.receipt).toMatchObject({ issue_id: issueId, quantity: "6.000" });
+
+      // A replay from a device that lost the reply answers with the same receipt.
+      const again = await call("POST", `/v1/samples/issues/${issueId}/confirm`, { auth: repAuth(), body });
+      expect(again.status).toBe(201);
+      expect(again.body.receipt.id).toBe(confirmed.body.receipt.id);
+
+      const holdings = await call("GET", "/v1/samples/holdings", { auth: repAuth() });
+      expect(holdings.body.data.map((h: { quantity_on_hand: string }) => h.quantity_on_hand)).toEqual(["6.000"]);
+    });
+
+    it("sends a reported difference to the manager, who resolves it", async () => {
+      await seedLot();
+      const issueId = await erpIssues();
+      const reported = await call("POST", `/v1/samples/issues/${issueId}/discrepancy`, {
+        auth: repAuth(),
+        body: {
+          id: randomUUID(),
+          kind: "short",
+          receivedQuantity: 5,
+          note: "one pack missing",
+          occurredAt: "2026-10-02T09:00:00.000Z",
+        },
+      });
+      expect(reported.status).toBe(201);
+      expect(reported.body.status).toBe("disputed");
+
+      const tooMany = await call("POST", `/v1/samples/issues/${issueId}/discrepancy`, {
+        auth: repAuth(),
+        body: { id: randomUUID(), kind: "damaged", receivedQuantity: 9, note: "x", occurredAt: "2026-10-02T09:00:00.000Z" },
+      });
+      expect(tooMany.status).toBe(422);
+
+      const team = await call("GET", "/v1/team/samples/issues", { auth: mgrAuth() });
+      expect(team.body.data.map((i: { id: string }) => i.id)).toContain(issueId);
+
+      const resolve = (auth: string) =>
+        call("POST", `/v1/team/samples/issues/${issueId}/resolve`, {
+          auth,
+          body: { id: randomUUID(), resolution: "accept_reported", note: "photo checked", occurredAt: "2026-10-03T09:00:00.000Z" },
+        });
+      expect((await resolve(repAuth())).status).toBe(403);
+      expect((await resolve(otherAuth())).status).toBe(404);
+      const resolved = await resolve(mgrAuth());
+      expect(resolved.status).toBe(200);
+      expect(resolved.body.issue).toMatchObject({ status: "resolved", resolved_quantity: "5.000" });
+    });
+
+    it("receives a controlled issue only with every serial named, then follows each unit", async () => {
+      await seedLot(true);
+      const issueId = await erpIssues("2");
+      const without = await call("POST", `/v1/samples/issues/${issueId}/confirm`, {
+        auth: repAuth(),
+        body: { id: randomUUID(), occurredAt: "2026-10-02T09:00:00.000Z" },
+      });
+      expect(without.status).toBe(422);
+      const confirmed = await call("POST", `/v1/samples/issues/${issueId}/confirm`, {
+        auth: repAuth(),
+        body: { id: randomUUID(), occurredAt: "2026-10-02T09:00:00.000Z", serials: ["CX-1", "CX-2"] },
+      });
+      expect(confirmed.status).toBe(201);
+      const units = await call("GET", "/v1/samples/units", { auth: repAuth() });
+      expect(units.body.data.map((u: { serial: string; status: string }) => [u.serial, u.status])).toEqual([
+        ["CX-1", "held"],
+        ["CX-2", "held"],
+      ]);
+      const history = await call("GET", `/v1/samples/units/${units.body.data[0].id}/history`, { auth: mgrAuth() });
+      expect(history.status).toBe(200);
+      expect(history.body.history.map((h: { kind: string }) => h.kind)).toEqual(["receipt"]);
+      const hidden = await call("GET", `/v1/samples/units/${units.body.data[0].id}/history`, { auth: otherAuth() });
+      expect(hidden.status).toBe(404);
+    });
+
+    it("keeps the stock location for administrators, attributed, and shows the team reconciliation", async () => {
+      const asRep = await call("PUT", `/v1/admin/samples/stock-locations/${rep}`, {
+        auth: mgrAuth(),
+        body: { erpWarehouseId: "rec_loc_rep1", reason: "rep one's transit warehouse" },
+      });
+      expect(asRep.status).toBe(403);
+      await withTenantContext(admin, TENANT, (tx) =>
+        tx.query(
+          `INSERT INTO crm.rep_role (tenant_id, rep_profile_id, role, granted_by, valid_from)
+           VALUES ($1,$2,'administrator',$3,CURRENT_DATE)`,
+          [TENANT, manager, otherRep],
+        ),
+      );
+      const set = await call("PUT", `/v1/admin/samples/stock-locations/${rep}`, {
+        auth: mgrAuth(),
+        body: { erpWarehouseId: "rec_loc_rep1", reason: "rep one's transit warehouse" },
+      });
+      expect(set.status).toBe(200);
+      expect(set.body).toMatchObject({ rep_profile_id: rep, erp_warehouse_id: "rec_loc_rep1" });
+
+      await seedLot();
+      await erpIssues();
+      await withTenantContext(admin, TENANT, (tx) => reconcileAll(tx, TENANT, new Date("2026-10-10T08:00:00Z")));
+      const recon = await call("GET", "/v1/team/samples/reconciliation", { auth: mgrAuth() });
+      expect(recon.status).toBe(200);
+      const run = recon.body.data.find((r: { rep_profile_id: string }) => r.rep_profile_id === rep);
+      expect(run.findings.map((f: { kind: string }) => f.kind)).toEqual(["issue_unconfirmed"]);
     });
   });
 

@@ -121,6 +121,26 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   sample_count_line_count_id_fkey: { table: "sample_count_line", column: "count_id", parent: "sample_count", onDelete: "CASCADE" },
   sample_count_line_lot_id_fkey: { table: "sample_count_line", column: "lot_id", parent: "sample_lot", onDelete: "RESTRICT" },
 
+  // 0082-0084, ADR-0005: custody that starts in the ERP. RESTRICT throughout — an issue, a unit
+  // and every movement of one are the audit trail — except a count's seen units, which are part
+  // of the count.
+  rep_stock_location_rep_profile_id_fkey: { table: "rep_stock_location", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_issue_rep_profile_id_fkey: { table: "sample_issue", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_issue_lot_id_fkey: { table: "sample_issue", column: "lot_id", parent: "sample_lot", onDelete: "RESTRICT" },
+  sample_issue_disputed_by_fkey: { table: "sample_issue", column: "disputed_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_issue_resolved_by_fkey: { table: "sample_issue", column: "resolved_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_transaction_issue_id_fkey: { table: "sample_transaction", column: "issue_id", parent: "sample_issue", onDelete: "RESTRICT" },
+  sample_transaction_declared_by_fkey: { table: "sample_transaction", column: "declared_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_unit_lot_id_fkey: { table: "sample_unit", column: "lot_id", parent: "sample_lot", onDelete: "RESTRICT" },
+  sample_unit_holder_rep_profile_id_fkey: { table: "sample_unit", column: "holder_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_unit_movement_transaction_id_fkey: { table: "sample_unit_movement", column: "transaction_id", parent: "sample_transaction", onDelete: "RESTRICT" },
+  sample_unit_movement_unit_id_fkey: { table: "sample_unit_movement", column: "unit_id", parent: "sample_unit", onDelete: "RESTRICT" },
+  sample_unit_movement_accountable_rep_profile_id_fkey: { table: "sample_unit_movement", column: "accountable_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_unit_movement_witness_rep_profile_id_fkey: { table: "sample_unit_movement", column: "witness_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_count_unit_count_id_fkey: { table: "sample_count_unit", column: "count_id", parent: "sample_count", onDelete: "CASCADE" },
+  sample_count_unit_unit_id_fkey: { table: "sample_count_unit", column: "unit_id", parent: "sample_unit", onDelete: "RESTRICT" },
+  sample_reconciliation_rep_profile_id_fkey: { table: "sample_reconciliation", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+
   disposal_obligation_rep_profile_id_fkey: { table: "disposal_obligation", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
   disposal_obligation_lot_id_fkey: { table: "disposal_obligation", column: "lot_id", parent: "sample_lot", onDelete: "RESTRICT" },
   disposal_obligation_resolving_transaction_id_fkey: { table: "disposal_obligation", column: "resolving_transaction_id", parent: "sample_transaction", onDelete: "RESTRICT" },
@@ -259,6 +279,9 @@ interface Fixture {
   readonly lot: string;
   readonly tx: string;
   readonly cnt: string;
+  /** 0082's ERP issue and 0083's controlled unit, the parents ADR-0005's references need. */
+  readonly issue: string;
+  readonly unit: string;
   readonly obl: string;
   readonly ntf: string;
   readonly endp: string;
@@ -284,6 +307,8 @@ const fixture = (p: "a" | "b"): Fixture => ({
   lot: `${p}0000000-0000-4000-8000-000000000051`,
   tx: `${p}0000000-0000-4000-8000-000000000061`,
   cnt: `${p}0000000-0000-4000-8000-000000000071`,
+  issue: `${p}0000000-0000-4000-8000-0000000000e1`,
+  unit: `${p}0000000-0000-4000-8000-0000000000f1`,
   obl: `${p}0000000-0000-4000-8000-000000000081`,
   ntf: `${p}0000000-0000-4000-8000-000000000091`,
   endp: `${p}0000000-0000-4000-8000-0000000000a1`,
@@ -311,6 +336,105 @@ interface Probe {
 }
 
 const PROBES: Readonly<Record<string, Probe>> = {
+  rep_stock_location_rep_profile_id_fkey: {
+    what: "another tenant's rep given a stock location",
+    sql: `INSERT INTO crm.rep_stock_location (tenant_id, rep_profile_id, erp_warehouse_id) VALUES ($1, $2, 'loc-probe')`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  sample_issue_rep_profile_id_fkey: {
+    what: "an ERP issue made to another tenant's rep",
+    sql: `INSERT INTO crm.sample_issue (tenant_id, erp_movement_id, rep_profile_id, erp_location_id, erp_item_id,
+                                       quantity, issued_at, lot_id, status)
+          VALUES ($1, 'sm-probe', $2, 'loc', 'item-fk', 1, now(), $3, 'awaiting_receipt')`,
+    params: [TENANT_FK_B, A.rep1, B.lot],
+  },
+  sample_issue_lot_id_fkey: {
+    what: "an ERP issue of another tenant's lot",
+    sql: `INSERT INTO crm.sample_issue (tenant_id, erp_movement_id, rep_profile_id, erp_location_id, erp_item_id,
+                                       quantity, issued_at, lot_id, status)
+          VALUES ($1, 'sm-probe', $2, 'loc', 'item-fk', 1, now(), $3, 'awaiting_receipt')`,
+    params: [TENANT_FK_B, B.rep1, A.lot],
+  },
+  sample_issue_disputed_by_fkey: {
+    what: "an issue disputed by another tenant's rep",
+    sql: `UPDATE crm.sample_issue SET disputed_by = $2 WHERE id = $1`,
+    params: [B.issue, A.rep1],
+  },
+  sample_issue_resolved_by_fkey: {
+    what: "an issue resolved by another tenant's rep",
+    sql: `UPDATE crm.sample_issue SET resolved_by = $2 WHERE id = $1`,
+    params: [B.issue, A.rep1],
+  },
+  sample_transaction_issue_id_fkey: {
+    what: "a receipt confirming another tenant's ERP issue",
+    sql: `INSERT INTO crm.sample_transaction (id, tenant_id, lot_id, rep_profile_id, kind, quantity,
+                                              erp_warehouse_id, occurred_at, issue_id)
+          VALUES (gen_random_uuid(), $1, $2, $3, 'receipt', 1, 'wh', now(), $4)`,
+    params: [TENANT_FK_B, B.lot, B.rep1, A.issue],
+  },
+  sample_transaction_declared_by_fkey: {
+    what: "a receipt declared by another tenant's rep",
+    sql: `INSERT INTO crm.sample_transaction (id, tenant_id, lot_id, rep_profile_id, kind, quantity,
+                                              erp_warehouse_id, occurred_at, declared_by, reason)
+          VALUES (gen_random_uuid(), $1, $2, $3, 'receipt', 1, 'wh', now(), $4, 'probe')`,
+    params: [TENANT_FK_B, B.lot, B.rep1, A.rep1],
+  },
+  sample_unit_lot_id_fkey: {
+    what: "a controlled unit of another tenant's lot",
+    sql: `INSERT INTO crm.sample_unit (tenant_id, lot_id, serial) VALUES ($1, $2, 'SN-PROBE')`,
+    params: [TENANT_FK_B, A.lot],
+  },
+  sample_unit_holder_rep_profile_id_fkey: {
+    what: "a controlled unit held by another tenant's rep",
+    sql: `INSERT INTO crm.sample_unit (tenant_id, lot_id, serial, status, holder_rep_profile_id)
+          VALUES ($1, $2, 'SN-PROBE', 'held', $3)`,
+    params: [TENANT_FK_B, B.lot, A.rep1],
+  },
+  sample_unit_movement_transaction_id_fkey: {
+    what: "a unit movement naming another tenant's ledger row",
+    sql: `INSERT INTO crm.sample_unit_movement (tenant_id, transaction_id, unit_id, from_status, to_status,
+                                                accountable_rep_profile_id)
+          VALUES ($1, $2, $3, 'held', 'held', $4)`,
+    params: [TENANT_FK_B, A.tx, B.unit, B.rep1],
+  },
+  sample_unit_movement_unit_id_fkey: {
+    what: "a movement of another tenant's unit",
+    sql: `INSERT INTO crm.sample_unit_movement (tenant_id, transaction_id, unit_id, from_status, to_status,
+                                                accountable_rep_profile_id)
+          VALUES ($1, $2, $3, 'held', 'held', $4)`,
+    params: [TENANT_FK_B, B.tx, A.unit, B.rep1],
+  },
+  sample_unit_movement_accountable_rep_profile_id_fkey: {
+    what: "a unit made the responsibility of another tenant's rep",
+    sql: `INSERT INTO crm.sample_unit_movement (tenant_id, transaction_id, unit_id, from_status, to_status,
+                                                accountable_rep_profile_id)
+          VALUES ($1, $2, $3, 'held', 'held', $4)`,
+    params: [TENANT_FK_B, B.tx, B.unit, A.rep1],
+  },
+  sample_unit_movement_witness_rep_profile_id_fkey: {
+    what: "a destruction witnessed by another tenant's rep",
+    sql: `INSERT INTO crm.sample_unit_movement (tenant_id, transaction_id, unit_id, from_status, to_status,
+                                                accountable_rep_profile_id, witness_rep_profile_id)
+          VALUES ($1, $2, $3, 'held', 'held', $4, $5)`,
+    params: [TENANT_FK_B, B.tx, B.unit, B.rep1, A.rep1],
+  },
+  sample_count_unit_count_id_fkey: {
+    what: "a unit seen by another tenant's count",
+    sql: `INSERT INTO crm.sample_count_unit (tenant_id, count_id, unit_id) VALUES ($1, $2, $3)`,
+    params: [TENANT_FK_B, A.cnt, B.unit],
+  },
+  sample_count_unit_unit_id_fkey: {
+    what: "a count that saw another tenant's unit",
+    sql: `INSERT INTO crm.sample_count_unit (tenant_id, count_id, unit_id) VALUES ($1, $2, $3)`,
+    params: [TENANT_FK_B, B.cnt, A.unit],
+  },
+  sample_reconciliation_rep_profile_id_fkey: {
+    what: "a reconciliation of another tenant's rep",
+    sql: `INSERT INTO crm.sample_reconciliation (tenant_id, rep_profile_id, erp_location_id, difference_count,
+                                                 fingerprint, findings)
+          VALUES ($1, $2, 'loc', 0, $3, '[]'::jsonb)`,
+    params: [TENANT_FK_B, A.rep1, SIG],
+  },
   account_assignment_territory_id_fkey: {
     what: "an account assigned to another tenant's territory",
     sql: `INSERT INTO crm.account_assignment (tenant_id, erp_account_id, territory_id, valid_from)
@@ -835,6 +959,16 @@ describe("a cross-tenant reference is refused by the database", () => {
         [f.cnt, tenant, f.rep1],
       );
       await tx.query(
+        `INSERT INTO crm.sample_issue (id, tenant_id, erp_movement_id, rep_profile_id, erp_location_id, erp_item_id,
+                                       quantity, issued_at, lot_id, status)
+         VALUES ($1, $2, $3, $4, 'loc-fk', 'item-fk', 1, now(), $5, 'awaiting_receipt')`,
+        [f.issue, tenant, `sm-fk-${tenant.slice(0, 8)}`, f.rep1, f.lot],
+      );
+      await tx.query(
+        `INSERT INTO crm.sample_unit (id, tenant_id, lot_id, serial) VALUES ($1, $2, $3, 'SN-FK-1')`,
+        [f.unit, tenant, f.lot],
+      );
+      await tx.query(
         `INSERT INTO crm.disposal_obligation (tenant_id, id, rep_profile_id, lot_id, quantity_at_discovery,
                                               expired_on, discovered_on, due_by)
          VALUES ($1, $2, $3, $4, 5, DATE '2026-01-05', DATE '2026-01-06', DATE '2026-02-05')`,
@@ -934,6 +1068,9 @@ describe("a cross-tenant reference is refused by the database", () => {
     // 0061 and 0062, the same shape again: the configuration log is append-only and the
     // policy's log is too, so a fixture handing back a tenant it borrowed says so.
     "config_change", "disposal_policy_change",
+    // 0082-0084: the issue and the unit are custody records that refuse deletion, the unit
+    // movements and reconciliation runs are append-only, and a stock location is attributed.
+    "sample_issue", "sample_unit", "sample_unit_movement", "sample_reconciliation", "rep_stock_location",
   ];
 
   const unseed = async (tenant: string): Promise<void> => {
@@ -947,8 +1084,9 @@ describe("a cross-tenant reference is refused by the database", () => {
         "attachment_access", "attachment_blob", "attachment",
         "notification_endpoint_probe",
         "notification_delivery", "notification", "notification_endpoint",
-        "disposal_obligation", "sample_count_line", "sample_count",
-        "sample_holding", "sample_transaction", "sample_lot",
+        "disposal_obligation", "sample_reconciliation", "rep_stock_location",
+        "sample_count_unit", "sample_unit_movement", "sample_count_line", "sample_count",
+        "sample_holding", "sample_transaction", "sample_issue", "sample_unit", "sample_lot",
         "visit_product", "visit",
         "call_plan_product", "call_plan_target", "call_plan", "cycle",
         // 0062's proposal is a parent of both configuration logs and names two reps, so the

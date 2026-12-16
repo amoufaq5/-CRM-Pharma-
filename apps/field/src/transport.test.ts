@@ -44,6 +44,23 @@ describe("ApiTransport", () => {
     expect(headers["x-tenant-id"]).toBeUndefined();
   });
 
+  it("sends an issue confirmation and a discrepancy to the issue's own routes, id encoded", async () => {
+    const { impl, calls } = stubFetch([new Response("{}", { status: 201 }), new Response("{}", { status: 200 })]);
+    const t = new ApiTransport({ baseUrl: "", accessToken: () => "t", fetchImpl: impl });
+    await t.postIssueConfirmation("a/b", { id: "c", occurredAt: "2026-10-08T08:00:00.000Z" });
+    await t.postIssueDiscrepancy("iss-1", {
+      id: "d",
+      kind: "short",
+      receivedQuantity: "8",
+      note: "two missing",
+      occurredAt: "2026-10-08T08:00:00.000Z",
+    });
+    expect(calls.map((c) => [c.init?.method, c.url])).toEqual([
+      ["POST", "/v1/samples/issues/a%2Fb/confirm"],
+      ["POST", "/v1/samples/issues/iss-1/discrepancy"],
+    ]);
+  });
+
   it("reads the token on every call, so a refresh is picked up", async () => {
     let token = "first";
     const { impl, calls } = stubFetch([new Response("{}", { status: 200 }), new Response("{}", { status: 200 })]);

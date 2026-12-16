@@ -132,9 +132,10 @@ describe("dead letters", () => {
     const movementId = randomUUID();
     await tx.query(
       `INSERT INTO crm.sample_transaction
-         (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at)
-       VALUES ($1,$2,$3,$4,'receipt',10,'DL-WH','2026-10-01T08:00:00Z')`,
-      [movementId, TENANT, lot.rows[0]!.id, rep],
+         (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at, declared_by, reason)
+       VALUES ($1,$2,$3,$4,'receipt',10,'DL-WH','2026-10-01T08:00:00Z',$5,'fixture stock, declared for the test')`,
+      // A receipt names an ERP issue or a declarer who is not the rep (0082, ADR-0005).
+      [movementId, TENANT, lot.rows[0]!.id, rep, rep === MANAGER ? PEER : MANAGER],
     );
     const { id } = (
       await enqueueOutbox(tx, TENANT, {

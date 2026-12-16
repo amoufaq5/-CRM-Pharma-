@@ -22,6 +22,11 @@ import { appPool, TENANT_OUTBOX_SEQ as TENANT, registerFixtureTenant} from "@crm
  * pool's role, and the admin role bypasses RLS even under FORCE.
  */
 
+/** The database's `now()`, rounded UP to a whole millisecond so a JS `Date` cannot truncate it. */
+const DUE_NOW_SQL = `SELECT date_trunc('milliseconds', now())
+                          + CASE WHEN now() > date_trunc('milliseconds', now())
+                                 THEN interval '1 millisecond' ELSE interval '0' END AS now`;
+
 const CREATE = "create";
 const WIN = "transition:win";
 
@@ -86,9 +91,18 @@ describe("crm.outbox.seq orders rows enqueued in one transaction", () => {
    * prove from here that skew is what happened on that run; what I can say is that this test did
    * not need to depend on it, and now does not. The clock that stamps the rows is the clock that
    * decides they are due.
+   *
+   * AND IT IS ROUNDED UP TO THE MILLISECOND. `now()` carries microseconds; the `Date` node-postgres
+   * parses it into carries milliseconds, so the value is TRUNCATED on its way to `claimBatch`. A
+   * pair enqueued at 12:00:00.165016 and claimed in a transaction that began at 12:00:00.165300
+   * (the same millisecond, which a fast machine reaches routinely) is handed `.165`, which is
+   * before `.165016`, and the claim returns `[]` — the same "expected [] to deeply equal [create,
+   * transition:win]" as a skewed Node clock, and it reproduced about one run in three when this
+   * file ran on its own. Rounding up keeps the instant at or after every row the earlier
+   * transactions stamped, which is the only property these tests need from it.
    */
   const claimNow = (tx: PoolClient): Promise<Date> =>
-    tx.query<{ now: Date }>("SELECT now() AS now").then((r) => r.rows[0]!.now);
+    tx.query<{ now: Date }>(DUE_NOW_SQL).then((r) => r.rows[0]!.now);
 
   /** Appends `operations` for one target record, in the order given, in ONE transaction. */
   async function enqueuePair(target: string, operations: readonly string[]): Promise<void> {

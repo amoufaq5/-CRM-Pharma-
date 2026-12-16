@@ -1,5 +1,7 @@
 import type {
   AcceptBody,
+  IssueConfirmBody,
+  IssueDiscrepancyBody,
   CountBody,
   CountLineBody,
   ReturnBody,
@@ -48,6 +50,11 @@ export type OutboxState = (typeof OUTBOX_STATES)[number];
  */
 export const OUTBOX_KINDS = [
   "visit",
+  // Receipt confirmations come before anything that spends stock: a hand-over recorded
+  // against a confirmation queued offline depends on it, and sending the confirmation first
+  // lands both on one reconnection. A discrepancy waits for nothing and nothing waits for it.
+  "issue_confirmation",
+  "issue_discrepancy",
   "disbursement",
   "signature",
   "transfer",
@@ -139,6 +146,38 @@ export interface SignatureEntry extends OutboxEntryBase {
   readonly disbursementOf: string;
   /** Always set, to the disbursement: the upload route 404s until that row exists. */
   readonly dependsOn: readonly string[];
+}
+
+/**
+ * "It arrived, all of it" — a rep confirming stock the warehouse issued in the ERP (0082).
+ *
+ * The ONLY way stock enters a rep's custody from their own device. The owner's rule is that
+ * a rep never creates or adjusts stock; they confirm what was issued to them, and the
+ * server writes the receipt from the ISSUE's lot and quantity, not from anything here.
+ *
+ * `lotOf` and `quantity` are copies of the issue's, kept on the row so the device can say
+ * what a queued confirmation will put in the bag — and so a hand-over recorded against it
+ * offline can name it as a dependency. They are never sent: the route takes neither.
+ */
+export interface IssueConfirmationEntry extends OutboxEntryBase {
+  readonly kind: "issue_confirmation";
+  readonly body: IssueConfirmBody;
+  /** The issue — the id in the route's path. It is on the server already: that is how this device heard of it. */
+  readonly issueOf: string;
+  readonly lotOf: string;
+  readonly quantity: string;
+}
+
+/**
+ * "This is not what came" — writes nothing to the ledger; a manager decides (0082).
+ *
+ * No dependency, like an acceptance: the issue it disputes reached this device FROM the
+ * server. Queued in the same slot-per-issue sense as everything else, keyed by its own id.
+ */
+export interface IssueDiscrepancyEntry extends OutboxEntryBase {
+  readonly kind: "issue_discrepancy";
+  readonly body: IssueDiscrepancyBody;
+  readonly issueOf: string;
 }
 
 export interface TransferEntry extends OutboxEntryBase {
@@ -282,6 +321,8 @@ export interface ExpenseSubmitEntry extends OutboxEntryBase {
 
 export type OutboxEntry =
   | VisitEntry
+  | IssueConfirmationEntry
+  | IssueDiscrepancyEntry
   | DisbursementEntry
   | SignatureEntry
   | TransferEntry
@@ -348,6 +389,8 @@ type OutboxEntryStatus = Pick<OutboxEntryBase, "state" | "attempts" | "nextAttem
 
 export type NewOutboxEntry =
   | Omit<VisitEntry, keyof OutboxEntryStatus>
+  | Omit<IssueConfirmationEntry, keyof OutboxEntryStatus>
+  | Omit<IssueDiscrepancyEntry, keyof OutboxEntryStatus>
   | Omit<DisbursementEntry, keyof OutboxEntryStatus>
   | Omit<SignatureEntry, keyof OutboxEntryStatus>
   | Omit<TransferEntry, keyof OutboxEntryStatus>
@@ -386,9 +429,70 @@ export function enqueueDisbursement(
   entries: readonly OutboxEntry[],
   body: DisbursementBody,
   now: number,
-  opts: Attribution,
+  opts: Attribution & {
+    /**
+     * Receipt confirmations still queued on this device that put the stock being handed over
+     * into the bag (`confirmationsForLot`). The server refuses a hand-over of stock it does
+     * not know the rep holds, and a confirmation recorded in the same lift as the hand-over
+     * is the case: without the dependency an order the server cannot see would decide it.
+     */
+    readonly dependsOn?: readonly string[];
+  },
 ): readonly OutboxEntry[] {
-  return enqueue(entries, { id: body.id, kind: "disbursement", body, createdBy: opts.createdBy }, now);
+  const deps = opts.dependsOn ?? [];
+  return enqueue(
+    entries,
+    { id: body.id, kind: "disbursement", body, createdBy: opts.createdBy, ...(deps.length > 0 ? { dependsOn: deps } : {}) },
+    now,
+  );
+}
+
+/**
+ * A rep confirming an issue the ERP sent them.
+ *
+ * One slot per ISSUE rather than per confirmation id: confirming the same issue twice on one
+ * device replaces the first row instead of queueing a second receipt — which the server
+ * would refuse anyway, but as a refusal hours later rather than as nothing.
+ */
+export function enqueueIssueConfirmation(
+  entries: readonly OutboxEntry[],
+  body: IssueConfirmBody,
+  now: number,
+  opts: Attribution & { readonly issueOf: string; readonly lotOf: string; readonly quantity: string },
+): readonly OutboxEntry[] {
+  const withoutEarlier = entries.filter((e) => !(e.kind === "issue_confirmation" && e.issueOf === opts.issueOf && e.id !== body.id));
+  return enqueue(
+    withoutEarlier,
+    {
+      id: body.id,
+      kind: "issue_confirmation",
+      body,
+      issueOf: opts.issueOf,
+      lotOf: opts.lotOf,
+      quantity: opts.quantity,
+      createdBy: opts.createdBy,
+    },
+    now,
+  );
+}
+
+/** A rep reporting that an issue did not arrive as the ERP says it was sent. */
+export function enqueueIssueDiscrepancy(
+  entries: readonly OutboxEntry[],
+  body: IssueDiscrepancyBody,
+  now: number,
+  opts: Attribution & { readonly issueOf: string },
+): readonly OutboxEntry[] {
+  // A report replaces a confirmation of the same issue still waiting on this device: the rep
+  // changed their mind before it left, and sending both would be the second refused.
+  const withoutConfirmation = entries.filter(
+    (e) => !((e.kind === "issue_confirmation" || e.kind === "issue_discrepancy") && e.issueOf === opts.issueOf),
+  );
+  return enqueue(
+    withoutConfirmation,
+    { id: body.id, kind: "issue_discrepancy", body, issueOf: opts.issueOf, createdBy: opts.createdBy },
+    now,
+  );
 }
 
 /**

@@ -187,12 +187,15 @@ import {
   transferOut,
   transferPeers,
   writeOff,
+  stockLocationOf,
+  countUnits,
 } from "@crm/sample";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 
 import { requireAnyRole, requireRole, type Principal } from "../principal.js";
 import { registerDirectoryRoutes } from "./directory.js";
+import { registerSampleCustodyRoutes } from "./sample-custody.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 
@@ -441,6 +444,9 @@ const CountLineBody = z.object({
     .nullish(),
 });
 
+/** The serials of a controlled lot's units (0083). Same shape as `crm.sample_unit.serial`. */
+export const SERIALS = z.array(z.string().regex(/^[A-Za-z0-9._/-]{1,64}$/)).min(1).max(500);
+
 const DisbursementBody = z.object({
   id: UUID,
   lotId: UUID,
@@ -452,14 +458,25 @@ const DisbursementBody = z.object({
   /** The sha256 of the signature captured on the device. See 0017 on why a hash. */
   signatureSha256: z.string().regex(/^[0-9a-f]{64}$/, "expected a lowercase sha256 hex digest"),
   visitId: UUID.nullish(),
+  /** For a controlled lot: which units were handed over (0083). */
+  serials: SERIALS.optional(),
 });
 
-const ReceiptBody = z.object({
+/**
+ * A receipt the ERP never issued, declared by a manager or administrator (ADR-0005).
+ *
+ * The rep receiving it is named in the body and may not be the caller: a rep does not
+ * declare stock into their own bag. The reason is required and lands on the ledger row.
+ */
+const DeclaredReceiptBody = z.object({
   id: UUID,
   lotId: UUID,
+  repProfileId: UUID,
   quantity: z.union([z.string().regex(/^\d{1,13}(\.\d{1,3})?$/), z.number().positive()]),
   occurredAt: z.string().datetime(),
   erpWarehouseId: ERP_ID,
+  reason: z.string().trim().min(10).max(500),
+  serials: SERIALS.optional(),
 });
 
 const TransferBody = z.object({
@@ -468,6 +485,7 @@ const TransferBody = z.object({
   quantity: z.union([z.string().regex(/^\d{1,13}(\.\d{1,3})?$/), z.number().positive()]),
   occurredAt: z.string().datetime(),
   toRepProfileId: UUID,
+  serials: SERIALS.optional(),
 });
 
 const AcceptBody = z.object({ id: UUID, occurredAt: z.string().datetime() });
@@ -482,6 +500,9 @@ const WriteOffBody = z.object({
   kind: z.enum(["destruction", "expiry_writeoff"]),
   /** Required by the schema too; stated here so the 422 names the field. */
   reason: z.string().min(1).max(500),
+  serials: SERIALS.optional(),
+  /** For a controlled lot's destruction: the second person who saw it (0083). */
+  witnessRepProfileId: UUID.optional(),
 });
 
 const ReturnBody = z.object({
@@ -491,6 +512,7 @@ const ReturnBody = z.object({
   occurredAt: z.string().datetime(),
   erpWarehouseId: ERP_ID,
   reason: z.string().max(500).nullish(),
+  serials: SERIALS.optional(),
 });
 
 /**
@@ -516,6 +538,7 @@ async function recordDisbursement(
     signatureSha256: input.signatureSha256,
     ...(input.erpContactId != null ? { erpContactId: input.erpContactId } : {}),
     ...(input.visitId != null ? { visitId: input.visitId } : {}),
+    ...(input.serials !== undefined ? { serials: input.serials } : {}),
   });
   return row;
 }
@@ -1334,52 +1357,53 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   });
 
   /**
-   * The rep confirms receipt of stock from a warehouse.
+   * Declares stock into a rep's bag that the ERP never issued — the audited exception.
    *
-   * The one movement that crosses into ERP-controlled stock, so this is the one route
-   * that writes the outbox — the mirrored `StockMovement` (an `issue`, from the ERP's
-   * side of the door) is enqueued in the SAME transaction. A receipt that committed
-   * without its mirror would leave the ERP's warehouse balance permanently overstated.
+   * Since ADR-0005 a rep does not declare stock: it reaches their bag as an ERP issue they
+   * confirm (`POST /v1/samples/issues/:id/confirm`). This route stays for the cases the ERP
+   * cannot express — stock handed over at a meeting before the warehouse moved it, a
+   * migration from another system — and only a compliance officer or administrator may use
+   * it, naming a rep who is not themselves, with a reason. The database refuses a receipt
+   * that is neither an issue nor declared by somebody else (0082), so this check is the
+   * readable half of a rule that does not depend on it.
    *
-   * WORTH KNOWING: the rep declares this, rather than acknowledging an issue the
-   * warehouse raised. The stronger model is warehouse-initiated with rep
-   * acknowledgement, and it needs an admin surface that does not exist yet. What makes
-   * the weaker one defensible meanwhile is that nothing here is editable — the ledger is
-   * append-only, a correction needs a reason, and the cycle count reconciles against
-   * physical stock.
+   * The mirrored `StockMovement` (an `issue` from the depot) is enqueued in the same
+   * transaction, as it always was: the ERP did NOT move this stock, so it has to be told.
+   * Every declared receipt shows up in the reconciliation for thirty days.
    */
   router.add({
     method: "POST",
     pattern: "/v1/samples/receipts",
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
-      const input = parse(ReceiptBody, ctx.body);
-      const body = await inTenant(deps, ctx.principal, async (tx) => {
+      const p = ctx.principal;
+      if (!p.roles.includes("administrator") && !p.roles.includes("compliance")) {
+        throw forbidden(
+          "a rep does not declare stock: confirm the ERP issue instead (GET /v1/samples/issues). " +
+            "Declaring stock the ERP never issued needs the compliance or administrator role.",
+        );
+      }
+      const input = parse(DeclaredReceiptBody, ctx.body);
+      if (input.repProfileId === p.repProfileId) {
+        throw forbidden("stock is declared into somebody else's custody, never your own (ADR-0005)");
+      }
+      const body = await inTenant(deps, p, async (tx) => {
         const lot = await getLot(tx, input.lotId);
         if (lot === null) throw notFound(`no sample lot ${input.lotId}`);
-        // THE WAREHOUSE HAS TO EXIST. Until 0058 any id of the right shape was accepted
-        // here, the movement was written, and the ERP refused the mirrored `StockMovement`
-        // hours later from inside the relay queue — by which time the rep who named it is
-        // long gone and the only remedy is a dead letter somebody must notice. The worse
-        // case is an id that IS real and belongs to another site: the ERP accepts it and
-        // posts against the wrong depot's balance, and nothing anywhere refuses it.
+        const { rows: reps } = await tx.query("SELECT 1 FROM crm.rep_profile WHERE id = $1", [input.repProfileId]);
+        if (reps.length === 0) throw notFound(`no rep ${input.repProfileId}`);
         await requireActiveWarehouse(tx, input.erpWarehouseId);
-        const row = await receiveSamples(tx, ctx.principal.tenantId, {
+        const row = await receiveSamples(tx, p.tenantId, {
           id: input.id,
           lotId: input.lotId,
-          repProfileId: ctx.principal.repProfileId,
+          repProfileId: input.repProfileId,
           quantity: input.quantity,
           occurredAt: new Date(input.occurredAt),
           erpWarehouseId: input.erpWarehouseId,
+          declaredBy: p.repProfileId,
+          reason: input.reason,
+          ...(input.serials !== undefined ? { serials: input.serials } : {}),
         });
-        const mirror = await enqueueErpMirror(tx, ctx.principal.tenantId, row, lot);
-        // `erpMirrorEnqueued` is the old field, unchanged. `erpMirror` is the rest, and the
-        // reason it exists: a replayed movement that collapsed onto a DEAD outbox row is not
-        // the harmless duplicate `enqueued: false` used to imply — the ERP will never hear
-        // about this movement until somebody retries the write
-        // (`GET /v1/erp-writes/failed`, then `POST /v1/erp-writes/:id/retry`). Still a 201,
-        // and deliberately: the movement IS recorded here, the ledger is append-only, and a
-        // 4xx would tell the rep their hand-over was not written when it was — which is the
-        // lie, and the one that makes a device retry forever.
+        const mirror = await enqueueErpMirror(tx, p.tenantId, row, lot);
         return { ...row, erpMirrorEnqueued: mirror.enqueued, erpMirror: mirror };
       });
       return { status: 201, body };
@@ -1399,6 +1423,7 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
           quantity: input.quantity,
           occurredAt: new Date(input.occurredAt),
           toRepProfileId: input.toRepProfileId,
+          ...(input.serials !== undefined ? { serials: input.serials } : {}),
         }),
       );
       return { status: 201, body: row };
@@ -1709,7 +1734,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
       const p = ctx.principal;
       const body = await inTenant(deps, p, async (tx) => {
         const count = await requireOwnOrSupervisedCount(tx, p, countId);
-        return { ...count, lines: await countLines(tx, countId) };
+        // `units` is which controlled units the count saw (0083); empty for an ordinary count.
+        return { ...count, lines: await countLines(tx, countId), units: await countUnits(tx, countId) };
       });
       return { status: 200, body };
     },
@@ -1922,6 +1948,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
           occurredAt: new Date(input.occurredAt),
           kind: input.kind,
           reason: input.reason,
+          ...(input.serials !== undefined ? { serials: input.serials } : {}),
+          ...(input.witnessRepProfileId !== undefined ? { witnessRepProfileId: input.witnessRepProfileId } : {}),
         }),
       );
       return { status: 201, body: row };
@@ -1958,8 +1986,13 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
           occurredAt: new Date(input.occurredAt),
           erpWarehouseId: input.erpWarehouseId,
           reason: input.reason ?? null,
+          ...(input.serials !== undefined ? { serials: input.serials } : {}),
         });
-        const mirror = await enqueueErpMirror(tx, p.tenantId, row, lot);
+        // A rep with an ERP stock location returns FROM it (ADR-0005): two transfers, so the
+        // location's ERP balance falls with the CRM's. Without one, the old depot receipt.
+        const mirror = await enqueueErpMirror(tx, p.tenantId, row, lot, {
+          repLocationId: await stockLocationOf(tx, p.repProfileId),
+        });
         // `erpMirrorEnqueued` is the old field, unchanged. `erpMirror` is the rest, and the
         // reason it exists: a replayed movement that collapsed onto a DEAD outbox row is not
         // the harmless duplicate `enqueued: false` used to imply — the ERP will never hear
@@ -4302,5 +4335,6 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   // The administrator's directory of reps lives in its own module; see `directory.ts`.
   registerDirectoryRoutes(router, deps);
 
+  registerSampleCustodyRoutes(router, deps);
   return router;
 }

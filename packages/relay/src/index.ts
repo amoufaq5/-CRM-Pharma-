@@ -9,6 +9,7 @@ export {
 } from "./backoff.js";
 export {
   SETTLED_BY,
+  STOCK_INSUFFICIENT,
   classify,
   isTerminal,
   type ClassifyInput,

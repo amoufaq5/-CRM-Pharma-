@@ -413,6 +413,9 @@ export const TENANT_SETTLED_BY_OTHER = "f6760000-0000-4000-8000-000000000039";
  */
 export const TENANT_ERP_APPROVAL = "f7780000-0000-4000-8000-00000000003a";
 
+/** packages/sample — custody-issues.contract (ADR-0005: issues, controlled units, reconciliation). */
+export const TENANT_SAMPLE_CUSTODY = "f8790000-0000-4000-8000-00000000003b";
+
 /**
  * packages/expense — an ERP-refused claim withdrawn and corrected (0080, docs/ADR-0004), and who
  * a claim's spend was for (0079). Two suites, two tenants: the HCP spend report sums every claim

@@ -94,7 +94,14 @@ authorisation on its own.
 | `GET /v1/call-plans/:id/adherence` | planned vs actual, per target and in summary |
 | `GET /v1/samples/holdings` | what they are carrying, by lot |
 | `GET /v1/samples/expiring` | what is about to go out of date in their bag |
-| `POST /v1/samples/receipts` | confirm stock from a depot — the one route that mirrors to the ERP; the depot must be one the ERP has |
+| `GET /v1/samples/issues` | what the warehouse issued the caller in the ERP (`?open=true` for the unsettled ones) — stock is not in custody until confirmed (ADR-0005) |
+| `GET /v1/samples/issues/:id` | one issue, with the lot and expiry read off the ERP movement |
+| `POST /v1/samples/issues/:id/confirm` | "it all arrived" — writes the receipt from the ISSUE's lot and quantity; serials for a controlled lot |
+| `POST /v1/samples/issues/:id/discrepancy` | short, damaged, wrong lot or wrong expiry — writes nothing to the ledger; the rep's managers are told |
+| `POST /v1/samples/receipts` | **administrators and compliance only**: an audited, declared receipt into somebody ELSE's custody, with a reason — the exception for stock the ERP issue cannot show; mirrors to the ERP; the depot must be one the ERP has |
+| `GET /v1/samples/units` | the controlled units (by serial) the caller answers for |
+| `GET /v1/samples/units/:id/history` | where one controlled unit has been, and who was accountable at each step |
+| `POST /v1/samples/counts/:id/units` | the serials of a controlled lot found in a count; units not found are written off as missing at commit |
 | `POST /v1/samples/disbursements` | a hand-over, with recipient and signature hash |
 | `GET\|POST /v1/samples/transfers` | outstanding transfers, either side / send to another rep |
 | `GET /v1/samples/transfers/incoming` | material on its way TO the caller — the list an accept acts on |
@@ -116,6 +123,11 @@ authorisation on its own.
 | `GET /v1/team/samples/exposure` | what each rep holds, ordered by whose count is most overdue |
 | `GET /v1/team/samples/expiring` | expiring stock across the team |
 | `GET /v1/team/samples/ledger` | one rep's custody log, for an audit |
+| `GET /v1/team/samples/issues` | the team's open issues: lots to name, disputes to resolve |
+| `POST /v1/team/samples/issues/:id/lot` | name the lot and expiry of an issue the ERP sent without one |
+| `POST /v1/team/samples/issues/:id/resolve` | settle a disputed issue — accept what was reported, confirm what was issued, or nothing received |
+| `GET /v1/team/samples/reconciliation` | each rep's latest comparison of CRM custody with the ERP location's issues and returns |
+| `GET\|PUT /v1/admin/samples/stock-locations[/:repId]` | which ERP warehouse is each rep's custody location — **administrator** |
 | `GET /v1/team/visits` | one rep's activity |
 | `GET /v1/samples/obligations` | what the caller must dispose of, with the deadline |
 | `GET /v1/samples/obligations/:lotId/history` | the whole continuation chain for one lot, with each link's resolution and the ledger movement that discharged it |

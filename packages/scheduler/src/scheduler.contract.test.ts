@@ -229,12 +229,19 @@ describe("scheduler against a real database", () => {
         [TENANT],
       );
       lotId = l.rows[0]!.id;
+      // A receipt names an ERP issue or a declarer who is not the rep (0082, ADR-0005).
+      const declarer = await tx.query<{ id: string }>(
+        `INSERT INTO crm.rep_profile (tenant_id, subject, employee_number, display_name)
+         VALUES ($1,'sched-sweep-declarer','SS-2','Stock declarer')
+         ON CONFLICT (tenant_id, subject) DO UPDATE SET display_name = EXCLUDED.display_name RETURNING id`,
+        [TENANT],
+      );
       // Received well inside its shelf life; it goes stale in the bag.
       await tx.query(
         `INSERT INTO crm.sample_transaction
-           (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at)
-         VALUES (gen_random_uuid(),$1,$2,$3,'receipt',12,'wh1','2026-01-10T08:00:00Z')`,
-        [TENANT, lotId, repId],
+           (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at, declared_by, reason)
+         VALUES (gen_random_uuid(),$1,$2,$3,'receipt',12,'wh1','2026-01-10T08:00:00Z',$4,'fixture stock, declared for the test')`,
+        [TENANT, lotId, repId, declarer.rows[0]!.id],
       );
     });
 

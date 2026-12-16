@@ -84,6 +84,8 @@ async function boot(): Promise<void> {
     // `?? []` rather than a required field: a cache written before holdings existed is
     // still a usable cache, and refusing it would lose a rep's accounts on an upgrade.
     state.holdings = cached.holdings ?? [];
+    state.issues = cached.issues ?? [];
+    state.units = cached.units ?? [];
     state.incoming = cached.incoming ?? [];
     state.recallable = cached.recallable ?? [];
     state.peers = cached.peers ?? [];

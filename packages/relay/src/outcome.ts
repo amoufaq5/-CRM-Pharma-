@@ -86,6 +86,8 @@ export type Outcome =
  * Sources: `operate-runtime/src/write-guards.ts`.
  */
 const GUARD_PERIOD_LOCKED = "period_locked";
+/** The ERP's refusal of a stock movement that would drive a warehouse negative. Exported for the sample reconciliation. */
+export const STOCK_INSUFFICIENT = "stock_insufficient";
 const GUARD_FATAL = new Set([
   "unbalanced_journal_entry", // debits != credits — we built the entry wrong
   "empty_journal_entry", // no lines — we built the entry wrong
@@ -286,6 +288,16 @@ function classifyFailure(error: unknown, isTransition: boolean, targetConfirmedA
     // error: the entry is correct and the period simply is not open yet. Dead-
     // lettering it would silently drop legitimate spend, so it waits.
     return { kind: "retry_period", reason: err.detail ?? "fiscal period locked" };
+  }
+
+  // The ERP refuses a stock movement that would take a warehouse below zero (`applyStockDelta`
+  // in the ERP's inventory postings). For a sample mirror it means the ERP and the CRM disagree
+  // about what a rep's stock location holds — a return of stock the ERP never issued there, or
+  // an issue the CRM recorded that the ERP reversed. No retry fixes a disagreement about facts,
+  // so it dies; the code is kept at the front of the reason because the sample reconciliation
+  // (ADR-0005) reads it from there to tell a manager which difference this is.
+  if (err.code === STOCK_INSUFFICIENT) {
+    return { kind: "dead", reason: `${STOCK_INSUFFICIENT}: ${err.detail ?? "the ERP warehouse would go below zero"}` };
   }
 
   if (GUARD_FATAL.has(err.code)) {

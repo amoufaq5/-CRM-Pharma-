@@ -60,6 +60,10 @@ export function erpMirrorFor(transaction: SampleTransaction, lot: SampleLot): Er
   const movementType = ERP_MOVEMENT_TYPE[transaction.kind];
   if (movementType === undefined) return null;
   if (transaction.erp_warehouse_id === null) return null;
+  // A receipt that CONFIRMS an ERP issue mirrors nothing (ADR-0005). The ERP moved the stock
+  // itself — the issue is the ERP's own movement the CRM read — so writing an `issue` back
+  // would take it out of the depot a second time.
+  if (transaction.kind === "receipt" && transaction.issue_id !== null) return null;
 
   return {
     entity: "StockMovement",
@@ -91,6 +95,42 @@ export function erpMirrorFor(transaction: SampleTransaction, lot: SampleLot): Er
       ),
     },
   };
+}
+
+/**
+ * A return from a rep who has an ERP stock location: the stock leaves THAT location and
+ * arrives back at the depot, as the ERP's own pair of transfer movements (ADR-0005).
+ *
+ * A bare `receipt` at the depot — the mirror before 0082 — would be right only if the ERP
+ * never knew the rep had the stock. Once issues are ERP transfers into the rep's location,
+ * that receipt would leave the location's stock standing and count the returned units twice.
+ * The two halves share the CRM transaction id as their reference, which is the only link the
+ * ERP can hold between them (ERP follow-up F3).
+ */
+export function erpReturnMirrorsAtLocation(
+  transaction: SampleTransaction,
+  lot: SampleLot,
+  repLocationId: string,
+): readonly ErpStockMirror[] {
+  if (transaction.kind !== "return_to_warehouse" || transaction.erp_warehouse_id === null) return [];
+  const half = (warehouse: string, type: "transfer_out" | "transfer_in", suffix: string): ErpStockMirror => ({
+    entity: "StockMovement",
+    operation: "create",
+    targetRecordId: `${mirrorRecordId(transaction.id)}-${suffix}`,
+    payload: {
+      item_id: lot.erp_item_id,
+      warehouse_id: warehouse,
+      movement_type: type,
+      quantity: erpDecimal("quantity", transaction.quantity),
+      occurred_at: transaction.occurred_at.toISOString(),
+      reference: transaction.id,
+      reason: truncate(
+        `CRM sample return: lot:${lot.lot_number}` + (lot.expiry_date !== null ? ` exp:${lot.expiry_date}` : ""),
+        200,
+      ),
+    },
+  });
+  return [half(repLocationId, "transfer_out", "out"), half(transaction.erp_warehouse_id, "transfer_in", "in")];
 }
 
 function truncate(value: string, max: number): string {
@@ -175,9 +215,31 @@ export async function enqueueErpMirror(
   tenantId: string,
   transaction: SampleTransaction,
   lot: SampleLot,
+  opts: { readonly repLocationId?: string | null } = {},
 ): Promise<ErpMirrorResult> {
+  if (opts.repLocationId !== undefined && opts.repLocationId !== null && transaction.kind === "return_to_warehouse") {
+    const halves = erpReturnMirrorsAtLocation(transaction, lot, opts.repLocationId);
+    if (halves.length === 0) return NOT_APPLICABLE;
+    let result: ErpMirrorResult = NOT_APPLICABLE;
+    for (const half of halves) {
+      const one = await enqueueOne(tx, tenantId, transaction, half);
+      // The first half answers for the pair unless the second is the one that died: a pair
+      // the ERP refused half of is a dead mirror, and must be reported as one.
+      if (result === NOT_APPLICABLE || one.deadLettered) result = one;
+    }
+    return result;
+  }
   const mirror = erpMirrorFor(transaction, lot);
   if (mirror === null) return NOT_APPLICABLE;
+  return enqueueOne(tx, tenantId, transaction, mirror);
+}
+
+async function enqueueOne(
+  tx: PoolClient,
+  tenantId: string,
+  transaction: SampleTransaction,
+  mirror: ErpStockMirror,
+): Promise<ErpMirrorResult> {
 
   const { enqueued, id, state } = await enqueueOutbox(tx, tenantId, {
     entity: mirror.entity,

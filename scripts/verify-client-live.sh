@@ -290,16 +290,34 @@ THROUGH="$(curl -s -o /dev/null -w '%{http_code}' "${APP_URL%/}/v1/accounts")"
 ok "the app is served at $APP_URL and /v1 reaches the API, which still refuses an anonymous call"
 
 # ---------------------------------------------------------------------------
-echo "--- 6b. the rep is given stock, through the route a rep uses ---"
+echo "--- 6b. the warehouse issues stock to the rep, and the rep confirms it ---"
+# ADR-0005: a rep does not create stock. The warehouse ISSUES it in the ERP; the CRM's poll
+# finds the issue; the rep confirms it arrived. There is no ERP poll in this harness, so the
+# issue the poll would have written is written here, as the admin — and the confirmation goes
+# through the route the rep's device uses. `POST /v1/samples/receipts` refuses a rep now.
 CRM_FIELD_TOKEN="$(node "$ROOT/scripts/live-erp/human-token.mjs" rep-ada)" || fail "could not mint a human token"
+ISSUE_ID="$(psql -At -c "
+  INSERT INTO crm.sample_issue (tenant_id, erp_movement_id, rep_profile_id, erp_location_id, erp_item_id,
+                                quantity, issued_at, source_erp_warehouse_id, erp_reference,
+                                lot_number, expiry_date, lot_id, status)
+  SELECT '$TENANT', 'gate-issue-1', r.id, 'wh-rep-ada', l.erp_item_id, 10, now() - interval '1 hour',
+         'wh-live-1', 'GATE-ISSUE-1', l.lot_number, l.expiry_date, l.id, 'awaiting_receipt'
+    FROM crm.rep_profile r, crm.sample_lot l
+   WHERE r.tenant_id = '$TENANT' AND r.subject = 'rep-ada' AND l.id = '$LOT_ID'
+  RETURNING id" | head -1)"
+[ -n "$ISSUE_ID" ] || fail "could not write the ERP issue the poll would have found"
 RECEIPT_ID="$(psql -At -c "SELECT gen_random_uuid()")"
-RECEIPT_CODE="$(curl -s -o "$WORK/receipt.json" -w '%{http_code}' -X POST "${APP_URL%/}/v1/samples/receipts" \
+RECEIPT_CODE="$(curl -s -o "$WORK/receipt.json" -w '%{http_code}' -X POST "${APP_URL%/}/v1/samples/issues/$ISSUE_ID/confirm" \
   -H "authorization: Bearer $CRM_FIELD_TOKEN" -H "x-tenant-id: $TENANT" -H 'content-type: application/json' \
-  -d "{\"id\":\"$RECEIPT_ID\",\"lotId\":\"$LOT_ID\",\"quantity\":\"10\",\"occurredAt\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\",\"erpWarehouseId\":\"wh-live-1\"}")"
-[ "$RECEIPT_CODE" = "201" ] || { cat "$WORK/receipt.json" >&2; fail "the receipt was refused with $RECEIPT_CODE"; }
+  -d "{\"id\":\"$RECEIPT_ID\",\"occurredAt\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\"}")"
+[ "$RECEIPT_CODE" = "201" ] || { cat "$WORK/receipt.json" >&2; fail "the confirmation was refused with $RECEIPT_CODE"; }
 ON_HAND="$(psql -At -c "SELECT quantity_on_hand FROM crm.sample_holding WHERE tenant_id = '$TENANT' AND lot_id = '$LOT_ID'")"
 [ "$ON_HAND" = "10.000" ] || fail "the rep holds '$ON_HAND' of LOT-FIELD-1, expected 10.000"
-ok "a receipt through the API gives rep-ada 10 units, and the holding trigger agrees"
+DECLARED="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${APP_URL%/}/v1/samples/receipts" \
+  -H "authorization: Bearer $CRM_FIELD_TOKEN" -H "x-tenant-id: $TENANT" -H 'content-type: application/json' \
+  -d "{\"id\":\"$(psql -At -c "SELECT gen_random_uuid()")\",\"lotId\":\"$LOT_ID\",\"repProfileId\":\"$(psql -At -c "SELECT id FROM crm.rep_profile WHERE tenant_id = '$TENANT' AND subject = 'rep-ada'")\",\"quantity\":\"5\",\"occurredAt\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\",\"erpWarehouseId\":\"wh-live-1\",\"reason\":\"a rep declaring stock into their own bag\"}")"
+[ "$DECLARED" = "403" ] || fail "a rep declaring stock into their own custody answered $DECLARED, not 403"
+ok "rep-ada confirms the ERP's issue of 10 and holds 10 — and cannot declare stock into her own bag"
 
 # The stale lot's stock is NOT given here. It arrives inside the browser run, immediately
 # before the disposal chapter, for one reason: a second holding from the start would be a

@@ -91,7 +91,7 @@ describe("a rep's page and the team's failures", () => {
     await loadTeamFailed();
     const html = renderRepPage(REP);
     expect(html).toContain(TEAM_LINKS.visits.replace(":id", REP));
-    expect(html).toContain(TEAM_LINKS.samples.replace(":id", REP));
+    expect(html).toContain(TEAM_LINKS.samples.replace(":repId", REP));
     expect(html).toContain("account not found in ERP");
     expect(html).toContain(`#/erp/writes/${WRITE}`);
     expect(html).toContain(`data-team-retry="${WRITE}"`);

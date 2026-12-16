@@ -19,6 +19,10 @@ export function describeEntry(entry: OutboxEntry): string {
   switch (entry.kind) {
     case "visit":
       return t("entryVisit", { account: entry.body.erpAccountId });
+    case "issue_confirmation":
+      return t("entryIssueConfirmation", { quantity: formatDecimal(entry.quantity), lot: nameOfLot(entry.lotOf) });
+    case "issue_discrepancy":
+      return t("entryIssueDiscrepancy", { quantity: formatDecimal(entry.body.receivedQuantity) });
     case "disbursement":
       return t("entryDisbursement", { recipient: entry.body.recipientName, quantity: formatDecimal(entry.body.quantity) });
     case "signature":

@@ -352,9 +352,10 @@ describe("notification retention", () => {
       // correctly — so the fixture receives it first, exactly as the real flow does.
       await c.query(
         `INSERT INTO crm.sample_transaction
-           (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at)
-         VALUES (gen_random_uuid(),$1,$2,$3,'receipt',10,'wh-ret','2026-01-09T08:00:00Z')`,
-        [TENANT, lot.rows[0]!.id, REP],
+           (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at, declared_by, reason)
+         VALUES (gen_random_uuid(),$1,$2,$3,'receipt',10,'wh-ret','2026-01-09T08:00:00Z',$4,'fixture stock, declared for the test')`,
+        // A receipt names an ERP issue or a declarer who is not the rep (0082, ADR-0005).
+        [TENANT, lot.rows[0]!.id, REP, OTHER],
       );
       const out = await c.query<{ id: string }>(
         `INSERT INTO crm.sample_transaction

@@ -47,6 +47,16 @@ describe("write-guard codes — all 422, told apart by CODE not status", () => {
     expect(out.kind).toBe("dead");
   });
 
+  it("dead-letters a stock_insufficient refusal and keeps the code where the sample reconciliation reads it", () => {
+    const out = classify({
+      error: erp("validation_failed", 422, "stock_insufficient", "this write would take an item's on-hand quantity below zero"),
+      isTransition: false,
+    });
+    expect(out.kind).toBe("dead");
+    expect(out.reason.startsWith("stock_insufficient: ")).toBe(true);
+    expect(out.reason).toContain("below zero");
+  });
+
   it("does not confuse the two despite the identical status", () => {
     const locked = classify({ error: erp("validation_failed", 422, "period_locked"), isTransition: false });
     const unbalanced = classify({ error: erp("validation_failed", 422, "unbalanced_journal_entry"), isTransition: false });

@@ -1,0 +1,883 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import { withAttribution, withTenantContext } from "@crm/db";
+import { TENANT_SAMPLE_CUSTODY as TENANT, registerFixtureTenant, testPool } from "@crm/db/testing";
+import { inbox } from "@crm/notify";
+
+import { ControlledUnitsError, IncompleteRecordError, InsufficientHoldingError, SampleIssueError } from "./errors.js";
+import { enqueueErpMirror } from "./erp-mirror.js";
+import { pollIssues, reconcileAll, type StockMovementReader } from "./issue-poll.js";
+import {
+  confirmIssue,
+  disputeIssue,
+  getIssue,
+  ingestLocationMovements,
+  issuesFor,
+  nameIssueLot,
+  parseIssueReason,
+  resolveIssue,
+  teamIssues,
+  type ErpStockMovementRow,
+} from "./issues.js";
+import { compareRep, reconcileRep, setStockLocation, teamReconciliation } from "./reconcile.js";
+import {
+  acceptTransfer,
+  commitCount,
+  countUnits,
+  disburseSamples,
+  getLot,
+  holdingsFor,
+  openCount,
+  receiveSamples,
+  recordCountLine,
+  recordCountUnits,
+  registerLot,
+  returnToWarehouse,
+  transferOut,
+  writeOff,
+} from "./store.js";
+import { unitHistory, unitsFor } from "./units.js";
+
+/**
+ * ADR-0005 against a real Postgres: stock reaches a rep only as an ERP issue they confirm,
+ * a controlled lot is accountable unit by unit, and the CRM's ledger is compared with what
+ * the ERP issued and received back.
+ */
+describe("custody that starts in the ERP", () => {
+  let pool: Pool;
+  let client: PoolClient;
+
+  const REP = "f8791000-0000-4000-8000-000000000001";
+  const MANAGER = "f8792000-0000-4000-8000-000000000002";
+  const COLLEAGUE = "f8793000-0000-4000-8000-000000000003";
+  const TERRITORY = "f8794000-0000-4000-8000-000000000004";
+  const LOCATION = "REP-LOC-ADA";
+  const DEPOT = "DEPOT-1";
+  const ITEM = "ITEM-PAIN-10";
+  const SIG = "b".repeat(64);
+  const DAY = (d: string): Date => new Date(`${d}T09:00:00Z`);
+  const NOW = DAY("2026-11-02");
+
+  const inTenant = <T>(fn: (tx: PoolClient) => Promise<T>): Promise<T> => withTenantContext(client, TENANT, fn);
+
+  const refuses = async (tx: PoolClient, fn: () => Promise<unknown>): Promise<Error> => {
+    await tx.query("SAVEPOINT expect_refusal");
+    let caught: unknown;
+    try {
+      await fn();
+      // The unit rule is checked at commit; ask for it now, inside the savepoint.
+      await tx.query("SET CONSTRAINTS ALL IMMEDIATE");
+    } catch (err) {
+      caught = err;
+    }
+    await tx.query("ROLLBACK TO SAVEPOINT expect_refusal");
+    await tx.query("SET CONSTRAINTS ALL DEFERRED");
+    if (caught === undefined) throw new Error("expected a refusal, but it was accepted");
+    return caught as Error;
+  };
+
+  const GUARDED = [
+    "crm.sample_transaction",
+    "crm.sample_holding",
+    "crm.sample_issue",
+    "crm.sample_unit",
+    "crm.sample_unit_movement",
+    "crm.sample_reconciliation",
+    "crm.rep_stock_location",
+  ];
+
+  const reset = async (): Promise<void> => {
+    await inTenant(async (tx) => {
+      for (const t of GUARDED) await tx.query(`ALTER TABLE ${t} DISABLE TRIGGER USER`);
+      try {
+        for (const t of [
+          "crm.notification_delivery",
+          "crm.notification",
+          "crm.outbox",
+          "crm.sample_reconciliation",
+          "crm.sample_count_unit",
+          "crm.sample_unit_movement",
+          "crm.sample_count_line",
+          "crm.sample_transaction",
+          "crm.sample_count",
+          "crm.sample_issue",
+          "crm.sample_unit",
+          "crm.sample_holding",
+          "crm.sample_lot",
+          "crm.sample_erp_movement",
+          "crm.rep_stock_location",
+        ]) {
+          await tx.query(`DELETE FROM ${t} WHERE tenant_id = $1`, [TENANT]);
+        }
+      } finally {
+        for (const t of GUARDED) await tx.query(`ALTER TABLE ${t} ENABLE TRIGGER USER`);
+      }
+    });
+  };
+
+  beforeAll(async () => {
+    pool = testPool();
+    client = await pool.connect();
+    await registerFixtureTenant(client, TENANT, "sample — custody issues");
+    await client.query("SET ROLE crm_app");
+    await inTenant(async (tx) => {
+      for (const [id, subject, number] of [
+        [REP, "ci-rep", "CI-1"],
+        [MANAGER, "ci-manager", "CI-2"],
+        [COLLEAGUE, "ci-colleague", "CI-3"],
+      ] as const) {
+        await tx.query(
+          `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name)
+           VALUES ($1,$2,$3,$4,$3) ON CONFLICT DO NOTHING`,
+          [id, TENANT, subject, number],
+        );
+      }
+      await tx.query(
+        `INSERT INTO crm.territory (id, tenant_id, code, name) VALUES ($1,$2,'CI-T','T') ON CONFLICT DO NOTHING`,
+        [TERRITORY, TENANT],
+      );
+      for (const [rep, role] of [
+        [REP, "primary"],
+        [COLLEAGUE, "primary"],
+        [MANAGER, "manager"],
+      ] as const) {
+        await tx.query(
+          `INSERT INTO crm.territory_assignment (tenant_id, territory_id, rep_profile_id, role, valid_from)
+           VALUES ($1,$2,$3,$4,'2026-01-01') ON CONFLICT DO NOTHING`,
+          [TENANT, TERRITORY, rep, role],
+        );
+      }
+      await tx.query(
+        `INSERT INTO crm.account_assignment (tenant_id, territory_id, erp_account_id, valid_from)
+         VALUES ($1,$2,'CI-ACC-1','2026-01-01') ON CONFLICT DO NOTHING`,
+        [TENANT, TERRITORY],
+      );
+    });
+  });
+
+  afterAll(async () => {
+    await reset();
+    await client?.query("RESET ROLE");
+    client?.release();
+    await pool?.end();
+  });
+
+  beforeEach(reset);
+
+  const locate = (tx: PoolClient, rep = REP, location = LOCATION): Promise<void> =>
+    withAttribution(tx, { repProfileId: MANAGER, reason: "assign the rep's stock location" }, (a) =>
+      setStockLocation(a, TENANT, rep, location),
+    );
+
+  const knownItemLot = (tx: PoolClient, controlled = false): Promise<unknown> =>
+    registerLot(tx, TENANT, {
+      erpItemId: ITEM,
+      lotNumber: `SEED-${randomUUID().slice(0, 6)}`,
+      materialKind: "drug_sample",
+      expiryDate: "2027-12-31",
+      controlled,
+    });
+
+  const issued = (overrides: Partial<ErpStockMovementRow> = {}): ErpStockMovementRow => ({
+    id: `sm-${randomUUID().slice(0, 12)}`,
+    warehouse_id: LOCATION,
+    item_id: ITEM,
+    movement_type: "transfer_in",
+    quantity: "12",
+    reference: `ISS-${randomUUID().slice(0, 8)}`,
+    reason: "lot:L-4411 exp:2027-06-30",
+    occurred_at: "2026-11-01T08:00:00Z",
+    ...overrides,
+  });
+
+  const ingest = (tx: PoolClient, movements: readonly ErpStockMovementRow[], sources = new Map<string, string>()) =>
+    ingestLocationMovements(tx, TENANT, { repProfileId: REP, erpLocationId: LOCATION, movements, sources, now: NOW });
+
+  const onHand = async (tx: PoolClient, lotId: string, rep = REP): Promise<string> =>
+    (await holdingsFor(tx, rep, { includeEmpty: true })).find((h) => h.lot_id === lotId)?.quantity_on_hand ?? "absent";
+
+  /** Ingests one issue of the known item and confirms it; returns the issue. */
+  const confirmedIssue = async (tx: PoolClient, qty = "12", serials?: string[]) => {
+    const m = issued({ quantity: qty });
+    await ingest(tx, [m], new Map([[m.reference!, DEPOT]]));
+    const [issue] = await issuesFor(tx, REP, { openOnly: true });
+    await confirmIssue(tx, TENANT, {
+      issueId: issue!.id,
+      repProfileId: REP,
+      transactionId: randomUUID(),
+      occurredAt: DAY("2026-11-01"),
+      ...(serials === undefined ? {} : { serials }),
+    });
+    return (await getIssue(tx, issue!.id))!;
+  };
+
+  describe("the reason convention", () => {
+    it("reads the lot and expiry a warehouse writes into StockMovement.reason", () => {
+      expect(parseIssueReason("issue to rep lot:L-4411 exp:2027-06-30")).toEqual({
+        lotNumber: "L-4411",
+        expiryDate: "2027-06-30",
+      });
+      expect(parseIssueReason("LOT=AB/12 EXPIRY=2028-01-31")).toEqual({ lotNumber: "AB/12", expiryDate: "2028-01-31" });
+    });
+
+    it("refuses half of it, or a date that does not exist", () => {
+      expect(parseIssueReason("lot:L-1")).toBeNull();
+      expect(parseIssueReason("exp:2027-01-01")).toBeNull();
+      expect(parseIssueReason("lot:L-1 exp:2027-02-30")).toBeNull();
+      expect(parseIssueReason(null)).toBeNull();
+    });
+  });
+
+  describe("an issue is what the ERP moved into the rep's location", () => {
+    it("records an arrival as an issue awaiting receipt, and tells the rep", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        const m = issued();
+        const result = await ingest(tx, [m], new Map([[m.reference!, DEPOT]]));
+        expect(result).toEqual({ recorded: 1, awaitingReceipt: 1, awaitingLot: 0 });
+        const [issue] = await issuesFor(tx, REP);
+        expect(issue).toMatchObject({
+          status: "awaiting_receipt",
+          quantity: "12.000",
+          lot_number: "L-4411",
+          expiry_date: "2027-06-30",
+          source_erp_warehouse_id: DEPOT,
+        });
+        // A new lot of a known item inherits what the item is.
+        const lot = await getLot(tx, issue!.lot_id!);
+        expect(lot).toMatchObject({ material_kind: "drug_sample", controlled: false });
+        // Nothing is in the bag until the rep says it arrived.
+        expect(await onHand(tx, issue!.lot_id!)).toBe("absent");
+        const notices = await inbox(tx, REP);
+        expect(notices.map((n) => n.kind)).toContain("sample_issue_awaiting_receipt");
+      });
+    });
+
+    it("is idempotent, so a poll may overlap the last one", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        const m = issued();
+        await ingest(tx, [m]);
+        expect(await ingest(tx, [m])).toEqual({ recorded: 0, awaitingReceipt: 0, awaitingLot: 0 });
+        expect(await issuesFor(tx, REP)).toHaveLength(1);
+      });
+    });
+
+    it("makes no issue of a departure, or of stock that arrived some other way", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        const r = await ingest(tx, [issued({ movement_type: "transfer_out" }), issued({ movement_type: "adjustment" })]);
+        expect(r.recorded).toBe(0);
+      });
+    });
+
+    it("waits for a manager when the movement names no lot, or an item the CRM has never seen", async () => {
+      await inTenant(async (tx) => {
+        await ingest(tx, [issued({ reason: "monthly allocation" }), issued({ item_id: "NEW-ITEM" })]);
+        const issues = await issuesFor(tx, REP);
+        expect(issues.map((i) => i.status)).toEqual(["awaiting_lot", "awaiting_lot"]);
+        expect(issues.every((i) => i.lot_note !== null)).toBe(true);
+      });
+    });
+
+    it("lets a manager name the lot, which is when the rep is told", async () => {
+      await inTenant(async (tx) => {
+        await ingest(tx, [issued({ item_id: "NEW-ITEM", reason: "allocation" })]);
+        const [issue] = await issuesFor(tx, REP);
+        const err = await refuses(tx, () =>
+          nameIssueLot(tx, TENANT, {
+            issueId: issue!.id,
+            actorRepProfileId: REP,
+            lotNumber: "N-1",
+            expiryDate: "2027-09-30",
+            materialKind: "drug_sample",
+            controlled: true,
+          }),
+        );
+        expect(err).toBeInstanceOf(SampleIssueError);
+        const named = await nameIssueLot(tx, TENANT, {
+          issueId: issue!.id,
+          actorRepProfileId: MANAGER,
+          lotNumber: "N-1",
+          expiryDate: "2027-09-30",
+          materialKind: "drug_sample",
+          controlled: true,
+        });
+        expect(named).toMatchObject({ status: "awaiting_receipt", lot_number: "N-1", controlled: true });
+        expect((await inbox(tx, REP)).map((n) => n.kind)).toContain("sample_issue_awaiting_receipt");
+      });
+    });
+  });
+
+  describe("a receipt confirms an issue — a rep never declares stock", () => {
+    it("puts exactly what was issued in the bag, and does not write it back to the ERP", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        const issue = await confirmedIssue(tx);
+        expect(issue.status).toBe("received");
+        expect(await onHand(tx, issue.lot_id!)).toBe("12.000");
+        const { rows } = await tx.query("SELECT issue_id FROM crm.sample_transaction WHERE kind = 'receipt'");
+        expect(rows).toEqual([{ issue_id: issue.id }]);
+        const lot = (await getLot(tx, issue.lot_id!))!;
+        const receipt = (await tx.query("SELECT id FROM crm.sample_transaction WHERE issue_id = $1", [issue.id])).rows[0];
+        const { getTransaction } = await import("./store.js");
+        const mirror = await enqueueErpMirror(tx, TENANT, (await getTransaction(tx, receipt.id))!, lot);
+        expect(mirror.applicable).toBe(false);
+      });
+    });
+
+    it("answers a replayed confirmation with the receipt already there", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        const issue = await confirmedIssue(tx);
+        const again = await confirmIssue(tx, TENANT, {
+          issueId: issue.id,
+          repProfileId: REP,
+          transactionId: randomUUID(),
+          occurredAt: DAY("2026-11-01"),
+        });
+        expect(again.receipt.issue_id).toBe(issue.id);
+        expect(await onHand(tx, issue.lot_id!)).toBe("12.000");
+      });
+    });
+
+    it("refuses a confirmation by a rep the issue was not made to", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        await ingest(tx, [issued()]);
+        const [issue] = await issuesFor(tx, REP);
+        const err = await refuses(tx, () =>
+          confirmIssue(tx, TENANT, {
+            issueId: issue!.id,
+            repProfileId: COLLEAGUE,
+            transactionId: randomUUID(),
+            occurredAt: DAY("2026-11-01"),
+          }),
+        );
+        expect(err).toBeInstanceOf(SampleIssueError);
+      });
+    });
+
+    it("refuses, in the database, a receipt that names no issue and no declarer", async () => {
+      await inTenant(async (tx) => {
+        const lot = (await knownItemLot(tx)) as { id: string };
+        const err = await refuses(tx, () =>
+          tx.query(
+            `INSERT INTO crm.sample_transaction (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_warehouse_id, occurred_at)
+             VALUES ($1,$2,$3,$4,'receipt',5,'WH','2026-11-01T08:00:00Z')`,
+            [randomUUID(), TENANT, lot.id, REP],
+          ),
+        );
+        expect(err.message).toMatch(/sample_tx_receipt_provenance/);
+      });
+    });
+
+    it("refuses a rep declaring stock into their own bag", async () => {
+      await inTenant(async (tx) => {
+        const lot = (await knownItemLot(tx)) as { id: string };
+        const err = await refuses(tx, () =>
+          receiveSamples(tx, TENANT, {
+            id: randomUUID(),
+            lotId: lot.id,
+            repProfileId: REP,
+            quantity: 5,
+            occurredAt: DAY("2026-11-01"),
+            erpWarehouseId: "WH",
+            declaredBy: REP,
+            reason: "I found some in the car",
+          }),
+        );
+        expect(err).toBeInstanceOf(IncompleteRecordError);
+      });
+    });
+
+    it("accepts the audited exception: somebody else declares it, with a reason", async () => {
+      await inTenant(async (tx) => {
+        const lot = (await knownItemLot(tx)) as { id: string };
+        const r = await receiveSamples(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 5,
+          occurredAt: DAY("2026-11-01"),
+          erpWarehouseId: "WH",
+          declaredBy: MANAGER,
+          reason: "stock handed over at the sales meeting, ERP transfer to follow",
+        });
+        expect(r).toMatchObject({ declared_by: MANAGER, issue_id: null });
+      });
+    });
+
+    it("refuses a receipt of more than was issued, even against the issue", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        await ingest(tx, [issued()]);
+        const [issue] = await issuesFor(tx, REP);
+        const err = await refuses(tx, () =>
+          receiveSamples(tx, TENANT, {
+            id: randomUUID(),
+            lotId: issue!.lot_id!,
+            repProfileId: REP,
+            quantity: 13,
+            occurredAt: DAY("2026-11-01"),
+            erpWarehouseId: DEPOT,
+            issueId: issue!.id,
+          }),
+        );
+        expect(err).toBeInstanceOf(SampleIssueError);
+      });
+    });
+  });
+
+  describe("a difference goes to a manager", () => {
+    const disputed = async (tx: PoolClient) => {
+      await knownItemLot(tx);
+      await ingest(tx, [issued()]);
+      const [issue] = await issuesFor(tx, REP);
+      await disputeIssue(tx, TENANT, {
+        issueId: issue!.id,
+        repProfileId: REP,
+        discrepancyId: randomUUID(),
+        kind: "short",
+        receivedQuantity: 10,
+        note: "two packs missing from the carton",
+        occurredAt: DAY("2026-11-01"),
+      });
+      return (await getIssue(tx, issue!.id))!;
+    };
+
+    it("records nothing in the bag, and tells the rep's supervisors", async () => {
+      await inTenant(async (tx) => {
+        const issue = await disputed(tx);
+        expect(issue).toMatchObject({ status: "disputed", discrepancy_received_quantity: "10.000" });
+        expect(await onHand(tx, issue.lot_id!)).toBe("absent");
+        expect((await inbox(tx, MANAGER)).map((n) => n.kind)).toContain("sample_issue_disputed");
+        expect((await teamIssues(tx, MANAGER)).map((i) => i.id)).toContain(issue.id);
+      });
+    });
+
+    it("refuses a resolution by the rep who reported it", async () => {
+      await inTenant(async (tx) => {
+        const issue = await disputed(tx);
+        const err = await refuses(tx, () =>
+          resolveIssue(tx, TENANT, {
+            issueId: issue.id,
+            resolverRepProfileId: REP,
+            resolution: "accept_reported",
+            note: "agreed",
+            transactionId: randomUUID(),
+            occurredAt: DAY("2026-11-02"),
+          }),
+        );
+        expect(err).toBeInstanceOf(SampleIssueError);
+      });
+    });
+
+    it.each([
+      ["accept_reported", "10.000"],
+      ["confirm_issued", "12.000"],
+      ["nothing_received", "absent"],
+    ] as const)("resolves %s into the matching receipt", async (resolution, expected) => {
+      await inTenant(async (tx) => {
+        const issue = await disputed(tx);
+        const { issue: resolved } = await resolveIssue(tx, TENANT, {
+          issueId: issue.id,
+          resolverRepProfileId: MANAGER,
+          resolution,
+          note: "checked the carton photo",
+          transactionId: randomUUID(),
+          occurredAt: DAY("2026-11-02"),
+        });
+        expect(resolved.status).toBe("resolved");
+        expect(await onHand(tx, issue.lot_id!)).toBe(expected);
+      });
+    });
+
+    it("accepts a wrong-lot report into the lot the rep actually holds", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        await ingest(tx, [issued()]);
+        const [issue] = await issuesFor(tx, REP);
+        await disputeIssue(tx, TENANT, {
+          issueId: issue!.id,
+          repProfileId: REP,
+          discrepancyId: randomUUID(),
+          kind: "wrong_lot",
+          receivedQuantity: 12,
+          observedLotNumber: "L-9000",
+          observedExpiryDate: "2027-03-31",
+          note: "the packs say L-9000",
+          occurredAt: DAY("2026-11-01"),
+        });
+        const { receipt } = await resolveIssue(tx, TENANT, {
+          issueId: issue!.id,
+          resolverRepProfileId: MANAGER,
+          resolution: "accept_reported",
+          note: "confirmed with the depot",
+          transactionId: randomUUID(),
+          occurredAt: DAY("2026-11-02"),
+        });
+        const lot = (await getLot(tx, receipt!.lot_id))!;
+        expect(lot).toMatchObject({ lot_number: "L-9000", expiry_date: "2027-03-31" });
+      });
+    });
+  });
+
+  describe("controlled lots are accountable unit by unit", () => {
+    const serials = (n: number, prefix = "SN"): string[] =>
+      Array.from({ length: n }, (_, i) => `${prefix}-${String(i + 1).padStart(4, "0")}`);
+
+    it("refuses to receive a controlled issue without naming every unit", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx, true);
+        await ingest(tx, [issued({ quantity: "3" })]);
+        const [issue] = await issuesFor(tx, REP);
+        expect(issue!.controlled).toBe(true);
+        for (const s of [undefined, serials(2), ["A", "A", "B"]]) {
+          const err = await refuses(tx, () =>
+            confirmIssue(tx, TENANT, {
+              issueId: issue!.id,
+              repProfileId: REP,
+              transactionId: randomUUID(),
+              occurredAt: DAY("2026-11-01"),
+              ...(s === undefined ? {} : { serials: s }),
+            }),
+          );
+          expect(err).toBeInstanceOf(ControlledUnitsError);
+        }
+      });
+    });
+
+    it("follows each unit from receipt to a prescriber, with who answered for it", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx, true);
+        const issue = await confirmedIssue(tx, "3", serials(3));
+        expect((await unitsFor(tx, { repProfileId: REP })).map((u) => [u.serial, u.status])).toEqual([
+          ["SN-0001", "held"],
+          ["SN-0002", "held"],
+          ["SN-0003", "held"],
+        ]);
+        await disburseSamples(tx, TENANT, {
+          id: randomUUID(),
+          lotId: issue.lot_id!,
+          repProfileId: REP,
+          quantity: 1,
+          occurredAt: DAY("2026-11-02"),
+          erpAccountId: "CI-ACC-1",
+          recipientName: "Dr Salma",
+          signatureSha256: SIG,
+          serials: ["SN-0002"],
+        });
+        const unit = (await unitsFor(tx, { lotId: issue.lot_id! })).find((u) => u.serial === "SN-0002")!;
+        expect(unit.status).toBe("disbursed");
+        const history = await unitHistory(tx, unit.id);
+        expect(history.map((h) => [h.kind, h.to_status, h.accountable_rep_profile_id])).toEqual([
+          ["receipt", "held", REP],
+          ["disbursement", "disbursed", REP],
+        ]);
+        expect(history[1]!.recipient_name).toBe("Dr Salma");
+        expect(await onHand(tx, issue.lot_id!)).toBe("2.000");
+      });
+    });
+
+    it("refuses to hand over a unit the rep does not hold", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx, true);
+        const issue = await confirmedIssue(tx, "2", serials(2));
+        const err = await refuses(tx, () =>
+          disburseSamples(tx, TENANT, {
+            id: randomUUID(),
+            lotId: issue.lot_id!,
+            repProfileId: REP,
+            quantity: 1,
+            occurredAt: DAY("2026-11-02"),
+            erpAccountId: "CI-ACC-1",
+            recipientName: "Dr Salma",
+            signatureSha256: SIG,
+            serials: ["SN-9999"],
+          }),
+        );
+        expect(err).toBeInstanceOf(ControlledUnitsError);
+      });
+    });
+
+    it("moves the units with a transfer, and the acceptance carries them without re-entry", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx, true);
+        const issue = await confirmedIssue(tx, "2", serials(2));
+        const out = await transferOut(tx, TENANT, {
+          id: randomUUID(),
+          lotId: issue.lot_id!,
+          repProfileId: REP,
+          quantity: 1,
+          occurredAt: DAY("2026-11-02"),
+          toRepProfileId: COLLEAGUE,
+          serials: ["SN-0001"],
+        });
+        expect((await unitsFor(tx, { status: "in_transit" })).map((u) => u.serial)).toEqual(["SN-0001"]);
+        await acceptTransfer(tx, TENANT, {
+          id: randomUUID(),
+          transferOf: out.id,
+          repProfileId: COLLEAGUE,
+          occurredAt: DAY("2026-11-03"),
+        });
+        await tx.query("SET CONSTRAINTS ALL IMMEDIATE");
+        expect((await unitsFor(tx, { repProfileId: COLLEAGUE })).map((u) => [u.serial, u.status])).toEqual([
+          ["SN-0001", "held"],
+        ]);
+        await tx.query("SET CONSTRAINTS ALL DEFERRED");
+      });
+    });
+
+    it("needs a second person to witness a destruction", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx, true);
+        const issue = await confirmedIssue(tx, "1", serials(1));
+        const base = {
+          id: randomUUID(),
+          lotId: issue.lot_id!,
+          repProfileId: REP,
+          quantity: 1,
+          occurredAt: DAY("2026-11-02"),
+          kind: "destruction" as const,
+          reason: "damaged in transit",
+          serials: ["SN-0001"],
+        };
+        expect(await refuses(tx, () => writeOff(tx, TENANT, base))).toBeInstanceOf(ControlledUnitsError);
+        await writeOff(tx, TENANT, { ...base, id: randomUUID(), witnessRepProfileId: MANAGER });
+        const [unit] = await unitsFor(tx, { lotId: issue.lot_id! });
+        expect(unit!.status).toBe("destroyed");
+        const [, destroyed] = await unitHistory(tx, unit!.id);
+        expect(destroyed!.witness_rep_profile_id).toBe(MANAGER);
+      });
+    });
+
+    it("refuses, at commit, a controlled movement written past the store with no units named", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx, true);
+        const issue = await confirmedIssue(tx, "2", serials(2));
+        const err = await refuses(tx, () =>
+          tx.query(
+            `INSERT INTO crm.sample_transaction (id, tenant_id, lot_id, rep_profile_id, kind, quantity, reason, occurred_at)
+             VALUES ($1,$2,$3,$4,'adjustment_out',1,'manual','2026-11-02T08:00:00Z')`,
+            [randomUUID(), TENANT, issue.lot_id, REP],
+          ),
+        );
+        // Two checks can catch it — the movement's own unit count, and every holding of the lot
+        // against its units — and whichever fires first names the lot as controlled.
+        expect(err.message).toMatch(/controlled lot/);
+      });
+    });
+
+    it("counts by serial: a unit not seen leaves custody as missing, and a stranger serial is refused", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx, true);
+        const issue = await confirmedIssue(tx, "3", serials(3));
+        const count = await openCount(tx, TENANT, { repProfileId: REP, countedBy: REP, countedAt: DAY("2026-11-03") });
+        expect(
+          await refuses(tx, () => recordCountLine(tx, TENANT, { countId: count.id, lotId: issue.lot_id!, countedQuantity: 3 })),
+        ).toBeInstanceOf(ControlledUnitsError);
+        expect(
+          await refuses(tx, () =>
+            recordCountUnits(tx, TENANT, { countId: count.id, lotId: issue.lot_id!, serials: ["SN-0001", "SN-7777"] }),
+          ),
+        ).toBeInstanceOf(ControlledUnitsError);
+        const seen = await recordCountUnits(tx, TENANT, {
+          countId: count.id,
+          lotId: issue.lot_id!,
+          serials: ["SN-0001", "SN-0003"],
+        });
+        expect(seen).toEqual({ lot_id: issue.lot_id, seen: 2, accountable: 3 });
+        expect((await countUnits(tx, count.id)).map((u) => u.serial)).toEqual(["SN-0001", "SN-0003"]);
+        expect(await commitCount(tx, count.id)).toBe(1);
+        await tx.query("SET CONSTRAINTS ALL IMMEDIATE");
+        await tx.query("SET CONSTRAINTS ALL DEFERRED");
+        const units = await unitsFor(tx, { lotId: issue.lot_id! });
+        expect(units.map((u) => [u.serial, u.status])).toEqual([
+          ["SN-0001", "held"],
+          ["SN-0002", "missing"],
+          ["SN-0003", "held"],
+        ]);
+        expect(await onHand(tx, issue.lot_id!)).toBe("2.000");
+      });
+    });
+  });
+
+  describe("comparing the ledger with the ERP", () => {
+    it("is clean when what the ERP issued is what the rep confirmed", async () => {
+      await inTenant(async (tx) => {
+        await locate(tx);
+        await knownItemLot(tx);
+        await confirmedIssue(tx);
+        expect(await compareRep(tx, REP, LOCATION, NOW)).toEqual([]);
+      });
+    });
+
+    it("does not call a pending issue a difference, until it has waited too long", async () => {
+      await inTenant(async (tx) => {
+        await locate(tx);
+        await knownItemLot(tx);
+        const m = issued();
+        await ingest(tx, [m], new Map([[m.reference!, DEPOT]]));
+        expect(await compareRep(tx, REP, LOCATION, NOW)).toEqual([]);
+        const late = await compareRep(tx, REP, LOCATION, DAY("2026-11-09"));
+        expect(late.map((f) => f.kind)).toEqual(["issue_unconfirmed"]);
+      });
+    });
+
+    it("reports the shortfall a resolution established, which the ERP still counts", async () => {
+      await inTenant(async (tx) => {
+        await locate(tx);
+        await knownItemLot(tx);
+        const m = issued();
+        await ingest(tx, [m], new Map([[m.reference!, DEPOT]]));
+        const [issue] = await issuesFor(tx, REP);
+        await disputeIssue(tx, TENANT, {
+          issueId: issue!.id,
+          repProfileId: REP,
+          discrepancyId: randomUUID(),
+          kind: "short",
+          receivedQuantity: 10,
+          note: "two short",
+          occurredAt: DAY("2026-11-01"),
+        });
+        await resolveIssue(tx, TENANT, {
+          issueId: issue!.id,
+          resolverRepProfileId: MANAGER,
+          resolution: "accept_reported",
+          note: "the depot will correct it",
+          transactionId: randomUUID(),
+          occurredAt: DAY("2026-11-02"),
+        });
+        const findings = await compareRep(tx, REP, LOCATION, NOW);
+        expect(findings).toHaveLength(1);
+        expect(findings[0]).toMatchObject({ kind: "balance_differs", erp_quantity: "12.000", crm_quantity: "10.000" });
+      });
+    });
+
+    it("reports an ERP refusal of a return for want of stock, and a declared receipt", async () => {
+      await inTenant(async (tx) => {
+        await locate(tx);
+        const lot = (await knownItemLot(tx)) as { id: string };
+        await receiveSamples(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 4,
+          occurredAt: DAY("2026-11-01"),
+          erpWarehouseId: DEPOT,
+          declaredBy: MANAGER,
+          reason: "handed over before the ERP transfer existed",
+        });
+        const ret = await returnToWarehouse(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 4,
+          occurredAt: DAY("2026-11-02"),
+          erpWarehouseId: DEPOT,
+        });
+        const mirror = await enqueueErpMirror(tx, TENANT, ret, (await getLot(tx, lot.id))!, { repLocationId: LOCATION });
+        expect(mirror.applicable).toBe(true);
+        const { rows: halves } = await tx.query<{ target_record_id: string }>(
+          "SELECT target_record_id FROM crm.outbox WHERE source_id = $1 ORDER BY target_record_id",
+          [ret.id],
+        );
+        expect(halves.map((h) => h.target_record_id)).toEqual([`crm-sm-${ret.id}-in`, `crm-sm-${ret.id}-out`]);
+        // The relay's classification of the ERP's 422, as `outcome.ts` writes it.
+        await tx.query(
+          `UPDATE crm.outbox SET state = 'dead', dead_at = now(),
+                  dead_reason = 'stock_insufficient: this write would take an item''s on-hand quantity below zero'
+            WHERE target_record_id = $1`,
+          [`crm-sm-${ret.id}-out`],
+        );
+        const kinds = (await compareRep(tx, REP, LOCATION, NOW)).map((f) => f.kind).sort();
+        // And the balance: the declared stock left the depot in the ERP, never reached the location,
+        // and the return took it out of the location — exactly the disagreement the refusal is.
+        expect(kinds).toEqual(["balance_differs", "declared_receipt", "erp_refused_stock_insufficient"]);
+      });
+    });
+
+    it("tells the supervisors once per set of differences, and a clean run closes it", async () => {
+      await inTenant(async (tx) => {
+        await locate(tx);
+        await knownItemLot(tx);
+        await ingest(tx, [issued({ reference: "UNPAIRED-1" })]);
+        const first = await reconcileRep(tx, TENANT, REP, LOCATION, NOW);
+        const again = await reconcileRep(tx, TENANT, REP, LOCATION, NOW);
+        expect([first.notified, again.notified]).toEqual([true, false]);
+        const notice = (await inbox(tx, MANAGER)).find((n) => n.kind === "sample_reconciliation_difference")!;
+        expect(notice).toBeDefined();
+        const [run] = await teamReconciliation(tx, MANAGER);
+        expect(run!.findings.map((f) => f.kind)).toEqual(["issue_unpaired"]);
+
+        const [issue] = await issuesFor(tx, REP);
+        await confirmIssue(tx, TENANT, {
+          issueId: issue!.id,
+          repProfileId: REP,
+          transactionId: randomUUID(),
+          occurredAt: DAY("2026-11-01"),
+        });
+        const clean = await reconcileRep(tx, TENANT, REP, LOCATION, NOW);
+        expect(clean.differences).toBe(0);
+        const { rows } = await tx.query<{ open: boolean }>(
+          "SELECT crm.notification_subject_open('crm.sample_reconciliation', $1) AS open",
+          [first.runId],
+        );
+        expect(rows[0]!.open).toBe(false);
+      });
+    });
+  });
+
+  describe("the poll", () => {
+    it("reads each location, pairs each arrival with the depot's departure, and survives one failing", async () => {
+      await inTenant(async (tx) => {
+        await locate(tx);
+        await locate(tx, COLLEAGUE, "REP-LOC-BROKEN");
+        await knownItemLot(tx);
+        const arrival = issued({ reference: "ISS-PAIR" });
+        const reader: StockMovementReader = {
+          movementsAt: async (_t, wh) => {
+            if (wh === "REP-LOC-BROKEN") throw new Error("the ERP answered 503");
+            return [arrival, issued({ movement_type: "transfer_out", reference: "RET-1" })];
+          },
+          movementsByReference: async (_t, ref) =>
+            ref === "ISS-PAIR"
+              ? [{ ...arrival, id: "sm-depot", warehouse_id: DEPOT, movement_type: "transfer_out" }, arrival]
+              : [],
+        };
+        const report = await pollIssues(tx, TENANT, reader, NOW);
+        expect(report).toMatchObject({ locations: 2, issuesCreated: 1, movementsRead: 2 });
+        expect(report.failed.map((f) => f.repProfileId)).toEqual([COLLEAGUE]);
+        const [issue] = await issuesFor(tx, REP);
+        expect(issue!.source_erp_warehouse_id).toBe(DEPOT);
+        const recon = await reconcileAll(tx, TENANT, NOW);
+        expect(recon.reps).toBe(2);
+      });
+    });
+  });
+
+  describe("only confirmed stock can be handed out", () => {
+    it("refuses a disbursement of an issue that has not been confirmed", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        await ingest(tx, [issued()]);
+        const [issue] = await issuesFor(tx, REP);
+        const err = await refuses(tx, () =>
+          disburseSamples(tx, TENANT, {
+            id: randomUUID(),
+            lotId: issue!.lot_id!,
+            repProfileId: REP,
+            quantity: 1,
+            occurredAt: DAY("2026-11-02"),
+            erpAccountId: "CI-ACC-1",
+            recipientName: "Dr Salma",
+            signatureSha256: SIG,
+          }),
+        );
+        expect(err).toBeInstanceOf(InsufficientHoldingError);
+      });
+    });
+  });
+});

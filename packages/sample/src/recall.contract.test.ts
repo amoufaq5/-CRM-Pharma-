@@ -24,6 +24,9 @@ import {
   type SampleLot,
 } from "./store.js";
 
+/** Declares fixture stock (ADR-0005): a receipt must come from an ERP issue or a declarer who is not the rep. */
+const STOCKKEEPER = "5c0d0003-0000-4000-8000-00000000005c";
+
 /**
  * Transfer recall against a real Postgres.
  *
@@ -110,6 +113,11 @@ describe("sample transfer recall", () => {
            VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
           [id, TENANT, subject, number, name],
         );
+        await tx.query(
+          `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name)
+           VALUES ($1,$2,'fixture-stockkeeper-3','FIX-SK-3','Fixture stockkeeper') ON CONFLICT DO NOTHING`,
+          [STOCKKEEPER, TENANT],
+        );
       }
     });
   });
@@ -139,6 +147,8 @@ describe("sample transfer recall", () => {
       quantity: qty,
       occurredAt: DAY("2026-01-15"),
       erpWarehouseId: "RC-WH-1",
+      declaredBy: STOCKKEEPER,
+      reason: "fixture stock, declared for the test",
     });
   };
 

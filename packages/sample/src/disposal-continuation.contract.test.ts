@@ -19,6 +19,9 @@ import {
   type SampleLot,
 } from "./store.js";
 
+/** Declares fixture stock (ADR-0005): a receipt must come from an ERP issue or a declarer who is not the rep. */
+const STOCKKEEPER = "5c0d0002-0000-4000-8000-00000000005c";
+
 /**
  * A disposal deadline that survives the material leaving custody and coming back (0030).
  *
@@ -90,6 +93,11 @@ describe("a disposal deadline across a round trip", () => {
            VALUES ($1,$2,$3,$3,$3) ON CONFLICT DO NOTHING`,
           [id, TENANT, n],
         );
+        await tx.query(
+          `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name)
+           VALUES ($1,$2,'fixture-stockkeeper-2','FIX-SK-2','Fixture stockkeeper') ON CONFLICT DO NOTHING`,
+          [STOCKKEEPER, TENANT],
+        );
       }
     });
   });
@@ -120,6 +128,8 @@ describe("a disposal deadline across a round trip", () => {
       quantity: opts.quantity ?? 10,
       occurredAt: day("2026-01-15"),
       erpWarehouseId: WAREHOUSE,
+      declaredBy: STOCKKEEPER,
+      reason: "fixture stock, declared for the test",
     });
     return lot;
   };

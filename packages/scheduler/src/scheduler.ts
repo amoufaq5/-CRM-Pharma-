@@ -6,7 +6,7 @@ import {
   type EndpointProbeRunner,
   type NotificationDispatcher,
 } from "@crm/notify";
-import { sweepExpiredStock } from "@crm/sample";
+import { pollIssues, reconcileAll, sweepExpiredStock, type StockMovementReader } from "@crm/sample";
 import {
   advanceErpApprovals,
   summariseErpApprovalPass,
@@ -93,6 +93,12 @@ export interface SchedulerOptions {
    * how it is obtained — `channelCoverage`'s precedent.
    */
   readonly tombstones?: TombstoneReader;
+  /**
+   * Optional: what the `sample_issue_poll` job reads the ERP's stock movements through
+   * (ADR-0005). Without it the job reports itself unconfigured — the CRM still works, but
+   * no issue reaches a rep, so nobody can receive stock until somebody wires it.
+   */
+  readonly stockMovements?: StockMovementReader;
   /** How often to look for due work. Not the job cadence — that is per job. */
   readonly tickIntervalMs?: number;
   readonly now?: () => Date;
@@ -587,6 +593,25 @@ export class Scheduler {
           runReferentialCheck(tx, tenantId, this.now()),
         );
         return `${r.summary}${r.notified > 0 ? ` notified=${String(r.notified)}` : ""}`;
+      }
+      case "sample_issue_poll": {
+        const reader = this.options.stockMovements;
+        if (reader === undefined) return "unconfigured: no ERP stock-movement reader";
+        // One transaction for the tenant, one savepoint per location inside it (`pollIssues`),
+        // so a location the ERP refuses to list does not lose the others' issues.
+        const r = await withTenantContext(client, tenantId, (tx) => pollIssues(tx, tenantId, reader, this.now()));
+        return (
+          `${r.failed.length > 0 ? `FAILED=${String(r.failed.length)} ` : ""}` +
+          `${r.awaitingLot > 0 ? `AWAITING_LOT=${String(r.awaitingLot)} ` : ""}` +
+          `locations=${String(r.locations)} movements=${String(r.movementsRead)} issues=${String(r.issuesCreated)}`
+        );
+      }
+      case "sample_reconcile": {
+        const r = await withTenantContext(client, tenantId, (tx) => reconcileAll(tx, tenantId, this.now()));
+        return (
+          `${r.withDifferences > 0 ? `DIFFERENCES=${String(r.withDifferences)} ` : ""}` +
+          `reps=${String(r.reps)} notified=${String(r.notified)}`
+        );
       }
       case "tenant_deletion_watch": {
         const tombstones = this.options.tombstones;

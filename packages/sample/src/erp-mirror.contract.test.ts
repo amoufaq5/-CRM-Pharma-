@@ -8,6 +8,9 @@ import { claimBatch, markDead, markDelivered, raiseDeadLetterAlarm } from "@crm/
 import { enqueueErpMirror, mirrorRecordId } from "./erp-mirror.js";
 import { receiveSamples, registerLot, returnToWarehouse, disburseSamples, type SampleLot } from "./store.js";
 
+/** Declares fixture stock (ADR-0005): a receipt must come from an ERP issue or a declarer who is not the rep. */
+const STOCKKEEPER = "5c0d0005-0000-4000-8000-00000000005c";
+
 /**
  * The mirror and the movement commit together, or neither does.
  *
@@ -59,6 +62,11 @@ describe("mirroring sample movements to the ERP", () => {
         `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name)
          VALUES ($1,$2,'mir-rep','MIR-1','Mirror Rep') ON CONFLICT DO NOTHING`,
         [REP, TENANT],
+      );
+      await tx.query(
+        `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name)
+         VALUES ($1,$2,'fixture-stockkeeper-5','FIX-SK-5','Fixture stockkeeper') ON CONFLICT DO NOTHING`,
+        [STOCKKEEPER, TENANT],
       );
       await tx.query(
         `INSERT INTO crm.territory (id, tenant_id, code, name) VALUES ($1,$2,'MIR-T','T')
@@ -124,6 +132,8 @@ describe("mirroring sample movements to the ERP", () => {
         quantity: 40,
         occurredAt: new Date("2026-10-01T08:00:00Z"),
         erpWarehouseId: "MIR-WH",
+        declaredBy: STOCKKEEPER,
+        reason: "fixture stock, declared for the test",
       });
       expect(await enqueueErpMirror(tx, TENANT, movement, lot)).toMatchObject({
         applicable: true,
@@ -164,6 +174,8 @@ describe("mirroring sample movements to the ERP", () => {
         quantity: 10,
         occurredAt: new Date("2026-10-01T08:00:00Z"),
         erpWarehouseId: "MIR-WH",
+        declaredBy: STOCKKEEPER,
+        reason: "fixture stock, declared for the test",
       });
       await enqueueErpMirror(tx, TENANT, received, lot);
 
@@ -204,6 +216,8 @@ describe("mirroring sample movements to the ERP", () => {
         quantity: 10,
         occurredAt: new Date("2026-10-01T08:00:00Z"),
         erpWarehouseId: "MIR-WH",
+        declaredBy: STOCKKEEPER,
+        reason: "fixture stock, declared for the test",
       });
       await enqueueErpMirror(tx, TENANT, received, lot);
 
@@ -247,6 +261,8 @@ describe("mirroring sample movements to the ERP", () => {
         quantity: 10,
         occurredAt: new Date("2026-10-01T08:00:00Z"),
         erpWarehouseId: "MIR-WH",
+        declaredBy: STOCKKEEPER,
+        reason: "fixture stock, declared for the test",
       };
       const first = await receiveSamples(tx, TENANT, input);
       const enqueued = await enqueueErpMirror(tx, TENANT, first, lot);
@@ -304,6 +320,8 @@ describe("mirroring sample movements to the ERP", () => {
           quantity: 10,
           occurredAt: new Date("2026-10-01T08:00:00Z"),
           erpWarehouseId: "MIR-WH",
+          declaredBy: STOCKKEEPER,
+          reason: "fixture stock, declared for the test",
         };
         const movement = await receiveSamples(tx, TENANT, input);
         const { outboxId } = await enqueueErpMirror(tx, TENANT, movement, lot);
@@ -408,6 +426,8 @@ describe("mirroring sample movements to the ERP", () => {
           quantity: 10,
           occurredAt: new Date("2026-10-01T08:00:00Z"),
           erpWarehouseId: "MIR-WH",
+          declaredBy: STOCKKEEPER,
+          reason: "fixture stock, declared for the test",
         };
         const movement = await receiveSamples(tx, TENANT, input);
         const { outboxId } = await enqueueErpMirror(tx, TENANT, movement, lot);
@@ -447,6 +467,8 @@ describe("mirroring sample movements to the ERP", () => {
           quantity: 10,
           occurredAt: new Date("2026-10-01T08:00:00Z"),
           erpWarehouseId: "MIR-WH",
+          declaredBy: STOCKKEEPER,
+          reason: "fixture stock, declared for the test",
         });
         await enqueueErpMirror(tx, TENANT, movement, { ...(await lotRow(tx, lotId)) });
         throw new Error("something later in the handler failed");

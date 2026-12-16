@@ -235,3 +235,17 @@ fieldset.group legend { padding-inline: .3rem; font-size: .85rem; color: var(--m
 /* A short code — a currency, an ERP account — is Latin and read left-to-right even in Arabic. */
 input.code-input { max-inline-size: 9rem; direction: ltr; unicode-bidi: isolate; }
 form h3 { font-size: .95rem; margin-block: 0; }
+
+/* ---- sample custody records (0082–0084) ------------------------------------
+   Facts are a two-column list that collapses to one on a narrow phone; logical properties
+   only, so Arabic mirrors with no second rule. The custody screens wrap each pair in a <div>
+   (`facts()` in screens/samples/custody/parts.ts), so they are `dl.facts.rows`: one column of
+   rows, each row its own grid. dt/dd styling is the shared dl.facts rule above. */
+dl.facts.rows { grid-template-columns: minmax(0, 1fr); gap: .35rem; }
+dl.facts.rows > div { display: grid; grid-template-columns: minmax(7rem, 38%) minmax(0, 1fr); gap: .75rem; padding-block: .35rem; border-block-end: 1px solid var(--line); }
+fieldset.plain { border: 0; margin: 0; padding: 0; display: grid; gap: .3rem; min-inline-size: 0; }
+fieldset.plain legend { font-size: .85rem; color: var(--muted); padding: 0; margin-block-end: .3rem; }
+.serials { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: .25rem .75rem; }
+.serial-cloud { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; }
+textarea.serials-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+h3.subhead { font-size: .85rem; color: var(--muted); margin-block: .75rem .4rem; font-weight: 600; }
