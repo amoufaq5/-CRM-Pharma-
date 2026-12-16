@@ -296,7 +296,10 @@ echo "--- 6b. the warehouse issues stock to the rep, and the rep confirms it ---
 # issue the poll would have written is written here, as the admin — and the confirmation goes
 # through the route the rep's device uses. `POST /v1/samples/receipts` refuses a rep now.
 CRM_FIELD_TOKEN="$(node "$ROOT/scripts/live-erp/human-token.mjs" rep-ada)" || fail "could not mint a human token"
-ISSUE_ID="$(psql -At -c "
+# -q, not `| head -1`: psql prints the INSERT's command tag after the id, and with pipefail a
+# `head` that closes the pipe before psql has written it fails the assignment with SIGPIPE (141)
+# on some runs and not others. Quiet mode prints the id alone.
+ISSUE_ID="$(psql -qAt -c "
   INSERT INTO crm.sample_issue (tenant_id, erp_movement_id, rep_profile_id, erp_location_id, erp_item_id,
                                 quantity, issued_at, source_erp_warehouse_id, erp_reference,
                                 lot_number, expiry_date, lot_id, status)
@@ -304,7 +307,7 @@ ISSUE_ID="$(psql -At -c "
          'wh-live-1', 'GATE-ISSUE-1', l.lot_number, l.expiry_date, l.id, 'awaiting_receipt'
     FROM crm.rep_profile r, crm.sample_lot l
    WHERE r.tenant_id = '$TENANT' AND r.subject = 'rep-ada' AND l.id = '$LOT_ID'
-  RETURNING id" | head -1)"
+  RETURNING id")"
 [ -n "$ISSUE_ID" ] || fail "could not write the ERP issue the poll would have found"
 RECEIPT_ID="$(psql -At -c "SELECT gen_random_uuid()")"
 RECEIPT_CODE="$(curl -s -o "$WORK/receipt.json" -w '%{http_code}' -X POST "${APP_URL%/}/v1/samples/issues/$ISSUE_ID/confirm" \

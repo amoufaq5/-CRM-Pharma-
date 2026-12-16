@@ -1106,7 +1106,20 @@ async function main() {
     is(refusedToday.status, 409, "while receiving it TODAY is refused — that is what makes the back-dated one honest");
     // The refused issue would otherwise sit on the rep's screen as a delivery to check; in a
     // real tenant a manager settles it, and this chapter is about the stale stock, not that.
-    sql(`DELETE FROM crm.sample_issue WHERE id = '${refusedIssue}'`);
+    // Settled the way a tenant settles it, not deleted: a sample issue is a custody record and
+    // 0082's guard refuses a DELETE (which this line used to attempt, failing the whole gate).
+    // The rep reports nothing usable arrived, and a colleague resolves it as nothing received —
+    // the only path out of `awaiting_receipt` the guard allows that puts nothing in the bag.
+    sql(`UPDATE crm.sample_issue
+            SET status = 'disputed', discrepancy_id = gen_random_uuid(), discrepancy_kind = 'damaged',
+                discrepancy_received_quantity = 0, discrepancy_note = 'expired on arrival (live gate)',
+                disputed_by = rep_profile_id, disputed_at = now()
+          WHERE id = '${refusedIssue}'`);
+    sql(`UPDATE crm.sample_issue i
+            SET status = 'resolved', resolution = 'nothing_received', resolved_quantity = 0,
+                resolution_note = 'expired on arrival (live gate)', resolved_by = g.id, resolved_at = now()
+           FROM crm.rep_profile g
+          WHERE i.id = '${refusedIssue}' AND g.tenant_id = i.tenant_id AND g.subject = 'rep-grace'`);
 
     // The REAL nightly sweep raises the obligation. One written by this gate would prove
     // nothing about the one a rep actually sees.
