@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { assertTransition, type VisitStatus } from "./status.js";
+import { assertTransition, isFinal, type VisitStatus } from "./status.js";
 import { translateVisitError, VisitNotFoundError } from "./errors.js";
 
 export interface Visit {
@@ -222,6 +222,85 @@ export async function setVisitProducts(
   } catch (err) {
     throw translateVisitError(err);
   }
+}
+
+export type VisitProductInput = {
+  readonly erpItemId: string;
+  readonly keyMessage?: string | undefined;
+  readonly reaction?: string | undefined;
+};
+
+/**
+ * Records a visit and, when given, its detailing lines — as ONE act.
+ *
+ * WHY THIS EXISTS. `recordVisit` then `setVisitProducts` was what both write routes did, and
+ * for the commonest call a rep files — a visit recorded after the fact, already `completed`,
+ * with the products they detailed — it could never succeed: the row became final in the
+ * upsert, and the next statement wrote detailing lines to a final visit, which 0013's
+ * `visit_product_reject_when_final` refuses. Only a visit sent as `planned`/`in_progress`
+ * could carry products, so a call report had to be filed in two requests — impossible from
+ * one offline queue entry, and the field app's record-a-visit screen is exactly one.
+ *
+ * So the lines are written while the row is still open: a visit arriving final is first
+ * upserted in a provisional open status (no outcome, since 0012 allows one only on a
+ * completed visit), its lines replaced, and only then moved to the status it was sent with.
+ * Everything happens in the caller's transaction, so no reader sees the provisional row.
+ *
+ * A REPLAY of a visit that is ALREADY final — the device resent it because the reply was
+ * lost — must not be refused, or it would sit in the outbox forever: when the stored lines
+ * are the ones sent, they are left alone. Different lines on a final visit are refused as
+ * before, by the database, because that is an edit of a finished record.
+ */
+export async function recordVisitWithProducts(
+  tx: PoolClient,
+  tenantId: string,
+  input: RecordVisitInput,
+  products: readonly VisitProductInput[] | undefined,
+): Promise<{ readonly visit: Visit; readonly products: readonly VisitProduct[] }> {
+  if (products === undefined) {
+    const visit = await recordVisit(tx, tenantId, input);
+    return { visit, products: await getVisitProducts(tx, visit.id) };
+  }
+
+  const existing = await getVisit(tx, input.id);
+  if (existing !== null && isFinal(existing.status)) {
+    const current = await getVisitProducts(tx, input.id);
+    const visit = await recordVisit(tx, tenantId, input);
+    if (sameLines(current, products)) return { visit, products: current };
+    // Not the same lines: let the database say why this cannot happen.
+    return { visit, products: await setVisitProducts(tx, tenantId, input.id, products) };
+  }
+
+  const target = input.status ?? "planned";
+  if (!isFinal(target)) {
+    const visit = await recordVisit(tx, tenantId, input);
+    return { visit, products: await setVisitProducts(tx, tenantId, visit.id, products) };
+  }
+
+  // Provisional: open, with no outcome. `in_progress` needs a time (0012), so a final visit
+  // sent with none is held as `planned` — and is then refused by the same CHECK it would
+  // have met anyway when it becomes final, which keeps the refusal the one a rep would see.
+  await recordVisit(tx, tenantId, {
+    ...input,
+    status: input.occurredAt !== null && input.occurredAt !== undefined ? "in_progress" : "planned",
+    outcome: null,
+  });
+  const lines = await setVisitProducts(tx, tenantId, input.id, products);
+  const visit = await recordVisit(tx, tenantId, input);
+  return { visit, products: lines };
+}
+
+function sameLines(current: readonly VisitProduct[], sent: readonly VisitProductInput[]): boolean {
+  if (current.length !== sent.length) return false;
+  return current.every((line, i) => {
+    const s = sent[i];
+    return (
+      s !== undefined &&
+      line.erp_item_id === s.erpItemId &&
+      (line.key_message ?? null) === (s.keyMessage ?? null) &&
+      (line.reaction ?? null) === (s.reaction ?? null)
+    );
+  });
 }
 
 export async function getVisitProducts(tx: PoolClient, visitId: string): Promise<readonly VisitProduct[]> {

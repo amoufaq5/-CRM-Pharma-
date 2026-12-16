@@ -7,6 +7,7 @@ import { runtime } from "../../app/runtime.js";
 import { state } from "../../app/state.js";
 import { drain } from "../../app/sync.js";
 import { formatDecimal } from "../../i18n/format.js";
+import { here } from "../../router.js";
 import { render } from "../../shell/render.js";
 import { capture } from "../../signature.js";
 import { actions, button, notice, section } from "../../ui/components.js";
@@ -23,7 +24,7 @@ export function renderDisburseForm(holding: Holding): string {
         <label>${th("toAccount")}
           <select name="erpAccountId">
             ${state.accounts
-              .map((a) => `<option value="${escapeHtml(a.erp_account_id)}">${escapeHtml(text(a.name, a.erp_account_id))}</option>`)
+              .map((a) => `<option value="${escapeHtml(a.erp_account_id)}"${a.erp_account_id === fromVisit().account ? " selected" : ""}>${escapeHtml(text(a.name, a.erp_account_id))}</option>`)
               .join("")}
           </select>
         </label>
@@ -108,6 +109,12 @@ async function saveDisbursement(form: HTMLFormElement): Promise<void> {
     erpAccountId: String(data.get("erpAccountId") ?? ""),
     recipientName,
     signatureSha256: signature.sha256,
+    // Opened from a visit (`#/samples?visit=…&account=…`): the hand-over is recorded against
+    // it, but only while the account is still the visit's — a rep who changed the account in
+    // the select is handing over somewhere else, and the link would then point at the wrong call.
+    ...(fromVisit().visit !== null && fromVisit().account === String(data.get("erpAccountId") ?? "")
+      ? { visitId: fromVisit().visit }
+      : {}),
   };
 
   // Validated against the API's own schema before anything is queued. A quantity with
@@ -159,4 +166,11 @@ async function saveDisbursement(form: HTMLFormElement): Promise<void> {
   say("good", t("savedDisbursement"));
   render();
   void drain({ manual: false });
+}
+
+/** The visit this hand-over was opened from, if the samples screen was reached from one. */
+function fromVisit(): { readonly visit: string | null; readonly account: string | null } {
+  const q = here().query;
+  const visit = q.get("visit");
+  return { visit: visit !== null && /^[0-9a-f-]{36}$/i.test(visit) ? visit : null, account: q.get("account") };
 }

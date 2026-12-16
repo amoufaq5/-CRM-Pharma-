@@ -155,10 +155,14 @@ describe("the API, end to end", () => {
                              "crm.sample_transaction", "crm.sample_holding"]) {
           await tx.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
         }
+        // A completed visit can carry detailing lines, and those are as final as the visit
+        // is, so both guards come off for the reset.
         await tx.query("ALTER TABLE crm.visit DISABLE TRIGGER visit_reject_delete_when_final");
+        await tx.query("ALTER TABLE crm.visit_product DISABLE TRIGGER visit_product_reject_when_final");
         await tx.query("DELETE FROM crm.visit_product WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.visit WHERE tenant_id = $1", [t]);
         await tx.query("ALTER TABLE crm.visit ENABLE TRIGGER visit_reject_delete_when_final");
+        await tx.query("ALTER TABLE crm.visit_product ENABLE TRIGGER visit_product_reject_when_final");
         // Attachments reference the sample ledger, the claim AND rep_profile, all ON
         // DELETE RESTRICT, and all three tables are append-only by trigger — so the
         // guards come off explicitly, in dependency order, rather than being worked
@@ -510,6 +514,28 @@ describe("the API, end to end", () => {
       expect(res.status).toBe(200);
       expect(res.body.visit.rep_profile_id).toBe(rep);
       expect(res.body.products.map((x: any) => x.position)).toEqual([1, 2]);
+    });
+
+    it("records a COMPLETED visit with its detailing lines — online and through the offline sync", async () => {
+      // The call report a rep files most: already done, with what was detailed. Both routes
+      // used to write the lines after the row was final, which 0013 refuses.
+      const online = newVisit({
+        status: "completed",
+        outcome: "successful",
+        products: [{ erpItemId: "rec_i1", reaction: "positive" }, { erpItemId: "rec_i2" }],
+      });
+      const res = await call("POST", "/v1/visits", { body: online });
+      expect(res.status).toBe(200);
+      expect(res.body.visit.status).toBe("completed");
+      expect(res.body.products.map((x: any) => x.erp_item_id)).toEqual(["rec_i1", "rec_i2"]);
+
+      const queued = newVisit({ status: "completed", outcome: "successful", products: [{ erpItemId: "rec_i1" }] });
+      const sync = await call("POST", "/v1/sync/visits", { body: { visits: [queued, queued] } });
+      expect(sync.status).toBe(200);
+      // The second copy is a replay of the first, and is accepted rather than refused.
+      expect(sync.body.accepted).toBe(2);
+      const back = await call("GET", `/v1/visits/${queued.id}`);
+      expect(back.body.products).toHaveLength(1);
     });
 
     it("NEVER takes the rep from the body", async () => {
