@@ -76,9 +76,33 @@ services:
     environment:
       <<: *crm-pg-env
       PORT: "8080"
-      OIDC_ISSUER: ${OIDC_ISSUER}
-      OIDC_AUDIENCE: ${OIDC_AUDIENCE}
-      OIDC_JWKS_URL: ${OIDC_JWKS_URL}
+      # An external identity provider, optional since the CRM signs reps in itself
+      # (docs/ADR-0007). Set both halves or either; with neither the api refuses to start.
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      # The CRM's own sign-in. CRM_SESSION_KEY switches it on; generate it and the pepper with
+      # `openssl rand -base64 32`. Neither is an ERP credential and neither reaches the ERP.
+      CRM_SESSION_KEY: ${CRM_SESSION_KEY:-}
+      CRM_SESSION_KEY_PREVIOUS: ${CRM_SESSION_KEY_PREVIOUS:-}
+      CRM_PASSWORD_PEPPER: ${CRM_PASSWORD_PEPPER:-}
+      CRM_PASSWORD_PEPPER_VERSION: ${CRM_PASSWORD_PEPPER_VERSION:-1}
+      CRM_PASSWORD_PEPPER_RETIRED: ${CRM_PASSWORD_PEPPER_RETIRED:-}
+      CRM_PUBLIC_URL: ${CRM_PUBLIC_URL:-}
+      CRM_WEBAUTHN_RP_ID: ${CRM_WEBAUTHN_RP_ID:-}
+      CRM_WEBAUTHN_ORIGINS: ${CRM_WEBAUTHN_ORIGINS:-}
+      # "on" mails a reset link to the rep's administrator-set notify address over the same
+      # SMTP relay the scheduler uses; off by default, when an administrator issues a new one.
+      CRM_PASSWORD_RESET_EMAIL: ${CRM_PASSWORD_RESET_EMAIL:-off}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_TRANSPORT: ${SMTP_TRANSPORT:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      # A company's single sign-on secret, one variable per company, named in its sign-in
+      # settings. Add one line per company; the name must start CRM_SSO_SECRET_.
+      # CRM_SSO_SECRET_ACME: ${CRM_SSO_SECRET_ACME}
     command: ["node", "packages/api/dist/bin/api.js"]
     expose: ["8080"]
     healthcheck:

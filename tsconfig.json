@@ -35,6 +35,9 @@
       "path": "./packages/scheduler"
     },
     {
+      "path": "./packages/signin"
+    },
+    {
       "path": "./packages/api"
     },
     {

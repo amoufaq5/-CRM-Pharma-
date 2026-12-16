@@ -48,6 +48,7 @@ COPY packages/relay/package.json       packages/relay/
 COPY packages/role/package.json        packages/role/
 COPY packages/sample/package.json      packages/sample/
 COPY packages/scheduler/package.json   packages/scheduler/
+COPY packages/signin/package.json      packages/signin/
 COPY packages/storage/package.json     packages/storage/
 COPY packages/sync/package.json        packages/sync/
 COPY packages/territory/package.json   packages/territory/

@@ -13,6 +13,7 @@ import * as notify from "@crm/notify";
 import * as relay from "@crm/relay";
 import * as role from "@crm/role";
 import * as sample from "@crm/sample";
+import * as signin from "@crm/signin";
 import * as storage from "@crm/storage";
 import * as erasure from "@crm/erasure";
 import * as sync from "@crm/sync";
@@ -60,6 +61,10 @@ describe("toProblem covers every domain error", () => {
     ["@crm/relay", relay as unknown as Record<string, unknown>],
     ["@crm/role", role as unknown as Record<string, unknown>],
     ["@crm/sample", sample as unknown as Record<string, unknown>],
+    // 0100. The CRM's own sign-in. Its refusals carry a CODE (`SignInStateError`, `PasskeyError`,
+    // `SsoError`) or a PROBLEM (`PasswordRuleError`), and toProblem dispatches on that field,
+    // because one class covers refusals a client acts on differently.
+    ["@crm/signin", signin as unknown as Record<string, unknown>],
     ["@crm/storage", storage as unknown as Record<string, unknown>],
     // AUDITED SINCE 0067, and the exclusion it replaces was right about the thing that still
     // matters. It said this package was "deliberately not reachable over HTTP at all: 0050 makes
@@ -158,6 +163,17 @@ describe("toProblem covers every domain error", () => {
       "crm.attachment_subject_rep has no branch for a subject table — the purpose pins the " +
       "table, so no request can reach this. It means the schema and the code disagree, it " +
       "names a database function, and only we can fix it",
+    // @crm/signin, 0100. Three classes that never leave the package or the boot path.
+    WeakSecretError:
+      "boot-time validation of CRM_SESSION_KEY / CRM_PASSWORD_PEPPER; the API must fail to " +
+      "start rather than answer a request, and the message names an environment variable",
+    WebAuthnError:
+      "raised inside the WebAuthn ceremony and converted to a PasskeyError at both call " +
+      "sites in passkeys.ts, which is what a client sees; one escaping is our bug, and its " +
+      "reason (wrong_origin, bad_signature) is a verifier detail a refusal must not explain",
+    CborError:
+      "a malformed CBOR attestation object or COSE key, caught inside the ceremony and " +
+      "converted to a PasskeyError like WebAuthnError above",
     UnknownOperationError:
       "an outbox row carries an operation the dispatcher cannot parse — written by our own " +
       "producers, never by a request, so a client cannot provoke it and can do nothing " +

@@ -80,6 +80,32 @@ PORT=8080 pnpm api
 the caller through `crm.rep_profile.subject` — a genuine token from the right IdP is **not**
 authorisation on its own.
 
+**The CRM signs its own people in** (docs/ADR-0007). With `CRM_SESSION_KEY` and
+`CRM_PASSWORD_PEPPER` set, the API mints its own sessions — a 10-minute EdDSA access token and a
+single-use refresh token — after a password, a passkey or the company's own identity provider,
+and the `OIDC_*` variables become optional. A session is checked on every request, so signing
+out, a password change and an administrator disabling a rep take effect at once. The routes
+below run before a tenant is known and resolve it from the company code; the rest of the
+sign-in routes need a CRM session.
+
+| | |
+|---|---|
+| `GET /v1/auth/methods?company=` | which ways in the company allows; an unknown company answers like the defaults |
+| `POST /v1/auth/sign-in` | email + password; one refusal for every failure, locked after 5 wrong attempts for 15 minutes |
+| `POST /v1/auth/password/setup` | a first or reset password, against the one-time ticket the sign-in or the email gave |
+| `POST /v1/auth/password/forgot` | `404` unless `CRM_PASSWORD_RESET_EMAIL=on`; then always `202` |
+| `POST /v1/auth/token` | `refresh_token` (rotation; `409 in_flight` within 10 s; reuse after that ends the session) or `authorization_code` + PKCE after company sign-in |
+| `POST /v1/auth/passkey/options`, `POST /v1/auth/passkey/sign-in` | a discoverable passkey, user verification required |
+| `GET /v1/auth/sso/start`, `GET /v1/auth/sso/callback` | the company's own OIDC provider; the app's `redirect_uri` must be on the tenant's allow-list |
+| `GET /v1/me/sign-in` | the caller's session, ways in and passkeys |
+| `POST /v1/auth/sign-out` | ends this session |
+| `POST /v1/auth/password` | change password; ends every other session |
+| `POST /v1/auth/passkeys/options`, `POST /v1/auth/passkeys`, `DELETE /v1/auth/passkeys/:id` | register or remove a passkey; needs a sign-in in the last 15 minutes |
+| `GET\|PUT /v1/admin/sign-in/policy` | ways in, the company code, the SSO provider and the app redirect allow-list (**administrator**) |
+| `GET\|POST /v1/admin/sign-in/reps` | reps with their sign-in state / create one with a first password, shown once (**administrator**) |
+| `PUT /v1/admin/sign-in/reps/:id/email`, `POST …/:id/{password,disable,enable,unlock}`, `POST …/:id/sessions/revoke`, `POST\|DELETE …/:id/sso-link` | the rep's sign-in (**administrator**); never one's own disable |
+| `GET /v1/admin/sign-in/events?rep=&limit=` | sign-in activity, newest first (**administrator**) |
+
 | | |
 |---|---|
 | `GET /v1/me` | the rep, their territories, their account count |

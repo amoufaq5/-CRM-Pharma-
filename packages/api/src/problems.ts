@@ -484,11 +484,92 @@ export function toProblem(err: unknown): ApiError {
     // through to a 500 — and escaped the structural test below only because `@crm/relay`
     // was missing from that test's module list. Both are fixed together; mapping the class
     // without adding the package would leave the next one free to do the same.
+    // 0100, @crm/sign-in. One class per subsystem with a `code` (or `problem`) field, so the
+    // mapping reads that field rather than the name alone: a wrong current password and a
+    // used setup link are both SignInStateError and a client acts on them differently. The
+    // sign-in routes use this same function, so the route table and this audit cannot
+    // disagree about a refusal.
+    case "DerivationBusyError":
+      return new ApiError("too_many_requests", message);
+    case "PasswordRuleError":
+      return passwordRuleProblem(err as { problem?: string });
+    case "SignInStateError":
+      return signInStateProblem((err as { code?: string }).code, message);
+    case "PasskeyError":
+      return passkeyProblem((err as { code?: string }).code, message);
+    case "SsoError":
+      return ssoProblem((err as { code?: string }).code, message);
     case "DeadLetterNotFoundError":
       return new ApiError("not_found", message);
     case "ErpError":
       return new ApiError("upstream_unavailable", "the ERP could not be reached");
     default:
       return new ApiError("internal", "an unexpected error occurred");
+  }
+}
+
+const PASSWORD_RULE_SENTENCE: Readonly<Record<string, string>> = {
+  too_short: "the password must be at least 12 characters",
+  too_long: "the password must be at most 256 characters",
+  same_as_email: "the password must not be your email address",
+  same_as_current: "the new password must differ from the current one",
+};
+
+function passwordRuleProblem(err: { problem?: string }): ApiError {
+  const problem = err.problem ?? "invalid";
+  return new ApiError(
+    "validation_failed",
+    PASSWORD_RULE_SENTENCE[problem] ?? "the new password is not acceptable",
+    { newPassword: problem },
+  );
+}
+
+function signInStateProblem(code: string | undefined, message: string): ApiError {
+  switch (code) {
+    case "ticket_invalid":
+      return new ApiError("unauthenticated", message);
+    case "current_password_wrong":
+      return new ApiError("validation_failed", message, { currentPassword: "current_password_wrong" });
+    case "email_taken":
+      return new ApiError("conflict", message);
+    case "rep_not_found":
+    case "session_not_found":
+      return new ApiError("not_found", message);
+    case "password_not_allowed":
+      return new ApiError("forbidden", message);
+    default:
+      // A code this function does not know is a sign-in refusal all the same; refusing to
+      // authenticate is the reading that cannot grant anything.
+      return new ApiError("unauthenticated", message);
+  }
+}
+
+function passkeyProblem(code: string | undefined, message: string): ApiError {
+  switch (code) {
+    case "not_enabled":
+      return new ApiError("not_found", message);
+    case "reauthenticate":
+      return new ApiError("forbidden", message);
+    case "already_registered":
+      return new ApiError("conflict", message);
+    case "challenge_invalid":
+      return new ApiError("validation_failed", message, { credential: "challenge_invalid" });
+    default:
+      return new ApiError("unauthenticated", message);
+  }
+}
+
+function ssoProblem(code: string | undefined, message: string): ApiError {
+  switch (code) {
+    case "unknown_company":
+    case "sso_not_enabled":
+      return new ApiError("not_found", message);
+    case "redirect_not_allowed":
+    case "bad_request":
+      return new ApiError("validation_failed", message);
+    case "upstream":
+      return new ApiError("upstream_unavailable", message);
+    default:
+      return new ApiError("unauthenticated", message);
   }
 }

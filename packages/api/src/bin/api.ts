@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { Pool } from "pg";
+import { signInDepsFromEnv } from "../handlers/signin.js";
 import { JwksCache } from "../jwt.js";
-import { startApi } from "../server.js";
+import { startApi, type AuthConfig } from "../server.js";
 
 function env(name: string, fallback?: string): string {
   const v = process.env[name] ?? fallback;
@@ -19,18 +20,33 @@ async function main(): Promise<void> {
     max: Number(process.env["PG_POOL_MAX"] ?? "10"),
   });
 
-  const api = await startApi({
-    pool,
-    port: Number(process.env["PORT"] ?? "8080"),
-    auth: {
-      issuer: env("OIDC_ISSUER"),
+  // The CRM's own sign-in (docs/ADR-0007), when CRM_SESSION_KEY is set. A weak or placeholder
+  // secret refuses the boot here rather than serving sessions anybody could forge.
+  const signIn = signInDepsFromEnv(pool, process.env);
+
+  // The external IdP stays optional ONLY when the CRM signs reps in itself: with neither, no
+  // request could ever authenticate, which is a deployment that looks up and serves nothing.
+  const oidcIssuer = process.env["OIDC_ISSUER"];
+  let auth: AuthConfig | undefined;
+  if (oidcIssuer !== undefined && oidcIssuer !== "") {
+    auth = {
+      issuer: oidcIssuer,
       audience: env("OIDC_AUDIENCE"),
       jwks: new JwksCache(env("OIDC_JWKS_URL"), async (url) => {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`JWKS fetch failed: ${res.status}`);
         return res.json();
       }),
-    },
+    };
+  } else if (signIn === null) {
+    throw new Error("set CRM_SESSION_KEY (the CRM's own sign-in) or OIDC_ISSUER (an external identity provider): with neither, nobody can sign in");
+  }
+
+  const api = await startApi({
+    pool,
+    port: Number(process.env["PORT"] ?? "8080"),
+    ...(auth !== undefined ? { auth } : {}),
+    ...(signIn !== null ? { signIn } : {}),
     // One JSON object per line, matching the scheduler. The ERP has no
     // structured logger (report R11), so this is ours to provide.
     onError: (err, ctx) =>
@@ -47,6 +63,19 @@ async function main(): Promise<void> {
   });
 
   console.log(JSON.stringify({ ts: new Date().toISOString(), type: "listening", port: api.port }));
+  // Said either way, so an operator can tell "not configured" from "configured and off".
+  console.log(
+    JSON.stringify({
+      ts: new Date().toISOString(),
+      type: "sign_in",
+      builtIn: signIn !== null,
+      issuer: signIn?.issuer ?? null,
+      passkeys: signIn?.service.config.relyingParty?.id ?? null,
+      companySso: signIn?.sso !== null && signIn !== null,
+      resetEmail: signIn?.passwordResetEmail ?? false,
+      externalIdp: auth?.issuer ?? null,
+    }),
+  );
 
   let shuttingDown = false;
   const shutdown = (signal: string): void => {

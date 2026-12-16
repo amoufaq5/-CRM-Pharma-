@@ -36,7 +36,15 @@ public/                   index.html, styles.css, manifest, icon, config.json
 ```
 
 Areas today: `home` (the Today digest), `auth`, `accounts`, `samples`, `outbox` (Sync),
-`erp`, `config`, `notifications`, `settings` (More).
+`erp`, `config`, `notifications`, `settings` (More), `security` (the rep's password, passkeys
+and session at `#/security`, and an administrator's sign-in screen at `#/admin/sign-in`).
+
+`auth` signs a rep in with the CRM's own sign-in (docs/ADR-0007): email and password, a passkey,
+or the company's identity provider, against the company code the rep types once and the device
+remembers. `auth/session-keeper.ts` refreshes the CRM session two minutes before it expires, on a
+timer, before each outbox drain and when the device comes back online; a refresh that loses a
+race to another tab re-reads storage rather than ending the session. The old OIDC sign-in still
+appears when `config.json` names an issuer.
 
 ## Adding an area or a screen
 

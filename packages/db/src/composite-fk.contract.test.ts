@@ -172,6 +172,19 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   // `crm.config_change`, which has its own RESTRICT above, and a tenant erasure that had to
   // delete addresses before profiles would be a third ordering constraint for nothing.
   rep_notify_address_rep_fkey: { table: "rep_notify_address", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
+  // 0100–0102, the CRM's own sign-in. CASCADE throughout, and the reason is the one above for
+  // `rep_notify_address`: none of these is an audit record OF the rep, they are the rep's own
+  // credentials and sessions, which must not survive the profile they open. The sign-in
+  // EVENTS are the one place that reads like an audit trail, and they cascade too: a sign-in
+  // history of a person who has been erased is personal data with no subject left to serve.
+  rep_login_rep_profile_id_fkey: { table: "rep_login", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
+  rep_session_rep_profile_id_fkey: { table: "rep_session", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
+  rep_refresh_token_session_id_fkey: { table: "rep_refresh_token", column: "session_id", parent: "rep_session", onDelete: "CASCADE" },
+  sign_in_ticket_rep_profile_id_fkey: { table: "sign_in_ticket", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
+  sign_in_event_rep_profile_id_fkey: { table: "sign_in_event", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
+  sign_in_event_actor_rep_profile_id_fkey: { table: "sign_in_event", column: "actor_rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
+  rep_passkey_rep_profile_id_fkey: { table: "rep_passkey", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
+  rep_sso_identity_rep_profile_id_fkey: { table: "rep_sso_identity", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
   // 0061. The generic configuration log, which names its author for EVERY table under
   // attribution rather than one. RESTRICT, like every audit child here: a configuration
   // change whose author has been deleted is a change nobody made.
@@ -724,6 +737,52 @@ const PROBES: Readonly<Record<string, Probe>> = {
             (tenant_id, endpoint_id, requested_by, endpoint_channel, endpoint_url)
           VALUES ($1, $2, $3, 'webhook', 'https://fk-probe.example/hook')`,
     params: [TENANT_FK_B, B.endp, A.rep1],
+  },
+  rep_login_rep_profile_id_fkey: {
+    what: "a sign-in email for another tenant's rep",
+    sql: `INSERT INTO crm.rep_login (tenant_id, rep_profile_id, email) VALUES ($1, $2, 'fk.probe@example.com')`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  rep_session_rep_profile_id_fkey: {
+    what: "a session for another tenant's rep",
+    sql: `INSERT INTO crm.rep_session (tenant_id, rep_profile_id, method, idle_expires_at, expires_at)
+          VALUES ($1, $2, 'password', now() + interval '1 day', now() + interval '1 day')`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  rep_refresh_token_session_id_fkey: {
+    what: "a refresh token on a session that is not this tenant's",
+    sql: `INSERT INTO crm.rep_refresh_token (tenant_id, session_id, token_hash)
+          VALUES ($1, $2, decode(repeat('ab', 32), 'hex'))`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  sign_in_ticket_rep_profile_id_fkey: {
+    what: "a sign-in ticket for another tenant's rep",
+    sql: `INSERT INTO crm.sign_in_ticket (tenant_id, purpose, secret_hash, rep_profile_id, expires_at)
+          VALUES ($1, 'password_setup', decode(repeat('cd', 32), 'hex'), $2, now() + interval '1 hour')`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  sign_in_event_rep_profile_id_fkey: {
+    what: "a sign-in event about another tenant's rep",
+    sql: `INSERT INTO crm.sign_in_event (tenant_id, rep_profile_id, method, outcome) VALUES ($1, $2, 'password', 'failed')`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  sign_in_event_actor_rep_profile_id_fkey: {
+    what: "a sign-in event acted by another tenant's rep",
+    sql: `INSERT INTO crm.sign_in_event (tenant_id, rep_profile_id, method, outcome, actor_rep_profile_id)
+          VALUES ($1, $2, 'admin', 'password_issued', $3)`,
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  rep_passkey_rep_profile_id_fkey: {
+    what: "a passkey for another tenant's rep",
+    sql: `INSERT INTO crm.rep_passkey (tenant_id, rep_profile_id, credential_id, public_key_spki, algorithm, label)
+          VALUES ($1, $2, 'AAAAAAAAAAAAAAAAAAAAAA', decode(repeat('00', 44), 'hex'), -7, 'probe')`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  rep_sso_identity_rep_profile_id_fkey: {
+    what: "a company-account link to another tenant's rep",
+    sql: `INSERT INTO crm.rep_sso_identity (tenant_id, issuer, subject, rep_profile_id, linked_by)
+          VALUES ($1, 'https://idp.example.com', 'probe-subject', $2, 'administrator')`,
+    params: [TENANT_FK_B, A.rep1],
   },
   rep_notify_address_rep_fkey: {
     what: "a notification address for another tenant's rep",

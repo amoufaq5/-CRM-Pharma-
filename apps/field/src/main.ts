@@ -9,7 +9,13 @@ import { loadConfig } from "./config.js";
 import { applyDocumentLocale, onLocaleChange } from "./i18n/index.js";
 import { indexedDbStore, openDatabase } from "./idb.js";
 import { startRouter } from "./router.js";
-import { oidcParams } from "./screens/auth/index.js";
+import {
+  completeCompanyCallback,
+  ensureFreshSession,
+  keepsExpiredSession,
+  oidcParams,
+  startSessionKeeper,
+} from "./screens/auth/index.js";
 import { clearSession, readSession } from "./session-store.js";
 import { render } from "./shell/render.js";
 import { ApiTransport } from "./transport.js";
@@ -108,6 +114,13 @@ async function boot(): Promise<void> {
   // sign-in: the hash is kept, and the shell renders that route once the phase is `ready`.
   startRouter(() => render());
 
+  // A company sign-in this app started (docs/ADR-0007) comes back with a `state` only this
+  // device holds. Asked first, so it is never mistaken for the external provider's callback.
+  if (await completeCompanyCallback(location.search)) {
+    startSessionKeeper();
+    return;
+  }
+
   // A callback from the identity provider, before anything else decides we are logged out.
   const callback = readCallback(location.search);
   if (callback.code !== undefined || callback.error !== undefined) {
@@ -125,21 +138,26 @@ async function boot(): Promise<void> {
   }
 
   const existing = readSession();
-  if (existing !== null && !isExpired(existing, Date.now())) {
+  if (existing !== null && (!isExpired(existing, Date.now()) || keepsExpiredSession(existing))) {
+    // A CRM session whose ten-minute access token has lapsed is still a session: its refresh
+    // token renews it when there is signal, and until then the app opens on its cache.
     state.session = existing;
     state.phase = "ready";
     render();
-    void refreshReference().then(() => drain({ manual: false }));
+    void ensureFreshSession()
+      .then((outcome) => (outcome === "ended" ? undefined : refreshReference()))
+      .then(() => drain({ manual: false }));
   } else {
     if (existing !== null) clearSession();
     state.phase = "login";
     render();
   }
 
+  startSessionKeeper();
   window.addEventListener("online", () => {
     state.online = true;
     render();
-    void drain({ manual: false, revive: true });
+    void ensureFreshSession().then(() => drain({ manual: false, revive: true }));
   });
   window.addEventListener("offline", () => {
     state.online = false;
@@ -147,7 +165,7 @@ async function boot(): Promise<void> {
   });
   // A rep locks the phone mid-round and comes back in signal. Nothing else would notice.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void drain({ manual: false });
+    if (document.visibilityState === "visible") void ensureFreshSession().then(() => drain({ manual: false }));
   });
 
   if ("serviceWorker" in navigator) {
