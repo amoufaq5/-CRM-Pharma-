@@ -1,9 +1,14 @@
 import { readFileSync } from "node:fs";
 import type { Pool } from "pg";
 
-import type { AgentKeyIdentity, AuthorizingTenantCredential, BearerTenantCredential } from "@crm/acl";
+import type {
+  AgentKeyIdentity,
+  AuthorizingTenantCredential,
+  BearerTenantCredential,
+  CandidateTenantCredential,
+} from "@crm/acl";
 
-import { parseAgentKeys, TenantErpCredential, type AgentKeyEntry } from "./agent-key.js";
+import { parseAgentKeys, TenantErpCredential, type AgentKeyRing } from "./agent-key.js";
 import { ServiceCredential, type MintEvent } from "./credential.js";
 import { PostgresServiceKeyRegistry } from "./key-registry.js";
 import { PostgresServiceRoleSource } from "./role-source.js";
@@ -35,7 +40,7 @@ export type CredentialConfig =
    */
   | {
       readonly kind: "per_tenant";
-      readonly agentKeys: ReadonlyMap<string, AgentKeyEntry>;
+      readonly agentKeys: AgentKeyRing;
       readonly signing: SigningConfig | null;
     }
   | { readonly kind: "static"; readonly token: string };
@@ -62,7 +67,7 @@ export type CredentialConfig =
 export function resolveCredentialConfig(env: EnvLike, readFile = defaultReadFile): CredentialConfig {
   const production = (env["NODE_ENV"] ?? "development") === "production";
   const keysRaw = agentKeysRaw(env, readFile);
-  let agentKeys: ReadonlyMap<string, AgentKeyEntry> = new Map();
+  let agentKeys: AgentKeyRing = new Map();
   if (keysRaw !== null) {
     try {
       agentKeys = parseAgentKeys(keysRaw);
@@ -190,7 +195,12 @@ export interface BuiltCredential {
    * Satisfies `TenantCredential`; hand it straight to `ErpClient`. It answers `authorization()`
    * per tenant, and `token()` for the tenants that use a bearer token.
    */
-  readonly credential: AuthorizingTenantCredential & BearerTenantCredential;
+  readonly credential: AuthorizingTenantCredential &
+    BearerTenantCredential &
+    CandidateTenantCredential & {
+      /** Drops cached principals, so a switched agent (0092) is used on the next call. */
+      invalidate(tenantId?: string): void;
+    };
   readonly kind: "per_tenant" | "static";
   /** The signing key's kid, or null when this process holds none. */
   readonly kid: string | null;
@@ -231,6 +241,9 @@ export async function buildServiceCredential(opts: BuildCredentialOptions): Prom
       credential: {
         token: (): Promise<string> => Promise.resolve(token),
         authorization: () => Promise.resolve({ scheme: "bearer" as const, token }),
+        // A static token has no agent and so nothing to rotate to.
+        candidateAuthorization: () => Promise.resolve(null),
+        invalidate: () => undefined,
       },
       kind: "static",
       kid: null,

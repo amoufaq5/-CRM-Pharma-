@@ -183,6 +183,7 @@ import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 
 import { requireAnyRole, requireRole, type Principal } from "../principal.js";
+import { registerErpConnectionRoutes, registerTaxonomyRoutes, type RouteHelpers } from "./taxonomy-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 
@@ -4168,6 +4169,17 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
       return { status: 200, body };
     },
   });
+
+  // The therapeutic taxonomy (0094) and the ERP connection's admin view (0092, 0093) live in
+  // their own module; docs/ADR-0004.
+  const helpers: RouteHelpers = {
+    inTenant: (p, fn) => inTenant(deps, p, fn),
+    asChange: (p, reason, fn) => asChange(deps, p, reason, fn),
+    parse,
+    requireVisiblePlan: (tx, p, planId) => requireVisiblePlan(tx, p, planId),
+  };
+  registerTaxonomyRoutes(router, helpers);
+  registerErpConnectionRoutes(router, helpers);
 
   return router;
 }

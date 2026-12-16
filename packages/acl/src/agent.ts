@@ -79,12 +79,23 @@ export class CredentialRoutingError extends Error {
  */
 export class AgentIdentityRefusedError extends Error {
   readonly tenantId: string;
-  constructor(tenantId: string, message: string) {
+  /**
+   * WHY it was refused, for a caller that must act differently on each (docs/ADR-0004): a key the
+   * ERP does not accept (401 — suspended, revoked, rotated, or its tenant erased) is a fact about
+   * the KEY, while an administrator role or a different agent answering is a fact about the CRM's
+   * configuration. Not named `cause`, which `Error` already owns.
+   */
+  readonly ground: AgentRefusalGround;
+  constructor(tenantId: string, message: string, ground: AgentRefusalGround = "refused_role") {
     super(`ERP agent for tenant ${tenantId} refused: ${message}`);
     this.name = "AgentIdentityRefusedError";
     this.tenantId = tenantId;
+    this.ground = ground;
   }
 }
+
+/** The reasons an agent identity is refused. */
+export type AgentRefusalGround = "key_not_accepted" | "refused_role" | "wrong_agent";
 
 /** What `GET /v1/agent/self` says about the agent, minus the autonomy table. */
 export interface AgentSelf {
@@ -123,6 +134,7 @@ export function checkAgentIdentity(
     return new AgentIdentityRefusedError(
       tenantId,
       `the ERP answered for agent ${self.agentId}, but the key names agent ${expected.agentId}`,
+      "wrong_agent",
     );
   }
   const tooBroad = self.roles.filter((r) => refused.includes(r));
@@ -132,6 +144,7 @@ export function checkAgentIdentity(
       `agent ${self.agentId} (${self.name}) holds ${tooBroad.join(", ")}, which the CRM refuses to act as ` +
         `(CRM_REFUSED_ERP_ROLES). An ERP administrator must give the agent narrower roles at ` +
         `/v1/admin/agents/${self.agentId}/policy — see docs/ADR-0002 for the set the CRM needs.`,
+      "refused_role",
     );
   }
   return null;

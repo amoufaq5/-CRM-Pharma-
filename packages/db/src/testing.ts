@@ -414,6 +414,18 @@ export const TENANT_SETTLED_BY_OTHER = "f6760000-0000-4000-8000-000000000039";
 export const TENANT_ERP_APPROVAL = "f7780000-0000-4000-8000-00000000003a";
 
 /**
+ * The hardening slice (migrations 0092–0094), ids derived from the migration number as 0044's
+ * are, so another slice adding files at the same time cannot pick the same "next" one.
+ *   - 0092: an ERP agent rotation (packages/credential — rotation.contract).
+ *   - 0093: an ERP tenant's standing (packages/relay — standing.contract).
+ *   - 0094: the therapeutic taxonomy, and the tenant it must not reach (packages/api).
+ */
+export const TENANT_AGENT_ROTATION = "f9920000-0000-4000-8000-000000000092";
+export const TENANT_ERP_STANDING = "f9930000-0000-4000-8000-000000000093";
+export const TENANT_TAXONOMY = "f9940000-0000-4000-8000-000000000094";
+export const TENANT_TAXONOMY_OTHER = "f9940001-0000-4000-8000-000000000094";
+
+/**
  * A rep to attribute a fixture's configuration write to.
  *
  * Two rules need one. 0060 refuses a notification endpoint that names nobody, because adding

@@ -29,6 +29,7 @@ import { connect as netConnect, type Socket } from "node:net";
 import { StringDecoder } from "node:string_decoder";
 import { connect as tlsConnect, type ConnectionOptions, type TLSSocket } from "node:tls";
 
+import type { DkimSigner } from "./dkim.js";
 import type { ChannelSender, EndpointConfig, SendOutcome, WebhookPayload } from "./sender.js";
 
 /**
@@ -398,6 +399,11 @@ export interface SmtpSenderOptions {
   readonly tlsOptions?: Readonly<Omit<ConnectionOptions, "socket" | "host" | "port">>;
   /** The channel name this sender answers to, for when the column spells it differently. */
   readonly channel?: string;
+  /**
+   * Signs every message with DKIM for the From domain (docs/ADR-0004). Absent means unsigned,
+   * which a relay that signs with its own domain will still deliver — and DMARC will not align.
+   */
+  readonly dkim?: DkimSigner;
 }
 
 export interface MessageOptions {
@@ -1014,7 +1020,10 @@ export class SmtpSender implements ChannelSender {
       // name, so the text that actually goes down the wire can be non-ASCII when the
       // notification text is not.
       const encoding = chooseEncoding(composeBody(payload), session.capabilities);
-      const message = buildMessage(payload, { from: this.relay.from, to, nowMs, encoding });
+      const built = buildMessage(payload, { from: this.relay.from, to, nowMs, encoding });
+      // Signed last, over exactly the bytes that go down the wire (before dot-stuffing, which
+      // the receiving relay undoes), so the size check below counts the signature too.
+      const message = this.opts.dkim === undefined ? built : this.opts.dkim.sign(built, nowMs);
       const sizeBytes = Buffer.byteLength(message, "utf8");
       const maxSize = session.capabilities.maxSize;
       if (maxSize !== null && sizeBytes > maxSize) {

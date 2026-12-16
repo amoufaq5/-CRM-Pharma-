@@ -14,6 +14,7 @@ import {
   type ErpAuthorization,
 } from "./agent.js";
 import { toErpError, ErpError } from "./problems.js";
+import { classifyProbeError, type ErpStandingObservation } from "./standing.js";
 import { TenantSchema, UiSchemaSchema, type UiSchema } from "./ui-schema.js";
 
 /** Injected so tests need no network and no server. */
@@ -54,6 +55,39 @@ export interface BearerTenantCredential {
  */
 export interface AuthorizingTenantCredential {
   authorization(tenantId: string): Promise<ErpAuthorization>;
+}
+
+/**
+ * A credential that can also present the agent a key ROTATION is moving to (docs/ADR-0004).
+ *
+ * Separate from `authorization` so the next key can never be used by accident for a record
+ * request: only `verifyNextAgent` asks for it, and only to read `GET /v1/agent/self`.
+ *
+ * Answers `null` when no rotation is staged, and `{agentId, key: null}` when one is staged but
+ * this process holds no key for it — two different facts an operator acts on differently.
+ */
+export interface CandidateTenantCredential {
+  candidateAuthorization(
+    tenantId: string,
+  ): Promise<{ readonly agentId: string; readonly key: string | null } | null>;
+}
+
+function isCandidateCredential(c: TenantCredential): c is TenantCredential & CandidateTenantCredential {
+  return "candidateAuthorization" in c && typeof (c as { candidateAuthorization?: unknown }).candidateAuthorization === "function";
+}
+
+/** What one look at the agent a rotation is moving to found. Never carries the key. */
+export type NextAgentCheck =
+  | { readonly kind: "none" }
+  | { readonly kind: "verified"; readonly agentId: string; readonly self: AgentSelf }
+  | { readonly kind: "refused"; readonly agentId: string; readonly detail: string }
+  | { readonly kind: "unreachable"; readonly agentId: string; readonly detail: string };
+
+/** What the write probe found, and with which agent it asked. */
+export interface WriteProbe {
+  readonly observation: ErpStandingObservation;
+  /** The agent whose key carried the probe, or null for a bearer credential. */
+  readonly agentId: string | null;
 }
 
 function authorizationOf(credential: TenantCredential, tenantId: string): Promise<ErpAuthorization> {
@@ -407,6 +441,87 @@ export class ErpClient {
     return { proposal, existing: b["existing"] === true };
   }
 
+  /**
+   * Asks whether this tenant can take writes in the ERP — without writing (docs/ADR-0004).
+   *
+   * `POST /v1/agent/proposals` with an EMPTY body. The ERP's tenant-status gate wraps that route,
+   * so a suspended, archived, pending-deletion or deleted tenant is refused by the gate with its
+   * state named; an open tenant gets past the gate to the handler, which refuses the empty body
+   * `400 invalid_request` before storing anything. Either answer is the information, and neither
+   * leaves a record behind.
+   *
+   * Goes through the normal identity check, so a key the ERP no longer accepts surfaces here as
+   * `key_refused` even when no relay write is waiting. Never throws.
+   */
+  async probeWritePath(tenantId: string): Promise<WriteProbe> {
+    let agentId: string | null = null;
+    try {
+      const auth = await authorizationOf(this.options.credential, tenantId);
+      if (auth.scheme === "agent_key") agentId = parseAgentKey(auth.key)?.agentId ?? null;
+      await this.request(tenantId, "POST", "/v1/agent/proposals", {});
+      // A 2xx would mean the ERP accepted an empty proposal, which it never has; read it as "past
+      // the gate", which is all the probe asks.
+      return {
+        agentId,
+        observation: { state: "open", erpStatus: null, reason: "probe_accepted", detail: "the ERP accepted the probe" },
+      };
+    } catch (err) {
+      return { agentId, observation: classifyProbeError(err) };
+    }
+  }
+
+  /**
+   * Presents the key of the agent a rotation is moving to, and checks the ERP answers for that
+   * agent and that it holds none of `CRM_REFUSED_ERP_ROLES` (docs/ADR-0004). Reads only
+   * `GET /v1/agent/self`: the candidate key is never used for a record request, so a key that
+   * turns out to be wrong cannot have written anything.
+   */
+  async verifyNextAgent(tenantId: string): Promise<NextAgentCheck> {
+    if (!isCandidateCredential(this.options.credential)) return { kind: "none" };
+    const candidate = await this.options.credential.candidateAuthorization(tenantId);
+    if (candidate === null) return { kind: "none" };
+    if (candidate.key === null) {
+      return {
+        kind: "refused",
+        agentId: candidate.agentId,
+        detail: `no key for agent ${candidate.agentId} is loaded in ERP_AGENT_KEYS; add it beside the current key and restart the scheduler`,
+      };
+    }
+    const named = parseAgentKey(candidate.key);
+    if (named === null || named.tenantId !== tenantId.toLowerCase() || named.agentId !== candidate.agentId.toLowerCase()) {
+      return {
+        kind: "refused",
+        agentId: candidate.agentId,
+        detail: "the key loaded for the next agent does not name this tenant and that agent; it was not sent",
+      };
+    }
+    let self: AgentSelf;
+    try {
+      const body = await this.send(tenantId, "GET", "/v1/agent/self", { "x-api-key": candidate.key });
+      const parsed = parseAgentSelf(body);
+      if (parsed === null) {
+        return { kind: "unreachable", agentId: named.agentId, detail: "GET /v1/agent/self answered a body that is not an agent policy" };
+      }
+      self = parsed;
+    } catch (err) {
+      if (err instanceof ErpError && err.status === 401) {
+        return {
+          kind: "refused",
+          agentId: named.agentId,
+          detail: `the ERP did not accept the next agent's key (${err.code}); it may be suspended, revoked or rotated since it was loaded`,
+        };
+      }
+      return {
+        kind: "unreachable",
+        agentId: named.agentId,
+        detail: err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300),
+      };
+    }
+    const refused = checkAgentIdentity(tenantId, named, self);
+    if (refused !== null) return { kind: "refused", agentId: named.agentId, detail: refused.message.slice(0, 450) };
+    return { kind: "verified", agentId: named.agentId, self };
+  }
+
   /** Forgets confirmed agent identities, so the next call re-asks the ERP. */
   forgetAgentIdentity(tenantId?: string): void {
     if (tenantId === undefined) {
@@ -481,6 +596,7 @@ export class ErpClient {
               `the ERP did not accept the agent key (${err.code}${err.detail !== undefined ? `: ${err.detail}` : ""}). ` +
                 `The agent may be suspended or revoked, its token rotated, or the ERP not running ` +
                 `--agent-admin-role. Check /v1/admin/agents/${named.agentId} in the ERP.`,
+              "key_not_accepted",
             );
           }
           throw err;
@@ -540,6 +656,31 @@ export class ErpClient {
     }
     if (!skipAgentCheck) await this.assertAgentIdentity(tenantId, auth.key);
     return { headers: { "x-api-key": auth.key } };
+  }
+
+  /**
+   * One request with credential headers this client chose itself — the candidate key in
+   * `verifyNextAgent`. Kept to a GET with no body and no idempotency, which is all that caller
+   * needs, so it cannot grow into a second write path.
+   */
+  private async send(
+    tenantId: string,
+    method: "GET",
+    path: string,
+    credentialHeaders: Readonly<Record<string, string>>,
+  ): Promise<unknown> {
+    const res = await withTimeout(
+      this.options.fetch(`${this.baseUrl}${path}`, {
+        method,
+        headers: { ...credentialHeaders, "x-tenant-id": tenantId, accept: "application/json, application/problem+json" },
+      }),
+      this.timeoutMs,
+      `${method} ${path}`,
+    );
+    const text = await res.text();
+    const parsed = text === "" ? null : safeJson(text);
+    if (res.status >= 400) throw toErpError(res.status, parsed ?? text);
+    return parsed;
   }
 
   private async request(

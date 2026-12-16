@@ -93,6 +93,13 @@ export interface SchedulerOptions {
    * how it is obtained — `channelCoverage`'s precedent.
    */
   readonly tombstones?: TombstoneReader;
+  /**
+   * Optional: looks after the CRM's connection to the ERP for one tenant before each drain — the
+   * tenant's standing (0093: is it suspended, queued for deletion, is the key still accepted) and a
+   * staged agent-key rotation (0092). Returns one log fragment. `checkErpConnection` from
+   * `@crm/relay`, bound to the ERP client, is the deployed one.
+   */
+  readonly erpConnection?: (tenantId: string) => Promise<string>;
   /** How often to look for due work. Not the job cadence — that is per job. */
   readonly tickIntervalMs?: number;
   readonly now?: () => Date;
@@ -452,8 +459,26 @@ export class Scheduler {
   private async execute(client: PoolClient, tenantId: string, job: JobName): Promise<string> {
     switch (job) {
       case "relay_drain": {
+        // The tenant's standing in the ERP and any staged agent rotation (docs/ADR-0004), asked
+        // BEFORE the drain so the drain reads a fresh hold — and asked whether or not the queue has
+        // anything in it, because a tenant queued for deletion with an empty outbox still has
+        // administrators who need telling. Its own failure does not stop the drain: the drain
+        // reads whatever standing was last recorded.
+        let erp = "";
+        if (this.options.erpConnection !== undefined) {
+          try {
+            erp = `${await this.options.erpConnection(tenantId)} `;
+          } catch (err) {
+            erp = `erp=ERROR(${err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120)}) `;
+          }
+        }
         const r = await this.options.relay.drainTenant(tenantId);
+        if (r.held !== null && r.claimed === 0) {
+          return `${erp}HELD=${r.held} pending=${r.lag.pending} — the ERP will not take this tenant's writes; nothing was sent`;
+        }
         return (
+          erp +
+          `${r.heldRows > 0 ? `HELD=${r.held ?? "?"} heldRows=${r.heldRows} ` : ""}` +
           `claimed=${r.claimed} delivered=${r.delivered} retried=${r.retried} dead=${r.dead} ` +
           `alarmed=${r.alarmed} unattributed=${r.unattributed} ` +
           // A refused settlement means two workers raced the same row — which `reclaimStale`

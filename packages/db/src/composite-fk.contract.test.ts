@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 
 import { appPool, TENANT_FK_A, TENANT_FK_B, withRegistryTriggersOff, registerFixtureTenant} from "./testing.js";
 import { withTenantContext } from "./tenant-context.js";
+import { withAttribution } from "./attribution.js";
 
 /**
  * Can a row in one tenant still name a record in another?
@@ -194,6 +195,10 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   // anyway. It is composite because 0035's rule has no exceptions: an attestation cannot name
   // another tenant's receipt.
   tenant_tombstone_attestation_tombstone_fkey: { table: "tenant_tombstone_attestation", column: "tombstone_id", parent: "tenant_tombstone", onDelete: "RESTRICT" },
+  // 0094: the therapeutic taxonomy. RESTRICT both ways: a class outlives nothing it groups, and
+  // a retired area or class is retired (`active = false`), never deleted out from under a product.
+  therapeutic_class_area_id_fkey: { table: "therapeutic_class", column: "area_id", parent: "therapeutic_area", onDelete: "RESTRICT" },
+  product_classification_class_id_fkey: { table: "product_classification", column: "class_id", parent: "therapeutic_class", onDelete: "RESTRICT" },
 };
 
 /**
@@ -266,6 +271,9 @@ interface Fixture {
   /** 0052's CRM deletion receipt, and the ERP receipt it has to cite to exist. */
   readonly tomb: string;
   readonly erpTomb: string;
+  /** 0094's therapeutic area and the class under it. */
+  readonly area: string;
+  readonly klass: string;
 }
 
 const fixture = (p: "a" | "b"): Fixture => ({
@@ -291,6 +299,8 @@ const fixture = (p: "a" | "b"): Fixture => ({
   // first version of this got it to 31 by slicing.
   tomb: `crmtomb_${p}${"0".repeat(31)}`,
   erpTomb: `tomb_${p}${"0".repeat(31)}`,
+  area: `${p}0000000-0000-4000-8000-0000000000e1`,
+  klass: `${p}0000000-0000-4000-8000-0000000000e2`,
 });
 
 const A = fixture("a");
@@ -734,6 +744,20 @@ const PROBES: Readonly<Record<string, Probe>> = {
           VALUES ($1, $2, 'fk.probe@example.com')`,
     params: [TENANT_FK_B, A.rep1],
   },
+  // 0094. User triggers are off in a probe, so the attribution rule (0061) and the
+  // retired-parent rule do not answer first; the composite key is what refuses.
+  therapeutic_class_area_id_fkey: {
+    what: "a therapeutic class filed under another tenant's area",
+    sql: `INSERT INTO crm.therapeutic_class (tenant_id, area_id, code, name_en, name_ar)
+          VALUES ($1, $2, 'FK-PROBE', 'Probe', 'اختبار')`,
+    params: [TENANT_FK_B, A.area],
+  },
+  product_classification_class_id_fkey: {
+    what: "a product classified under another tenant's class",
+    sql: `INSERT INTO crm.product_classification (tenant_id, erp_item_id, class_id)
+          VALUES ($1, 'item-fk-probe', $2)`,
+    params: [TENANT_FK_B, A.klass],
+  },
 };
 
 /** Thrown when a probe's row was NOT refused, to force the probe transaction to roll back. */
@@ -869,6 +893,25 @@ describe("a cross-tenant reference is refused by the database", () => {
         [f.att, tenant, f.claim, SIG, f.rep1],
       );
 
+      // 0094's taxonomy: an area and a class under it, attributed because 0061's rule covers both
+      // tables and a fixture is not exempt from it.
+      await withAttribution(
+        tx,
+        { repProfileId: f.rep1, reason: "the composite-key fixture needs a taxonomy to reference" },
+        async (t) => {
+          await t.query(
+            `INSERT INTO crm.therapeutic_area (id, tenant_id, code, name_en, name_ar)
+             VALUES ($1, $2, 'FK-AREA', 'FK Area', 'مجال اختبار')`,
+            [f.area, tenant],
+          );
+          await t.query(
+            `INSERT INTO crm.therapeutic_class (id, tenant_id, area_id, code, name_en, name_ar)
+             VALUES ($1, $2, $3, 'FK-CLASS', 'FK Class', 'فئة اختبار')`,
+            [f.klass, tenant, f.area],
+          );
+        },
+      );
+
       // 0052's receipt, which needs its tenant marked `erp_deleted` first (that trigger is
       // the pairing 0050 and 0052 build between a stop, an ERP tombstone and a CRM one). These
       // two tenants exist only for this suite, so stopping them costs nothing — and the
@@ -913,6 +956,8 @@ describe("a cross-tenant reference is refused by the database", () => {
     // 0061 and 0062, the same shape again: the configuration log is append-only and the
     // policy's log is too, so a fixture handing back a tenant it borrowed says so.
     "config_change", "disposal_policy_change",
+    // 0094: attributed configuration, so a fixture's DELETE would otherwise need an author.
+    "product_classification", "therapeutic_class", "therapeutic_area",
   ];
 
   const unseed = async (tenant: string): Promise<void> => {
@@ -937,6 +982,7 @@ describe("a cross-tenant reference is refused by the database", () => {
         "expense_claim", "outbox", "rep_role",
         "account_assignment", "territory_assignment",
         "tenant_tombstone_attestation", "tenant_tombstone",
+        "product_classification", "therapeutic_class", "therapeutic_area",
       ]) {
         await tx.query(`DELETE FROM crm.${t} WHERE tenant_id = $1`, [tenant]);
       }

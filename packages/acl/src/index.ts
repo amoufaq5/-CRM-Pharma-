@@ -42,8 +42,23 @@ export {
   type AgentIdentityEvent,
   type AuthorizingTenantCredential,
   type BearerTenantCredential,
+  type CandidateTenantCredential,
+  type NextAgentCheck,
   type TenantCredential,
+  type WriteProbe,
 } from "./client.js";
+export {
+  ERP_TENANT_STATUSES,
+  TENANT_LIFECYCLE_PROBLEM,
+  TENANT_STATUS_UNAVAILABLE_PROBLEM,
+  blocksWrites,
+  classifyProbeError,
+  standingFromWriteError,
+  tenantLifecycleRefusal,
+  type ErpStandingObservation,
+  type ErpTenantStatus,
+  type TenantLifecycleRefusal,
+} from "./standing.js";
 export {
   AGENT_KEY_PREFIX,
   AGENT_REFUSAL,
@@ -55,6 +70,7 @@ export {
   parseAgentProposal,
   parseAgentSelf,
   type AgentKeyIdentity,
+  type AgentRefusalGround,
   type AgentProposal,
   type AgentProposalRequest,
   type AgentProposalStatus,

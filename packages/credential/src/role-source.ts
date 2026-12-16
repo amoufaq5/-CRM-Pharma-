@@ -27,7 +27,12 @@ export interface ResolvedServiceRole {
  * the CRM's JWKS (`--jwks-url`/`--jwks-key`, which the shipped `--credential-login` excludes).
  */
 export type ResolvedErpPrincipal =
-  | { readonly credential: "agent_key"; readonly agentId: string }
+  | {
+      readonly credential: "agent_key";
+      readonly agentId: string;
+      /** The agent a key rotation is moving to (0092), or null. Never used for a record request. */
+      readonly nextAgentId: string | null;
+    }
   | { readonly credential: "service_token"; readonly role: string; readonly subject: string | null };
 
 /** Resolves a tenant's ERP principal, whichever credential it uses. */
@@ -93,7 +98,7 @@ export class StaticAgentPrincipalSource implements ErpPrincipalSource {
     if (agentId === undefined) {
       return Promise.reject(new ServiceRoleUnavailableError(tenantId, "not in the static agent map"));
     }
-    return Promise.resolve({ credential: "agent_key", agentId });
+    return Promise.resolve({ credential: "agent_key", agentId, nextAgentId: null });
   }
 }
 
@@ -139,6 +144,7 @@ export class PostgresServiceRoleSource implements ServiceRoleSource, ErpPrincipa
       erp_role: string | null;
       subject: string | null;
       agent_id: string | null;
+      next_agent_id: string | null;
       enabled: boolean;
     };
     const client = await this.opts.pool.connect();
@@ -146,7 +152,8 @@ export class PostgresServiceRoleSource implements ServiceRoleSource, ErpPrincipa
     try {
       row = await withTenantContext(client, tenantId, async (tx: PoolClient) => {
         const { rows } = await tx.query<Row>(
-          `SELECT credential, erp_role, subject, agent_id::text AS agent_id, enabled
+          `SELECT credential, erp_role, subject, agent_id::text AS agent_id,
+                  next_agent_id::text AS next_agent_id, enabled
              FROM crm.erp_service_principal WHERE tenant_id = $1`,
           [tenantId],
         );
@@ -163,7 +170,11 @@ export class PostgresServiceRoleSource implements ServiceRoleSource, ErpPrincipa
     // complete; the guards below are what a reader of THIS code can see without the schema.
     let value: ResolvedErpPrincipal;
     if (row.credential === "agent_key" && row.agent_id !== null) {
-      value = { credential: "agent_key", agentId: row.agent_id.toLowerCase() };
+      value = {
+        credential: "agent_key",
+        agentId: row.agent_id.toLowerCase(),
+        nextAgentId: row.next_agent_id === null ? null : row.next_agent_id.toLowerCase(),
+      };
     } else if (row.credential === "service_token" && row.erp_role !== null) {
       value = { credential: "service_token", role: row.erp_role, subject: row.subject };
     } else {

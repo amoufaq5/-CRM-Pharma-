@@ -110,7 +110,7 @@ describe("resolveCredentialConfig", () => {
       if (config.kind !== "per_tenant") throw new Error("unreachable");
       expect(config.signing).toBeNull();
       expect([...config.agentKeys.keys()].sort()).toEqual([T1, T2]);
-      expect(config.agentKeys.get(T1)).toMatchObject({ tenantId: T1, agentId: A1 });
+      expect(config.agentKeys.get(T1)).toEqual([expect.objectContaining({ tenantId: T1, agentId: A1 })]);
     });
 
     it("holds agent keys and a signing key at once — the tenant's row picks", () => {
@@ -122,17 +122,37 @@ describe("resolveCredentialConfig", () => {
       expect(resolveCredentialConfig({ ERP_AGENT_KEYS: key(T1, A1), ERP_TOKEN: "stale" }).kind).toBe("per_tenant");
     });
 
-    it("refuses two keys for one tenant, naming both agents and neither secret", () => {
+    it("holds two keys for one tenant when they are two agents — the rotation overlap (docs/ADR-0004)", () => {
+      const config = resolveCredentialConfig({ ERP_AGENT_KEYS: `${key(T1, A1, "X")} ${key(T1, A2, "Y")}` });
+      expect(config.kind).toBe("per_tenant");
+      if (config.kind !== "per_tenant") throw new Error("unreachable");
+      expect(config.agentKeys.get(T1)?.map((e) => e.agentId)).toEqual([A1, A2]);
+    });
+
+    it("refuses two keys for one AGENT, naming it and neither secret", () => {
       let message = "";
       try {
-        resolveCredentialConfig({ ERP_AGENT_KEYS: `${key(T1, A1, "X")} ${key(T1, A2, "Y")}` });
+        resolveCredentialConfig({ ERP_AGENT_KEYS: `${key(T1, A1, "X")} ${key(T1, A1, "Y")}` });
       } catch (err) {
         message = err instanceof Error ? err.message : String(err);
       }
-      expect(message).toMatch(/two keys for tenant 1111/);
+      expect(message).toMatch(/two keys for agent 3333/);
       expect(message).toContain(A1);
       expect(message).not.toContain("X".repeat(43));
       expect(message).not.toContain("Y".repeat(43));
+    });
+
+    it("refuses a third key for one tenant, naming all three agents and no secret", () => {
+      const A3 = "55555555-5555-4555-8555-555555555555";
+      let message = "";
+      try {
+        resolveCredentialConfig({ ERP_AGENT_KEYS: [key(T1, A1, "X"), key(T1, A2, "Y"), key(T1, A3, "Z")].join(" ") });
+      } catch (err) {
+        message = err instanceof Error ? err.message : String(err);
+      }
+      expect(message).toMatch(/more than 2 keys for tenant 1111/);
+      for (const a of [A1, A2, A3]) expect(message).toContain(a);
+      for (const c of ["X", "Y", "Z"]) expect(message).not.toContain(c.repeat(43));
     });
 
     it("refuses a malformed entry by position, without quoting it", () => {

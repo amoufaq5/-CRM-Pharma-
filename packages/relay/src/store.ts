@@ -222,6 +222,29 @@ export async function markRetry(
   return (rowCount ?? 0) > 0;
 }
 
+/**
+ * Puts a claimed row back UNATTEMPTED (docs/ADR-0004): the ERP refused it because of its tenant's
+ * standing, not because of the write, so the attempt the claim consumed is given back. Without
+ * that, a tenant suspended for an afternoon would walk every queued write to the attempt cap and
+ * dead-letter it — the alarm this exists to stop.
+ */
+export async function markHeld(
+  tx: PoolClient,
+  id: string,
+  nextAttemptAt: Date,
+  reason: string,
+): Promise<boolean> {
+  const { rowCount } = await tx.query(
+    `UPDATE crm.outbox
+        SET state = 'pending', next_attempt_at = $2, last_error = $3,
+            attempts = GREATEST(attempts - 1, 0),
+            claimed_at = NULL, claimed_by = NULL
+      WHERE id = $1 AND state = 'in_flight'`,
+    [id, nextAttemptAt, reason.slice(0, 2000)],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
 export async function markDead(
   tx: PoolClient,
   id: string,

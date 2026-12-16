@@ -152,6 +152,8 @@ describe("toProblem covers every domain error", () => {
     // The email channel. These three happen inside the SCHEDULER while it talks to an SMTP
     // relay, where the sender converts them into a `SendOutcome` and the dispatcher logs them.
     InvalidSmtpRelayError: "boot-time relay configuration; the scheduler must fail to start, not answer a request",
+    DkimConfigError:
+      "boot-time DKIM configuration (docs/ADR-0004); the scheduler must fail to start rather than send mail that fails DMARC",
     SmtpProtocolError: "the relay spoke something that is not SMTP; becomes a dead SendOutcome",
     SmtpTimeoutError: "a relay stopped answering; becomes a retry SendOutcome",
     UnknownAttachmentSubjectError:

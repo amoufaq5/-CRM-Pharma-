@@ -146,7 +146,7 @@ describe("the per-tenant ERP service role", () => {
         AGENT,
       ]);
       const source = new PostgresServiceRoleSource({ pool });
-      expect(await source.principalFor(TENANT_A)).toEqual({ credential: "agent_key", agentId: AGENT });
+      expect(await source.principalFor(TENANT_A)).toEqual({ credential: "agent_key", agentId: AGENT, nextAgentId: null });
       await expect(source.roleFor(TENANT_A)).rejects.toThrow(/agent key/);
     });
 
