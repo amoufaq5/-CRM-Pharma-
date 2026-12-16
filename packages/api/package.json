@@ -31,6 +31,7 @@
     "@crm/relay": "workspace:*",
     "@crm/role": "workspace:*",
     "@crm/sample": "workspace:*",
+    "@crm/signin": "workspace:*",
     "@crm/storage": "workspace:*",
     "@crm/sync": "workspace:*",
     "@crm/territory": "workspace:*",

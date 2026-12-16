@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 import { applyCors, type CorsPolicy } from "./cors.js";
 import { buildRouter, type HandlerDeps } from "./handlers/routes.js";
 import { JwksCache, verifyJwt, type JwksKey } from "./jwt.js";
-import { resolvePrincipal, type Principal } from "./principal.js";
+import { resolvePrincipal, type Principal, type SessionClaim } from "./principal.js";
 import { unauthenticated } from "./problems.js";
 import { dispatch, type RequestContext } from "./router.js";
 
@@ -17,7 +17,12 @@ export interface AuthConfig {
 }
 
 export interface ApiServerOptions extends HandlerDeps {
-  readonly auth: AuthConfig;
+  /**
+   * An external OpenID Connect provider for the whole deployment — the path the CRM had before
+   * it had its own sign-in (docs/ADR-0007). Optional now: a deployment that signs reps in only
+   * with the CRM's own credentials, passkeys and per-company SSO configures none.
+   */
+  readonly auth?: AuthConfig;
   /**
    * Cross-origin access (docs/ADR-0006). Absent is no CORS at all — the web deployment behind
    * Caddy is same-origin — and an empty set is the same thing said explicitly.
@@ -25,6 +30,18 @@ export interface ApiServerOptions extends HandlerDeps {
   readonly cors?: CorsPolicy;
   readonly onError?: (err: unknown, ctx: { correlationId: string; path: string }) => void;
 }
+
+/** The `iss` of a token, unverified, to choose which verifier to hand it to. Nothing else. */
+function peekIssuer(token: string): string | undefined {
+  try {
+    const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { iss?: unknown };
+    return typeof payload.iss === "string" ? payload.iss : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const AMR_METHOD: Readonly<Record<string, SessionClaim["method"]>> = { pwd: "password", hwk: "passkey", fed: "sso" };
 
 function bearer(headers: RequestContext<null>["headers"]): string {
   const raw = headers["authorization"];
@@ -71,18 +88,58 @@ export function buildRequestListener(options: ApiServerOptions) {
           }
         })();
 
+        // A CRM-minted session token (docs/ADR-0007) or the deployment's external IdP. The
+        // issuer is read unverified ONLY to pick the verifier; each verifier then checks the
+        // signature, and a token claiming the CRM's issuer is checked against the CRM's keys and
+        // nothing else, so it cannot be smuggled past one verifier by naming the other.
+        const crm = options.signIn;
+        if (crm !== undefined && peekIssuer(token) === crm.issuer) {
+          let claims;
+          try {
+            claims = verifyJwt(token, {
+              issuer: crm.issuer,
+              audience: crm.audience,
+              keys: crm.verifyKeys,
+              ...(options.auth?.now !== undefined ? { now: options.auth.now } : {}),
+            });
+          } catch (err) {
+            throw unauthenticated((err as Error).message);
+          }
+          const sid = claims["sid"];
+          const amr = Array.isArray(claims["amr"]) ? (claims["amr"] as unknown[]) : [];
+          const method = AMR_METHOD[String(amr[0])];
+          if (typeof sid !== "string" || typeof claims.tenant !== "string" || method === undefined || typeof claims["auth_time"] !== "number") {
+            throw unauthenticated("a CRM session token must carry sid, tenant, amr and auth_time");
+          }
+          const client = await options.pool.connect();
+          try {
+            // The tenant comes from the token and only the token: the CRM signed it, and an
+            // `x-tenant-id` header beside it would be a second, unsigned answer to one question.
+            return await resolvePrincipal(client, claims, null, {
+              id: sid,
+              method,
+              authenticatedAt: new Date((claims["auth_time"] as number) * 1000),
+            });
+          } finally {
+            client.release();
+          }
+        }
+
+        const external = options.auth;
+        if (external === undefined) throw unauthenticated("this token was not issued by this CRM");
+
         const keys =
-          options.auth.jwks instanceof JwksCache
-            ? await options.auth.jwks.get(kid)
-            : options.auth.jwks;
+          external.jwks instanceof JwksCache
+            ? await external.jwks.get(kid)
+            : external.jwks;
 
         let claims;
         try {
           claims = verifyJwt(token, {
-            issuer: options.auth.issuer,
-            audience: options.auth.audience,
+            issuer: external.issuer,
+            audience: external.audience,
             keys,
-            ...(options.auth.now !== undefined ? { now: options.auth.now } : {}),
+            ...(external.now !== undefined ? { now: external.now } : {}),
           });
         } catch (err) {
           // The reason is echoed because it is diagnostic, not sensitive: a

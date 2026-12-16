@@ -32,6 +32,8 @@ export {
   type Route,
 } from "./router.js";
 export { buildRouter, type HandlerDeps } from "./handlers/routes.js";
+export { addSignInRoutes, signInDepsFromEnv, type SignInDeps } from "./handlers/signin.js";
+export { FetchOidcClient } from "./handlers/oidc-client.js";
 export {
   buildRequestListener,
   startApi,

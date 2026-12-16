@@ -648,8 +648,13 @@ publish that value as TXT before turning it on. A production relay configuration
 SMTP interface, the key commands, and the SPF, DKIM and DMARC records — is written out in
 docs/ADR-0008 §4. It was verified against an independent verifier (`scripts/crosscheck-dkim.sh`),
 not through a production relay.
+The api reads the same four variables when it sends the password-reset link itself
+(`CRM_PASSWORD_RESET_EMAIL=on`, docs/ADR-0007), so that mail is signed with the same key. The api
+mounts no secrets directory, so give it the key as `DKIM_PRIVATE_KEY_PEM` or mount that one file;
+a key it cannot read refuses its boot rather than sending unsigned.
 
-**Still no SMS, push or voice sender**, and no provider webhook feeding bounces back into a
+**Still no SMS or voice sender** (push to the phone app is FCM, docs/ADR-0006, and is not a
+`ChannelSender`: it carries a kind and an id, never the text), and no provider webhook feeding bounces back into a
 suppression list. `ChannelSender` is the seam and the two mail senders are two instances of one
 class over one relay config, so a third channel is a class and not a redesign.
 

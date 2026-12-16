@@ -200,10 +200,13 @@ import { addMobileRoutes, applyOfflinePolicyProposal } from "./mobile-routes.js"
 import { registerErpConnectionRoutes, registerTaxonomyRoutes, type RouteHelpers } from "./taxonomy-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
+import { addSignInRoutes, type SignInDeps } from "./signin.js";
 
 export interface HandlerDeps {
   readonly pool: Pool;
   readonly now?: () => Date;
+  /** The CRM's own sign-in (docs/ADR-0007). Absent: reps sign in through the external IdP only. */
+  readonly signIn?: SignInDeps;
 }
 
 type Ctx = RequestContext<Principal>;
@@ -704,6 +707,7 @@ const PLAN_STATUS = z.enum(["draft", "submitted", "approved", "superseded", "wit
 
 export function buildRouter(deps: HandlerDeps): Router<Principal> {
   const router = new Router<Principal>();
+  addSignInRoutes(router, deps);
 
   // ---- public -------------------------------------------------------------
 

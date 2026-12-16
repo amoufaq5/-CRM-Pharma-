@@ -23,6 +23,24 @@ export interface Principal {
    * caller pick the date on which they were an administrator.
    */
   readonly roles: readonly Role[];
+  /**
+   * The CRM session this request rides on, when the token is one the CRM minted itself
+   * (docs/ADR-0007). Absent for a token from an external identity provider, which has no
+   * session here to revoke. Checked live on every request, in the same query as the profile, so
+   * a sign-out, a password change or a disabled rep takes effect at the next request.
+   */
+  readonly session?: {
+    readonly id: string;
+    readonly method: "password" | "passkey" | "sso";
+    readonly authenticatedAt: Date;
+  };
+}
+
+/** What `resolvePrincipal` is told about a CRM-minted token's session. */
+export interface SessionClaim {
+  readonly id: string;
+  readonly method: "password" | "passkey" | "sso";
+  readonly authenticatedAt: Date;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -47,6 +65,7 @@ export async function resolvePrincipal(
   client: PoolClient,
   claims: JwtClaims,
   tenantHint: string | null,
+  session: SessionClaim | null = null,
 ): Promise<Principal> {
   const tenantId = typeof claims.tenant === "string" ? claims.tenant : tenantHint;
   if (tenantId === null || !UUID_RE.test(tenantId)) {
@@ -62,6 +81,7 @@ export async function resolvePrincipal(
       status: string;
       erp_employee_id: string | null;
       tenant_status: string | null;
+      session_live: boolean | null;
     }>(
       // `crm.tenant` joined here rather than read separately, and LEFT rather than INNER.
       //
@@ -89,11 +109,19 @@ export async function resolvePrincipal(
       // a key rather than state it, and a `tenant_status` of NULL would then be indistinguishable
       // from no rep at all. What this still refuses is exactly one thing: an EXPLICIT
       // `erp_deleted`, which 0050 lets nothing write without a tombstone in hand.
-      `SELECT r.id, r.display_name, r.status, r.erp_employee_id, t.status AS tenant_status
+      //
+      // The session join (0100) is LEFT and only asked when the token names one, so a token from
+      // an external identity provider costs nothing extra. `session_live` is NULL for no session
+      // asked, false for one that was revoked, expired, or belongs to somebody else.
+      `SELECT r.id, r.display_name, r.status, r.erp_employee_id, t.status AS tenant_status,
+              CASE WHEN $3::uuid IS NULL THEN NULL
+                   ELSE (s.id IS NOT NULL AND s.revoked_at IS NULL AND s.expires_at > now() AND s.idle_expires_at > now())
+              END AS session_live
          FROM crm.rep_profile r
          LEFT JOIN crm.tenant t ON t.tenant_id = r.tenant_id
+         LEFT JOIN crm.rep_session s ON s.tenant_id = r.tenant_id AND s.id = $3::uuid AND s.rep_profile_id = r.id
         WHERE r.tenant_id = $1 AND r.subject = $2`,
-      [tenantId, claims.sub],
+      [tenantId, claims.sub, session?.id ?? null],
     );
     const found = rows[0];
     if (found === undefined) return null;
@@ -116,6 +144,13 @@ export async function resolvePrincipal(
   if (row.tenant_status === "erp_deleted") {
     throw tenantDeleted(tenantId);
   }
+  // 401 and not 403: the remedy is to sign in again (or refresh), which is what a client does
+  // with a 401, and a session that ended is not a refusal of who the caller is. Before the
+  // rep's status, because disabling a rep ENDS their sessions: the phone should drop to the
+  // sign-in screen, where the refusal it then meets says why.
+  if (session !== null && row.session_live !== true) {
+    throw unauthenticated("this session has ended — sign in again");
+  }
   if (row.status !== "active") {
     throw forbidden(`this rep profile is ${row.status}`);
   }
@@ -127,6 +162,7 @@ export async function resolvePrincipal(
     displayName: row.display_name,
     erpEmployeeId: row.erp_employee_id,
     roles,
+    ...(session !== null ? { session } : {}),
   };
 }
 

@@ -11,6 +11,7 @@ import { clearSession } from "../../session-store.js";
 import { render } from "../../shell/render.js";
 import { say } from "../../ui/toast.js";
 import { oidcParams } from "../auth/login.js";
+import { ensureFreshSession } from "../auth/session-keeper.js";
 import { loadPolicy } from "./policy-sync.js";
 import { device } from "./state.js";
 import { t } from "./i18n.js";
@@ -40,10 +41,16 @@ export async function startNativeShell(): Promise<void> {
   await App.addListener("appUrlOpen", ({ url }) => void handleOpenedUrl(url));
   // A rep locks the phone mid-round and comes back in signal: send what is queued and, if the
   // reference data is getting old, read it again.
+  // The CRM's own session (ADR-0007) renews its ten-minute access token first, as the web app's
+  // `online` and `visibilitychange` listeners do, so a phone woken after an hour does not send
+  // its queue with a token the API will refuse.
   await App.addListener("resume", () => {
     if (state.phase !== "ready") return;
-    void drain({ manual: false, revive: true });
-    void refreshReference().then(() => loadPolicy());
+    void ensureFreshSession().then((outcome) => {
+      if (outcome === "ended") return;
+      void drain({ manual: false, revive: true });
+      void refreshReference().then(() => loadPolicy());
+    });
   });
 
   await PushNotifications.addListener("registration", ({ value }) => void sendRegistration(value));

@@ -114,6 +114,13 @@ describe("every unique index on a tenant-scoped table (0035, 0032, 0043)", () =>
       "by the 32 hex digits of a random uuid. A uuid wearing a prefix, so the uuid argument " +
       "applies; it is listed rather than inferred because this test reads types, and `text` is " +
       "the type a per-tenant code would also have",
+    uq_tenant_sign_in_code:
+      "on `crm.tenant` ITSELF (0100), where one row IS one tenant, so a collision across tenants is " +
+      "the very thing the key refuses rather than a leak it causes: the company code a rep types at " +
+      "sign-in is what PICKS the tenant, and two tenants holding one code would make sign-in " +
+      "ambiguous. The existence oracle 0043 warns of is accepted deliberately here — a company code " +
+      "is printed on the rep's onboarding sheet — and the sign-in answers an unknown code exactly " +
+      "as it answers a known one with a wrong password",
   };
 
   it("found the catalog, or every assertion below is vacuous", () => {
@@ -263,7 +270,7 @@ describe("every unique index on a tenant-scoped table (0035, 0032, 0043)", () =>
    * cannot be classified mechanically: what matters is that each one's key is already confined,
    * which the rule above covers, and that somebody has looked at the predicate.
    */
-  it("has nine partial unique indexes, none of them confined by their predicate", async () => {
+  it("has twelve partial unique indexes, none of them confined by their predicate", async () => {
     const { rows } = await client.query<{ index: string; pred: string }>(
       `SELECT i.relname AS index, pg_get_expr(ix.indpred, ix.indrelid) AS pred
          FROM pg_index ix
@@ -292,6 +299,8 @@ describe("every unique index on a tenant-scoped table (0035, 0032, 0043)", () =>
       "uq_sample_transaction_issue",
       "uq_sample_tx_transfer_accepted",
       "uq_service_key_one_active",
+      // 0100: a company code is optional, so the key covers only the tenants that have one.
+      "uq_tenant_sign_in_code",
     ]);
     // EVERY predicate selects by STATE — a status, a state, a non-null transfer — and never by
     // tenant. That matters because a predicate is evaluated with row security disabled like the

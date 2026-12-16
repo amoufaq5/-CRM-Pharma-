@@ -151,6 +151,10 @@ describe("CRM schema invariants", () => {
       "erp_tombstone_proof_sha256",
       "erp_tombstone_chain_entry_hash",
       "erp_tombstone_observed_at",
+      // 0100: the company code a rep types at sign-in. It lives HERE because it is read before
+      // any tenant is known — resolving it is what picks the tenant — and it names the company,
+      // not a person: the same kind of fact as `display_name` beside it.
+      "sign_in_code",
     ]);
     for (const table of Object.keys(RLS_EXEMPT)) {
       const { rows } = await client.query<{ attname: string }>(

@@ -22,6 +22,7 @@ import "./notifications/index.js";
 import "./notify-admin/index.js";
 import "./outbox/index.js";
 import "./samples/index.js";
+import "./security/index.js";
 import "./settings/index.js";
 import "./taxonomy/index.js";
 import "./team/index.js";

@@ -5,3 +5,4 @@ import { renderLogin, wireLogin } from "./login.js";
 setLoginScreen({ render: renderLogin, wire: wireLogin });
 
 export { oidcParams } from "./login.js";
+export { completeCompanyCallback, ensureFreshSession, keepsExpiredSession, startSessionKeeper } from "./session-keeper.js";
