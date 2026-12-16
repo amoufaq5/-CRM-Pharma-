@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { createHash, createPrivateKey, sign as cryptoSign, type KeyObject } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign as cryptoSign, type KeyObject } from "node:crypto";
 
 /**
  * DKIM signing for the CRM's outgoing mail (RFC 6376; ed25519 per RFC 8463) — docs/ADR-0004.
@@ -135,6 +135,20 @@ export class DkimSigner {
   /** Where a verifier looks the public key up: `<selector>._domainkey.<domain>` TXT. */
   get dnsName(): string {
     return `${this.selector}._domainkey.${this.domain}`;
+  }
+
+  /**
+   * The TXT value to publish at `dnsName`, derived from the private key so the operator copies it
+   * from the boot line rather than re-deriving it by hand. Public material only. RSA publishes the
+   * SubjectPublicKeyInfo (RFC 6376 §3.6.1); Ed25519 publishes the bare 32-byte key, NOT the SPKI
+   * (RFC 8463 §4.2) — the mistake that makes every ed25519 signature fail to verify.
+   */
+  get dnsRecord(): string {
+    const spki = createPublicKey(this.key).export({ type: "spki", format: "der" });
+    if (this.algorithm === "ed25519-sha256") {
+      return `v=DKIM1; k=ed25519; p=${Buffer.from(spki.subarray(spki.length - 32)).toString("base64")}`;
+    }
+    return `v=DKIM1; k=rsa; p=${Buffer.from(spki).toString("base64")}`;
   }
 
   sign(message: string, nowMs: number): string {

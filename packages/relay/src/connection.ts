@@ -69,11 +69,14 @@ interface PrincipalRow {
   readonly agent_id: string | null;
   readonly next_agent_id: string | null;
   readonly next_verified_at: Date | null;
+  readonly switched_at: Date | null;
+  readonly current_confirmed_at: Date | null;
 }
 
 interface StandingRow {
   readonly state: string;
   readonly next_probe_at: Date;
+  readonly observed_at: Date;
 }
 
 /**
@@ -215,12 +218,13 @@ export async function checkErpConnection(opts: ErpConnectionOptions, tenantId: s
   try {
     const { principal, standing } = await withTenantContext(client, tenantId, async (tx) => {
       const p = await tx.query<PrincipalRow>(
-        `SELECT credential, enabled, agent_id::text AS agent_id, next_agent_id::text AS next_agent_id, next_verified_at
+        `SELECT credential, enabled, agent_id::text AS agent_id, next_agent_id::text AS next_agent_id, next_verified_at,
+                switched_at, current_confirmed_at
            FROM crm.erp_service_principal WHERE tenant_id = $1`,
         [tenantId],
       );
       const s = await tx.query<StandingRow>(
-        "SELECT state, next_probe_at FROM crm.erp_tenant_standing WHERE tenant_id = $1",
+        "SELECT state, next_probe_at, observed_at FROM crm.erp_tenant_standing WHERE tenant_id = $1",
         [tenantId],
       );
       return { principal: p.rows[0], standing: s.rows[0] };
@@ -262,7 +266,16 @@ export async function checkErpConnection(opts: ErpConnectionOptions, tenantId: s
     }
 
     // ---- 2. the tenant's standing --------------------------------------------------------------
-    if (standing !== undefined && standing.next_probe_at.getTime() > now().getTime()) {
+    // A switch the CRM has not yet confirmed is probed on the next pass rather than at the
+    // schedule's next turn: the confirmation is what tells an ERP administrator the previous
+    // agent may be retired, and the open schedule is fifteen minutes long. Once one probe has
+    // been observed after the switch the schedule applies again, so a held tenant whose switch
+    // can never be confirmed is not probed on every tick.
+    const switchAwaitsProbe =
+      principal.switched_at !== null &&
+      principal.current_confirmed_at === null &&
+      (standing === undefined || standing.observed_at.getTime() < principal.switched_at.getTime());
+    if (!switchAwaitsProbe && standing !== undefined && standing.next_probe_at.getTime() > now().getTime()) {
       return { tenantId, standing: standing.state, standingChanged: false, notified: 0, rotation, confirmed: false };
     }
     const probe = await opts.client.probeWritePath(tenantId);

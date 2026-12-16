@@ -149,6 +149,31 @@ describe("DkimSigner", () => {
   });
 });
 
+describe("DkimSigner.dnsRecord — the TXT value to publish", () => {
+  it("publishes the RSA key's SubjectPublicKeyInfo, which a verifier can rebuild the key from", () => {
+    const record = new DkimSigner({ domain: "pharma.example", selector: "s", privateKey: rsa.privateKey }).dnsRecord;
+    expect(record).toMatch(/^v=DKIM1; k=rsa; p=[A-Za-z0-9+/=]+$/);
+    const p = record.split("p=")[1]!;
+    const rebuilt = createPublicKey({ key: Buffer.from(p, "base64"), format: "der", type: "spki" });
+    expect(rebuilt.export({ type: "spki", format: "pem" })).toBe(rsa.publicKey.export({ type: "spki", format: "pem" }));
+  });
+
+  it("publishes the bare 32-byte Ed25519 key, not its SPKI (RFC 8463 §4.2)", () => {
+    const record = new DkimSigner({ domain: "pharma.example", selector: "s", privateKey: ed.privateKey }).dnsRecord;
+    const p = Buffer.from(record.split("p=")[1]!, "base64");
+    expect(record).toMatch(/^v=DKIM1; k=ed25519; p=/);
+    expect(p.length).toBe(32);
+    const spki = ed.publicKey.export({ type: "spki", format: "der" });
+    expect(p.equals(spki.subarray(spki.length - 32))).toBe(true);
+  });
+
+  it("carries no private material", () => {
+    const signer = new DkimSigner({ domain: "pharma.example", selector: "s", privateKey: rsa.privateKey });
+    const pkcs8 = rsa.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64");
+    expect(pkcs8.includes(signer.dnsRecord.split("p=")[1]!)).toBe(false);
+  });
+});
+
 describe("loadDkimSigner — configuration from the environment", () => {
   const pem = rsa.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const noFile = (): string => {

@@ -163,6 +163,16 @@ authorisation on its own.
 | `GET /v1/expenses/:id/erp` | where the claim's ERP writes have got to, and `erpApproval`: waiting for which person-approved step, approved, or refused (and whether a second person is needed) |
 | `GET /v1/admin/expense-accounts` | the map, plus the categories reps claim against that nothing can post |
 | `PUT\|DELETE /v1/admin/expense-accounts/:category` | map a category, or deactivate it (**administrator**) |
+| `GET /v1/taxonomy` | therapeutic areas and their classes, English and Arabic names (docs/ADR-0004) |
+| `GET /v1/taxonomy/products` | ERP items with their class; `?areaId=`, `?classId=`, `?unclassified=true`; flags items no longer in the mirror |
+| `GET /v1/call-plans/:id/emphasis` | a plan's products by position with their therapeutic area, and each area's share |
+| `GET /v1/reports/detailing-by-area` | completed detailing by area, `?from&to`, `?scope=own\|team` |
+| `POST\|PATCH /v1/admin/taxonomy/areas[/:id]`, `…/classes[/:id]` | add, rename or retire (**administrator**, with a reason); retired, never deleted |
+| `PUT /v1/admin/taxonomy/products/:erpItemId` | file an ERP item under a class, or `null` to unfile (**administrator**, with a reason) |
+| `GET /v1/admin/erp-connection` | the tenant's ERP agent, any staged rotation, the tenant's standing in the ERP and both histories (**administrator**) |
+| `POST /v1/admin/erp-connection/rotation` | stage the next ERP agent (**administrator**, with a reason); `202` — the scheduler verifies it |
+| `POST /v1/admin/erp-connection/rotation/switch` | make the verified next agent current; refused without a fresh clean verification |
+| `DELETE /v1/admin/erp-connection/rotation` | abandon a staged rotation (with a reason) |
 
 Every error is RFC 9457 `application/problem+json` — one shape, no exceptions. The ERP
 emits two on the same API, and a client that handles only one misreads the other.
@@ -787,6 +797,13 @@ real verification for a brittle one, so it skips loudly with a zero exit when ai
 cannot be had. Neither that nor the in-repo sink is Postfix, Exchange or SES, and it does
 no DKIM signing. Both are in the ADR's open table.
 
+**DKIM signing landed later** (docs/ADR-0004): `DKIM_PRIVATE_KEY_FILE` (or `_PEM`) and
+`DKIM_SELECTOR` make the scheduler sign every message for the From domain, relaxed/relaxed,
+RSA-SHA256 or Ed25519-SHA256, refusing at boot a half configuration or a From domain the key
+cannot align with. `scripts/crosscheck-dkim.sh` verifies the signatures with dkimpy through a real
+SMTP session (24 checks, including Arabic headers and a tampered-message control). Still never
+through a production relay; the SES configuration an operator would use is written out in the ADR.
+
 ## Testing an endpoint, and knowing a channel can be sent
 
 **The API cannot tell you whether your endpoint works, and that is a fact about where the
@@ -1125,6 +1142,13 @@ static credential and the process refuses to start with it under `NODE_ENV=produ
 
 ## When the ERP deletes a tenant, this CRM stops
 
+> **On the agent credential (the default since docs/ADR-0002) the watch below cannot run**: an
+> agent may not read a platform route. What the CRM does instead is in docs/ADR-0004 §2 — it
+> probes the write path, reads the ERP's tenant-status gate (`writes_blocked`, `reads_blocked`,
+> with the ERP's own state), holds the relay and tells every administrator. An erased tenant's
+> key is answered exactly as a revoked one, so erasure is recorded only as presumed, after a
+> `pending_deletion` was seen.
+
 CrossEngin can now really delete a tenant. Its ADR-0316 to ADR-0320 give a tenant serving
 its own activated manifest a Postgres schema of its own, drop that schema on a GDPR
 Article 17 deletion, and compose a tombstone from per-subsystem attestations anchored in the
@@ -1442,7 +1466,10 @@ binary at it as that agent: the credential from `ERP_AGENT_KEYS_FILE`, every rea
 rule on the wire (a rep's token is refused by the ERP), proposals for writes the agent may not
 make alone, a grant, an expense claim taken from draft to approved in the ERP by person
 approvals and then reimbursed (docs/ADR-0003; `LIVE_SEGREGATION_OF_DUTIES=1` reruns it with the
-ERP's segregation of duties, where a second person must approve), a suspension. `LIVE_RECAPTURE_BASELINE=1` also recaptures
+ERP's segregation of duties, where a second person must approve), a suspension. **The ERP's API
+runs as `crossengin_app`**, the confined role its own `app-role.sql` creates, so every request is
+under the ERP's row-level security; and the gate rotates the CRM's agent with no window and
+suspends and reactivates the tenant to watch the CRM hold and notify (docs/ADR-0004). `LIVE_RECAPTURE_BASELINE=1` also recaptures
 `packages/acl/schema/baseline.json` from that ERP. It also proves the shipped ERP refuses the
 older arrangement.
 

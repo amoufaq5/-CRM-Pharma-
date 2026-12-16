@@ -232,6 +232,56 @@ describe("an ERP tenant's standing (0093)", () => {
       ).toEqual(["erp_viewer"]);
     });
 
+    it("probes on the next pass after a switch, not at the schedule's turn, and confirms the new agent", async () => {
+      // A first healthy probe as the current agent puts the next one fifteen minutes away.
+      await checkErpConnection({ pool, client: scripted([observe("open")]), now }, TENANT);
+      await sql("SELECT crm.stage_next_erp_agent($1, $2, 'rep:admin', 'quarterly rotation for the standing test')", [TENANT, NEXT]);
+      const verified = scripted([], {
+        kind: "verified",
+        agentId: NEXT,
+        self: { agentId: NEXT, name: "crm-next", roles: ["erp_viewer"], automaticWrites: [] },
+      });
+      await checkErpConnection({ pool, client: verified, now }, TENANT);
+      await sql("SELECT crm.switch_to_next_erp_agent($1, $2, 'rep:admin', 'switch after a verified check')", [TENANT, NEXT]);
+
+      // Not due by the schedule, yet probed: the switch is awaiting the evidence that the CRM
+      // now acts as the new agent, and that evidence is what lets the old agent be retired.
+      const asNext: WriteProbe = { agentId: NEXT, observation: observe("open").observation };
+      const probe = scripted([asNext, asNext]);
+      const r = await checkErpConnection({ pool, client: probe, now }, TENANT);
+      expect(probe.probes).toBe(1);
+      expect(r.confirmed).toBe(true);
+      expect(
+        (await sql<{ current_confirmed_at: Date | null }>(
+          "SELECT current_confirmed_at FROM crm.erp_service_principal WHERE tenant_id = $1",
+          [TENANT],
+        ))[0]!.current_confirmed_at,
+      ).not.toBeNull();
+
+      // Confirmed, so the schedule applies again.
+      await checkErpConnection({ pool, client: probe, now }, TENANT);
+      expect(probe.probes).toBe(1);
+    });
+
+    it("probes a held tenant's unconfirmed switch once, then keeps to the held schedule", async () => {
+      await checkErpConnection({ pool, client: scripted([observe("open")]), now }, TENANT);
+      await sql("SELECT crm.stage_next_erp_agent($1, $2, 'rep:admin', 'quarterly rotation for the standing test')", [TENANT, NEXT]);
+      await checkErpConnection(
+        {
+          pool,
+          client: scripted([], { kind: "verified", agentId: NEXT, self: { agentId: NEXT, name: "n", roles: [], automaticWrites: [] } }),
+          now,
+        },
+        TENANT,
+      );
+      await sql("SELECT crm.switch_to_next_erp_agent($1, $2, 'rep:admin', 'switch after a verified check')", [TENANT, NEXT]);
+      const probe = scripted([observe("writes_blocked", "suspended"), observe("writes_blocked", "suspended")]);
+      const held = await checkErpConnection({ pool, client: probe, now }, TENANT);
+      expect(held).toMatchObject({ standing: "writes_blocked", confirmed: false });
+      await checkErpConnection({ pool, client: probe, now }, TENANT);
+      expect(probe.probes).toBe(1);
+    });
+
     it("skips a tenant whose ERP principal is disabled", async () => {
       await sql("UPDATE crm.erp_service_principal SET enabled = false WHERE tenant_id = $1", [TENANT]);
       const probe = scripted([observe("writes_blocked", "suspended")]);

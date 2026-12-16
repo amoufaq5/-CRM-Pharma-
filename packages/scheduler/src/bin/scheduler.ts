@@ -39,6 +39,30 @@ function env(name: string, fallback?: string): string {
   return v;
 }
 
+/**
+ * How often the ERP connection is asked about (docs/ADR-0004). Optional, and the defaults are
+ * the production cadence; a deployment shortens them only to see a change sooner, which is what
+ * the live gate does. A value that is not a positive whole number of milliseconds refuses boot
+ * rather than being read as "probe constantly".
+ */
+function erpProbeTimingFromEnv(): { openProbeMs?: number; heldProbeMs?: number; verifyEveryMs?: number } {
+  const read = (name: string): number | undefined => {
+    const raw = process.env[name];
+    if (raw === undefined || raw === "") return undefined;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 1000) throw new Error(`${name} must be a whole number of milliseconds, at least 1000; got ${JSON.stringify(raw)}`);
+    return n;
+  };
+  const openProbeMs = read("ERP_STANDING_OPEN_PROBE_MS");
+  const heldProbeMs = read("ERP_STANDING_HELD_PROBE_MS");
+  const verifyEveryMs = read("ERP_ROTATION_VERIFY_MS");
+  return {
+    ...(openProbeMs !== undefined ? { openProbeMs } : {}),
+    ...(heldProbeMs !== undefined ? { heldProbeMs } : {}),
+    ...(verifyEveryMs !== undefined ? { verifyEveryMs } : {}),
+  };
+}
+
 const SMTP_TRANSPORTS: readonly SmtpTransport[] = ["starttls", "implicit_tls", "plaintext"];
 
 /**
@@ -203,7 +227,7 @@ async function main(): Promise<void> {
   const dkim = mailRelay === null ? null : loadDkimSigner(process.env, mailRelay.from, (path) => readFileSync(path, "utf8"));
   if (dkim !== null) {
     console.log(
-      JSON.stringify({ ts: new Date().toISOString(), type: "dkim", domain: dkim.domain, selector: dkim.selector, algorithm: dkim.algorithm, dns: dkim.dnsName }),
+      JSON.stringify({ ts: new Date().toISOString(), type: "dkim", domain: dkim.domain, selector: dkim.selector, algorithm: dkim.algorithm, dns: dkim.dnsName, dnsRecord: dkim.dnsRecord }),
     );
   }
   const signing = dkim === null ? {} : { dkim };
@@ -274,6 +298,7 @@ async function main(): Promise<void> {
   }
 
   const workerId = `${process.env["HOSTNAME"] ?? "local"}-${process.pid}`;
+  const erpProbeTiming = erpProbeTimingFromEnv();
   const scheduler = new Scheduler({
     pool,
     // `onEvent` is what makes a `RelayEvent` exist in a deployed process at all. Without
@@ -288,10 +313,7 @@ async function main(): Promise<void> {
     // rather than after the principal cache's five minutes.
     erpConnection: async (tenantId: string) =>
       summariseErpConnection(
-        await checkErpConnection(
-          { pool, client, invalidate: (t) => built.credential.invalidate(t) },
-          tenantId,
-        ),
+        await checkErpConnection({ pool, client, invalidate: (t) => built.credential.invalidate(t), ...erpProbeTiming }, tenantId),
       ),
     refresher: new SnapshotRefresher({ pool, client }),
     // Both senders read each endpoint's secret from the environment by name, so nothing

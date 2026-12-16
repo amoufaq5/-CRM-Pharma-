@@ -37,6 +37,8 @@ function startServer() {
 }
 
 /** The TXT value a DKIM record carries for this public key (RFC 6376 §3.6.1, RFC 8463 §4). */
+// An independent derivation of the TXT value, compared with the signer's own `dnsRecord` below,
+// so the verifier is handed the record an operator would actually publish from the boot line.
 function txtFor(publicKey) {
   if (publicKey.asymmetricKeyType === "ed25519") {
     const raw = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
@@ -84,9 +86,10 @@ for (const [name, keys, body] of cases) {
   const raw = s.messages[0]?.raw ?? "";
   check(`${name}: delivered`, out.kind === "delivered", `${out.kind} ${out.error ?? ""}`);
   check(`${name}: the received message carries the signature`, raw.startsWith("DKIM-Signature:"));
+  check(`${name}: the record the boot line prints is the one derived from the key`, dkim.dnsRecord === txtFor(createPublicKey(keys.privateKey)));
   const verdict = JSON.parse(
     execFileSync(PY, [VERIFY], {
-      input: JSON.stringify({ message: raw, dns: { [dkim.dnsName]: txtFor(createPublicKey(keys.privateKey)) } }),
+      input: JSON.stringify({ message: raw, dns: { [dkim.dnsName]: dkim.dnsRecord } }),
     }).toString(),
   );
   check(`${name}: dkimpy verifies it`, verdict.ok === true, verdict.error ?? "");
@@ -97,7 +100,7 @@ for (const [name, keys, body] of cases) {
   check(`${name}: the tamper changed something`, tampered !== raw);
   const bad = JSON.parse(
     execFileSync(PY, [VERIFY], {
-      input: JSON.stringify({ message: tampered, dns: { [dkim.dnsName]: txtFor(createPublicKey(keys.privateKey)) } }),
+      input: JSON.stringify({ message: tampered, dns: { [dkim.dnsName]: dkim.dnsRecord } }),
     }).toString(),
   );
   check(`${name}: dkimpy refuses it once tampered`, bad.ok === false);

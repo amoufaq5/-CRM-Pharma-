@@ -150,6 +150,11 @@ services:
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_CLIENT_NAME: ${SMTP_CLIENT_NAME:-}
       SMTP_TIMEOUT_MS: ${SMTP_TIMEOUT_MS:-}
+      # DKIM for both mail senders (docs/ADR-0004). Scheduler only: the api sends no mail.
+      DKIM_PRIVATE_KEY_FILE: ${DKIM_PRIVATE_KEY_FILE:-}
+      DKIM_PRIVATE_KEY_PEM: ${DKIM_PRIVATE_KEY_PEM:-}
+      DKIM_SELECTOR: ${DKIM_SELECTOR:-}
+      DKIM_DOMAIN: ${DKIM_DOMAIN:-}
       # Development-only, and ignored when a signing key is set. The process
       # REFUSES to start with it under NODE_ENV=production.
       ERP_TOKEN: ${ERP_TOKEN:-}

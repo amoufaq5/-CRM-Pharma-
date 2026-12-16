@@ -152,3 +152,14 @@ VALUES ('therapeutic_area', 'erase', NULL, NULL, NULL, NULL, 'crm:0094', now()),
        ('therapeutic_class', 'erase', NULL, NULL, NULL, NULL, 'crm:0094', now()),
        ('product_classification', 'erase', NULL, NULL, NULL, NULL, 'crm:0094', now())
 ON CONFLICT (table_name) DO NOTHING;
+
+-- The classification names an ERP item, so it is a reference in 0066's register: an item the
+-- ERP stops publishing leaves a classification behind, which the nightly orphan check reports
+-- and `GET /v1/taxonomy/products` marks `inMirror: false`. The row is kept rather than deleted
+-- on purpose — a historical detailing report still groups that item's calls by its area.
+INSERT INTO crm.erp_reference_register
+  (source_table, source_column, kind, erp_entity, verifiable_against, verify_column, question, note, declared_by)
+VALUES
+  ('product_classification', 'erp_item_id', 'reference', 'Item', 'product_snapshot', 'erp_item_id', NULL,
+   'The ERP item a therapeutic class is assigned to (0094). An orphan is an item the ERP no longer publishes; its classification stays so history keeps its area.', 'crm:0094')
+ON CONFLICT (source_table, source_column) DO NOTHING;

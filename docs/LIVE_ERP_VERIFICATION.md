@@ -4601,3 +4601,49 @@ provisioned beside the `erp_admin` one.
 | next pass | `erp_approved_at` recorded | same |
 | repeated sweeps and passes | one row per step, one ERP `Expense` | same |
 | reimburse | a request; person 1 approves; ERP `reimbursed`, `person_approved` | a request; person 2 approves; ERP `reimbursed` |
+
+## 2026-12-16 (later still): the ERP as its confined role; rotation and standing (docs/ADR-0004)
+
+The gate now runs the ERP's API **as `crossengin_app`**, the role the shipped compose's
+`app-role` step creates: `migrate` and `document-indexes` run as the owner, then the ERP's own
+`deploy/postgres/roles/app-role.sql` is run with the name and a fresh password in the
+environment, and `operate-server` is booted with `PGUSER=crossengin_app`. The gate reads the
+role back from `pg_roles` (LOGIN, NOSUPERUSER, NOBYPASSRLS), checks it owns no relation, and
+checks the ERP's own boot line: `[pg] row-level security: role crossengin_app is confined on all
+120 policied table(s) in schema meta`. Every request the CRM made in this run was under the
+ERP's row-level security.
+
+Run against CrossEngin **`3d442d8`** (HEAD of `/home/user/CrossEngin` at the time), built from a
+clone of that checkout (`pnpm install`, then `pnpm -r --filter @crossengin/operate-server...
+--filter @crossengin/kernel-pg... build`) so that no other reader of the original checkout saw a
+half-built `dist`; the clone was clean before and after, and fingerprinted unchanged. The CRM's
+Postgres was a throwaway PostgreSQL 16 cluster.
+
+| | default | `LIVE_SEGREGATION_OF_DUTIES=1` |
+|---|---|---|
+| driver checks (`drive-agent.mjs`) | **47, 0 failures** | **52, 0 failures** |
+| shell checks | 34, all passed | 34, all passed |
+| `packages/acl/schema/baseline.json` vs what the ERP serves the agent | byte-identical (54 entities) | same |
+
+New in this run, both modes:
+
+| §9 / 9b / 9c | result |
+|---|---|
+| first probe of the write path (empty `POST /v1/agent/proposals`) | passes the ERP's gate; `crm.erp_tenant_standing` = `open` |
+| a second agent created in the ERP | both agents' keys answer `GET /v1/agent/self` 200 at once |
+| next agent staged before its key is loaded | scheduler logs `ROTATION_REFUSED:<id>`; `crm.switch_to_next_erp_agent` refused `erp-agent-rotation-refused` |
+| scheduler restarted with both keys | `rotation=verified:<id>`, roles `erp_viewer,warehouse_clerk,erp_accountant,controller` recorded |
+| switch | the principal's agent is the new one; the next pass probes as it and records `current_confirmed_at`; `previous_agent_id` is the old one |
+| old agent revoked in the ERP | its key 401, the new key 200; the scheduler's next pass `standing=open`, no job error, no hold. Events: `staged, refused, verified, switched, confirmed` |
+| ERP suspends the tenant (`/v1/platform/tenants/{id}/suspend`) | within the ERP's 30 s status cache and one relay pass: `HELD=writes_blocked`, `erp_status = suspended`, **both** CRM administrators notified |
+| ERP reactivates it | `standing=open changed`; both administrators notified again |
+| ERP suspends the CRM's agent | `HELD=key_refused` — recorded as a refused key, not as a deletion |
+| ERP reactivates the agent | `open` again. Standing history: `->open, open>writes_blocked, writes_blocked>open, open>key_refused, key_refused>open` |
+| any agent key's secret in the scheduler's output | none |
+
+**Not proven here.** `pending_deletion` and `deleted`: the shipped compose mounts no
+deletion-request route, so the gate cannot put the tenant there; those answers are covered by
+`packages/relay/src/standing.contract.test.ts` and the classifier's tests. A relay pass that
+holds real queued writes during the suspension (the outbox was empty by then; the hold is
+proved in `standing.contract.test.ts`). The older service-token gate (not re-run). More than one
+tenant or scheduler.
