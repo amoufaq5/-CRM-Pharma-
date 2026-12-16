@@ -42,3 +42,11 @@ coverage
 .env.*
 deploy/.env
 deploy/secrets
+
+# The native app's projects and generated images (apps/mobile, docs/ADR-0006) are built on a
+# developer's machine with Xcode or the Android SDK, never in this image. Only its manifest is
+# needed here, so the workspace's lockfile importers line up.
+apps/mobile/android
+apps/mobile/ios
+apps/mobile/www
+apps/mobile/assets

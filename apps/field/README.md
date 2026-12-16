@@ -7,7 +7,7 @@ itself lives in `packages/client`, where it is tested without a browser.
 
 ```
 pnpm --filter @crm/field typecheck   # the app, and the service worker as its own project
-pnpm vitest run apps/field           # unit tests (router, i18n, auth, transport, config, signature)
+pnpm vitest run apps/field           # unit tests (router, i18n, auth, transport, config, signature, offline, native, device)
 pnpm client:build                    # -> apps/field/dist
 pnpm client:verify                   # the whole app in Chromium, against the real API and Postgres
 ```
@@ -152,5 +152,24 @@ network.
 `config.json` is read at runtime. `apiBaseUrl` there wins; if it is left out, the build-time
 default `API_BASE_URL` (environment of `pnpm client:build`) is used; empty means same origin,
 which is the web deployment (Caddy proxies `/v1`). All asset paths are relative, so the bundle
-runs from a sub-path or a native shell's own scheme. A different-origin API will need CORS on
-the API, which it does not have yet. Capacitor is not added.
+runs from a sub-path or a native shell's own scheme.
+
+## The phone app
+
+`apps/mobile` packages this bundle for iOS and Android with Capacitor (docs/ADR-0006); its README
+has the build steps. The app is one codebase: `src/native/bridge.ts` reaches the native plugins
+through `@capacitor/core` and every native path is a no-op in a browser (`isNative()`). What
+differs natively: sign-in goes through the system browser and back to
+`com.crossengin.crm:/oauth/callback` (`config.json`'s `oidc.nativeRedirectUri`), no service worker
+is registered, push is registered after sign-in, and the camera is the native one. The API allows
+the app's two origins when `CORS_ALLOW_NATIVE_APP=true`.
+
+## The offline policy
+
+`src/offline/` holds the tenant's limits on stale data (24 h to warn, 7 days to block by default,
+set by compliance, the block four-eyed) and the hand-out rule (confirmed holdings, never above,
+less what is queued). A screen whose action depends on products, prices or stock asks
+`freshness(state.cachedAt, now, currentPolicy())` from `screens/device/policy-sync.ts` and
+refuses when `referenceUsable()` is false; a sample hand-out goes through
+`handOutRefusal()` (`screens/device/hand-out-gate.ts`). The "last synced" line above the sync
+status is the `device` area's banner.

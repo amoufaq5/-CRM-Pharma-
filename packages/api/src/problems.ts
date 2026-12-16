@@ -375,6 +375,9 @@ export function toProblem(err: unknown): ApiError {
     // halves of the refusal — the column's shape and `isMailbox`'s — name exactly what is
     // wrong with what was typed, and typing it again correctly is the whole remedy.
     case "InvalidNotifyAddressError":
+    // 0091. An offline policy whose warning would come after its block, or a figure outside
+    // the hours the table admits. The message names the figure and the bound.
+    case "InvalidOfflinePolicyError":
       return new ApiError("validation_failed", message);
     // 0065. A notification address set for a rep who is not in this tenant. RLS means "no
     // such rep" and "another tenant's rep" are the same answer, correctly, and `not_found` is

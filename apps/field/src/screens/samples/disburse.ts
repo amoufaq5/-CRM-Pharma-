@@ -12,6 +12,7 @@ import { capture } from "../../signature.js";
 import { actions, button, notice, section } from "../../ui/components.js";
 import { escapeHtml, text } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
+import { handOutRefusal } from "../device/hand-out-gate.js";
 import { t, th } from "./i18n.js";
 import { pad } from "./pad.js";
 
@@ -116,6 +117,15 @@ async function saveDisbursement(form: HTMLFormElement): Promise<void> {
   const parsed = DisbursementBody.safeParse(candidate);
   if (!parsed.success) {
     say("error", t("cannotSaveDisbursement", { issues: parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ") }));
+    render();
+    return;
+  }
+
+  // The offline policy (ADR-0006): only against this rep's confirmed stock, never above it after
+  // what is already queued, and not at all once the reference data is past the tenant's limit.
+  const refusal = await handOutRefusal(parsed.data.lotId, parsed.data.quantity);
+  if (refusal !== null) {
+    say("error", refusal);
     render();
     return;
   }

@@ -263,7 +263,7 @@ describe("every unique index on a tenant-scoped table (0035, 0032, 0043)", () =>
    * cannot be classified mechanically: what matters is that each one's key is already confined,
    * which the rule above covers, and that somebody has looked at the predicate.
    */
-  it("has seven partial unique indexes, none of them confined by their predicate", async () => {
+  it("has nine partial unique indexes, none of them confined by their predicate", async () => {
     const { rows } = await client.query<{ index: string; pred: string }>(
       `SELECT i.relname AS index, pg_get_expr(ix.indpred, ix.indrelid) AS pred
          FROM pg_index ix
@@ -282,6 +282,10 @@ describe("every unique index on a tenant-scoped table (0035, 0032, 0043)", () =>
       "uq_call_plan_live",
       "uq_disposal_obligation_live",
       "uq_notification_endpoint_probe_outstanding",
+      // 0090: one live registration per token and per (rep, installation). Both carry
+      // `tenant_id` in the key; the predicate is the revocation state only.
+      "uq_push_device_live_installation",
+      "uq_push_device_live_token",
       "uq_sample_count_one_open",
       "uq_sample_tx_transfer_accepted",
       "uq_service_key_one_active",

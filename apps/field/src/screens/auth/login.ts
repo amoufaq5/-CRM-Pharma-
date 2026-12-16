@@ -1,6 +1,8 @@
 import { beginLogin, sessionStorageAuth, type Session } from "../../auth.js";
 import type { FieldConfig } from "../../config.js";
 import { state } from "../../app/state.js";
+import { isNative } from "../../native/bridge.js";
+import { nativeSignIn } from "../device/native-shell.js";
 import { adoptSession } from "../../app/sync.js";
 import { render } from "../../shell/render.js";
 import { actions, button, notice, section } from "../../ui/components.js";
@@ -20,7 +22,12 @@ export function oidcParams(config: FieldConfig): Parameters<typeof beginLogin>[0
   return {
     issuer: config.oidc.issuer,
     clientId: config.oidc.clientId,
-    redirectUri: new URL("./", location.href).toString(),
+    // The native app's redirect is a private-use scheme the identity provider can hand the
+    // code back to (ADR-0006); its own page (`capacitor://localhost/`) is one no browser can.
+    redirectUri:
+      isNative() && config.oidc.nativeRedirectUri !== undefined
+        ? config.oidc.nativeRedirectUri
+        : new URL("./", location.href).toString(),
     scope: config.oidc.scope,
     ...(config.oidc.audience !== undefined ? { audience: config.oidc.audience } : {}),
   };
@@ -53,6 +60,10 @@ export function wireLogin(): void {
       const config = state.config;
       if (config === null) return;
       try {
+        if (isNative()) {
+          await nativeSignIn(config);
+          return;
+        }
         const url = await beginLogin(oidcParams(config), { storage: sessionStorageAuth() });
         location.assign(url);
       } catch (err) {

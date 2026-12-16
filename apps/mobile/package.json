@@ -1,0 +1,30 @@
+{
+  "name": "@crm/mobile",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The field app packaged for iOS and Android with Capacitor (docs/ADR-0006).",
+  "scripts": {
+    "web": "node scripts/build-web.mjs",
+    "check": "node scripts/check-native.mjs",
+    "sync": "node scripts/check-native.mjs && node scripts/build-web.mjs && cap sync",
+    "assets": "node scripts/render-brand.mjs && capacitor-assets generate --android --ios --iconBackgroundColor '#FFFFFF' --iconBackgroundColorDark '#0F1B2D' --splashBackgroundColor '#FFFFFF' --splashBackgroundColorDark '#0F1B2D'",
+    "android:build": "node scripts/check-native.mjs && node scripts/build-web.mjs && cap sync android && cd android && ./gradlew assembleDebug",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.0",
+    "@capacitor/app": "9.0.2",
+    "@capacitor/browser": "9.0.2",
+    "@capacitor/camera": "9.0.1",
+    "@capacitor/core": "9.2.0",
+    "@capacitor/ios": "9.2.0",
+    "@capacitor/push-notifications": "9.0.2",
+    "@capacitor/splash-screen": "9.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "4.0.0",
+    "@capacitor/cli": "9.2.0",
+    "sharp": "0.35.6"
+  }
+}

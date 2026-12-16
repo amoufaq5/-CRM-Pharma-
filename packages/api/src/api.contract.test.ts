@@ -4310,6 +4310,7 @@ describe("the API, end to end", () => {
         expect(rules.map((r) => `${r.table_name}.${r.column_name}`)).toEqual([
           "disposal_policy.auto_writeoff_promo",
           "expense_account_map.erp_ledger_account_code",
+          "offline_policy.reference_block_hours",
         ]);
         // Open to every rep on purpose: an administrator who can SEE that re-pointing an
         // account needs a colleague asks for one instead of meeting the rule as a refusal.

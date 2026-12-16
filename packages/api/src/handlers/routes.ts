@@ -183,6 +183,7 @@ import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 
 import { requireAnyRole, requireRole, type Principal } from "../principal.js";
+import { addMobileRoutes, applyOfflinePolicyProposal } from "./mobile-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 
@@ -313,6 +314,9 @@ async function applyProposal(
         ...(centre === null || typeof centre === "string" ? { erpCostCenterCode: centre } : {}),
       });
     }
+    case "offline_policy":
+      // docs/ADR-0006: the phone app's staleness thresholds; the block is four-eyed (0091).
+      return applyOfflinePolicyProposal(tx, p.tenantId, changes);
     default:
       throw new UnappliableProposalError(
         `crm.four_eyes_rule has a rule for crm.${proposal.table_name} and nothing here knows how to apply one`,
@@ -4168,6 +4172,9 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
       return { status: 200, body };
     },
   });
+
+  // The phone app's routes (docs/ADR-0006), in their own module.
+  addMobileRoutes(router, deps);
 
   return router;
 }

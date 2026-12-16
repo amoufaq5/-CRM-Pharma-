@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Pool } from "pg";
 
+import { applyCors, type CorsPolicy } from "./cors.js";
 import { buildRouter, type HandlerDeps } from "./handlers/routes.js";
 import { JwksCache, verifyJwt, type JwksKey } from "./jwt.js";
 import { resolvePrincipal, type Principal } from "./principal.js";
@@ -17,6 +18,11 @@ export interface AuthConfig {
 
 export interface ApiServerOptions extends HandlerDeps {
   readonly auth: AuthConfig;
+  /**
+   * Cross-origin access (docs/ADR-0006). Absent is no CORS at all — the web deployment behind
+   * Caddy is same-origin — and an empty set is the same thing said explicitly.
+   */
+  readonly cors?: CorsPolicy;
   readonly onError?: (err: unknown, ctx: { correlationId: string; path: string }) => void;
 }
 
@@ -42,6 +48,10 @@ export function buildRequestListener(options: ApiServerOptions) {
   const router = buildRouter(options);
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // Before dispatch: a preflight is answered here and never reaches the router (which would
+    // call OPTIONS a 405), and an allowed origin's headers are set on the response first so
+    // every answer the router writes — a refusal included — carries them.
+    if (options.cors !== undefined && applyCors(options.cors, req, res)) return;
     await dispatch<Principal>(req, res, {
       router,
       ...(options.onError !== undefined ? { onError: options.onError } : {}),

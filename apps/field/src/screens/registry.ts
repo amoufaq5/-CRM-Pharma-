@@ -13,6 +13,7 @@
 import "./auth/index.js";
 import "./accounts/index.js";
 import "./config/index.js";
+import "./device/index.js";
 import "./erp/index.js";
 import "./home/index.js";
 import "./notifications/index.js";

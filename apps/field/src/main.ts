@@ -10,6 +10,8 @@ import { applyDocumentLocale, onLocaleChange } from "./i18n/index.js";
 import { indexedDbStore, openDatabase } from "./idb.js";
 import { startRouter } from "./router.js";
 import { oidcParams } from "./screens/auth/index.js";
+import { startNativeShell } from "./screens/device/native-shell.js";
+import { isNative } from "./native/bridge.js";
 import { clearSession, readSession } from "./session-store.js";
 import { render } from "./shell/render.js";
 import { ApiTransport } from "./transport.js";
@@ -108,6 +110,15 @@ async function boot(): Promise<void> {
   // sign-in: the hash is kept, and the shell renders that route once the phase is `ready`.
   startRouter(() => render());
 
+  // The native app (ADR-0006): its sign-in comes back to a URL scheme rather than this page,
+  // so the listeners go on before anything decides whether somebody is signed in, and a cold
+  // start by that redirect completes the login here.
+  try {
+    await startNativeShell();
+  } catch (err) {
+    state.message = { kind: "warn", text: (err as Error).message };
+  }
+
   // A callback from the identity provider, before anything else decides we are logged out.
   const callback = readCallback(location.search);
   if (callback.code !== undefined || callback.error !== undefined) {
@@ -150,7 +161,9 @@ async function boot(): Promise<void> {
     if (document.visibilityState === "visible") void drain({ manual: false });
   });
 
-  if ("serviceWorker" in navigator) {
+  // Not in the native app: its files are inside the app package already, and a service worker in
+  // a WebView would cache API answers under the app's own scheme with nothing to gain.
+  if ("serviceWorker" in navigator && !isNative()) {
     navigator.serviceWorker.register("./sw.js").catch(() => {
       // No service worker means no offline shell, which is worth knowing but not worth
       // blocking on: the outbox is IndexedDB and works either way.

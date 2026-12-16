@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "The camera photographs receipts and signatures you attach to a record.";
+"NSPhotoLibraryUsageDescription" = "Choose a photo of a receipt or signature to attach to a record.";
+"NSPhotoLibraryAddUsageDescription" = "Save a photo you took of a receipt or signature.";

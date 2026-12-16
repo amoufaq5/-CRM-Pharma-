@@ -1,0 +1,18 @@
+# The web content is a build output of apps/field (scripts/build-web.mjs), per environment.
+www/
+# The owner's Firebase project files identify the app to Firebase. Not secrets, but per
+# deployment, and they belong to the owner's account — supplied at build time (README.md).
+android/app/google-services.json
+ios/App/App/GoogleService-Info.plist
+# Written by `cap sync` from www/ and capacitor.config.ts.
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/app/src/main/res/xml/config.xml
+android/capacitor-cordova-android-plugins/
+android/local.properties
+# Signing material never enters the repository.
+*.jks
+*.keystore
+*.p12
+*.mobileprovision

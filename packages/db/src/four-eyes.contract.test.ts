@@ -213,6 +213,10 @@ describe("two people for the dangerous ones (0062)", () => {
       ).toEqual([
         "disposal_policy.auto_writeoff_promo:to_true:compliance",
         "expense_account_map.erp_ledger_account_code:any_change:administrator",
+        // 0091: how long a phone may sell from a price list it has not refreshed. Loosening it
+        // lets reps act on stale product data for longer, so it takes a second compliance
+        // officer; the warning threshold is advisory and takes one.
+        "offline_policy.reference_block_hours:any_change:compliance",
       ]);
       // Every rule says WHY, at length. A selective rule becomes a blanket one the moment
       // somebody adds a row without having to justify it.

@@ -22,6 +22,7 @@ import {
 } from "@crm/sync";
 import { sweepReceipts } from "@crm/erasure";
 import type { TombstoneReader } from "@crm/acl";
+import { summarisePushDispatch, type PushDispatcher } from "@crm/device";
 import type { Pool, PoolClient } from "pg";
 
 import type { JobName, PlatformJobName } from "./jobs.js";
@@ -55,6 +56,16 @@ export interface SchedulerOptions {
    * check in the API would answer confidently about the wrong one.
    */
   readonly endpointProbes?: EndpointProbeRunner;
+  /**
+   * Optional: drains the push queue to registered phones (0090, docs/ADR-0006).
+   *
+   * On the `notify_dispatch` tick for the endpoint probes' reason — a push is a notification
+   * leaving the building, 30s is the latency it needs, and a job of its own would grow
+   * `crm.scheduled_job`'s CHECK for a function call. The binary always passes one: with no FCM
+   * credential its sender is null and the pass only expires, skips and prunes, so queued pushes
+   * go after a day, which is what they should do when nothing can send them.
+   */
+  readonly push?: PushDispatcher;
   /**
    * Optional: asks, per tenant, whether every channel its endpoints name has a sender in
    * THIS process.
@@ -646,21 +657,31 @@ export class Scheduler {
         // fail the dispatch: the notifications went out, and an administrator's test-send
         // going unanswered is not a reason to engage the job's failure backoff and stop
         // delivering for this tenant.
+        // The push queue after the endpoints, and like the probes it cannot fail the dispatch:
+        // a phone that did not buzz is not a reason to stop delivering this tenant's webhooks.
+        let pushLine = "";
+        if (this.options.push !== undefined) {
+          try {
+            pushLine = ` | ${summarisePushDispatch(await this.options.push.drainTenant(tenantId))}`;
+          } catch (err) {
+            pushLine = ` | push FAILED: ${err instanceof Error ? err.message : String(err)}`;
+          }
+        }
         const probes = this.options.endpointProbes;
-        if (probes === undefined) return `${line}${coverage}`;
+        if (probes === undefined) return `${line}${pushLine}${coverage}`;
         try {
           const p = await probes.runTenant(tenantId);
-          if (p.claimed === 0) return `${line}${coverage}`;
+          if (p.claimed === 0) return `${line}${pushLine}${coverage}`;
           const verdicts = Object.entries(p.byVerdict)
             .filter(([, n]) => n > 0)
             .map(([v, n]) => `${v}=${String(n)}`)
             .join(" ");
           return (
-            `${line} | probes=${p.claimed} ${verdicts}` +
+            `${line}${pushLine} | probes=${p.claimed} ${verdicts}` +
             `${p.abandoned > 0 ? ` abandoned=${String(p.abandoned)}` : ""}${coverage}`
           );
         } catch (err) {
-          return `${line} | probes FAILED: ${err instanceof Error ? err.message : String(err)}${coverage}`;
+          return `${line}${pushLine} | probes FAILED: ${err instanceof Error ? err.message : String(err)}${coverage}`;
         }
       }
       case "snapshot_incremental":
