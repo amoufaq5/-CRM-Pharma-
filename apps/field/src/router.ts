@@ -36,6 +36,16 @@ export interface MenuSpec {
   readonly order: number;
   readonly label: () => string;
   readonly description?: () => string;
+  /**
+   * Whether this entry is shown to the person signed in. Omitted means always.
+   *
+   * For a screen that belongs to a ROLE or a RESPONSIBILITY rather than to every rep — the
+   * administration screens, and the team view a manager has and a rep does not. Read at render
+   * time, because both answers arrive after boot (`/v1/me/roles`, `/v1/team`). It hides the
+   * ENTRY only: the route still matches, and a screen reached by a deep link must say on its
+   * own that it is not for this reader rather than rely on nobody finding it.
+   */
+  readonly visible?: () => boolean;
 }
 
 export interface RouteDefinition {
@@ -171,7 +181,7 @@ export function tabs(): readonly RouteDefinition[] {
 /** The More screen's list, in order. */
 export function menuRoutes(): readonly RouteDefinition[] {
   return registeredRoutes()
-    .filter((r): r is RouteDefinition & { menu: MenuSpec } => r.menu !== undefined)
+    .filter((r): r is RouteDefinition & { menu: MenuSpec } => r.menu !== undefined && (r.menu.visible?.() ?? true))
     .sort((a, b) => a.menu.order - b.menu.order);
 }
 

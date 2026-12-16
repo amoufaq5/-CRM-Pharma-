@@ -1,6 +1,7 @@
 import { runtime } from "../../app/runtime.js";
 import { state } from "../../app/state.js";
 import { ago } from "../../i18n/format.js";
+import { href } from "../../router.js";
 import { render } from "../../shell/render.js";
 import { button, list, listItem, notice, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
@@ -32,7 +33,13 @@ export function renderFailedErpWrites(now: number): string {
             w.revive_count > 0 ? th("retried", { count: w.revive_count }) : ""
           }`,
           metaTone: "error",
-          actions: button({ label: th("tryAgain"), variant: "secondary", data: { retryErp: w.id }, disabled: !state.online }),
+          // Why, as well as again: the history says whether pressing it again is worth anything.
+          actions: `<a class="button secondary" href="${href("/erp/writes/:id", { id: w.id })}">${th("why")}</a>${button({
+            label: th("tryAgain"),
+            variant: "secondary",
+            data: { retryErp: w.id },
+            disabled: !state.online,
+          })}`,
         }),
       ),
     )}${notice("note", `${th("note", { ago: ago(state.cachedAt, now) })}${state.online ? "" : th("needsNetwork")}`)}`,
