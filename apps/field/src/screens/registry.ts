@@ -1,0 +1,21 @@
+/**
+ * Every area of the app, one line each.
+ *
+ * Importing an area runs its `index.ts`, which registers its routes, home sections, banners,
+ * takeovers and wires. That is the whole of wiring a new area in: add a folder under
+ * `screens/`, give it an `index.ts`, and add its line here. Two people adding two areas touch
+ * two different lines of this file and nothing else that is shared.
+ *
+ * ORDER MATTERS ONLY FOR TIES, and there are none: tabs, menu entries and home sections carry
+ * an explicit `order`, so the lines below are alphabetical except `auth`, which provides the
+ * signed-out screen the shell needs before anything else renders.
+ */
+import "./auth/index.js";
+import "./accounts/index.js";
+import "./config/index.js";
+import "./erp/index.js";
+import "./home/index.js";
+import "./notifications/index.js";
+import "./outbox/index.js";
+import "./samples/index.js";
+import "./settings/index.js";

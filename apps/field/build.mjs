@@ -6,6 +6,9 @@
  * the shell has to be a handful of files this script can enumerate, not a module graph
  * that reaches into node_modules for zod's twenty-odd files and changes shape on upgrade.
  *
+ * API_BASE_URL, if set, is the API's address for a bundle that config.json does not
+ * override (a packaged app). Empty means same origin, which is the web deployment.
+ *
  * DEV_TOKEN_LOGIN is baked in at build time, not read at runtime. A production bundle
  * does not contain the paste-a-token path at all — the same rule the scheduler applies to
  * ERP_TOKEN, applied where it cannot be flipped by a config file an operator mis-copies.
@@ -32,6 +35,9 @@ const common = {
   logLevel: "warning",
   define: {
     __DEV_TOKEN_LOGIN__: production ? "false" : "true",
+    // The API's address when config.json does not give one: empty (same origin) unless the
+    // build is for a packaged app. See src/config.ts for the precedence.
+    __API_BASE_URL__: JSON.stringify(process.env["API_BASE_URL"] ?? ""),
     "process.env.NODE_ENV": JSON.stringify(production ? "production" : "development"),
   },
 };

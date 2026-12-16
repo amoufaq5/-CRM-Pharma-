@@ -24,7 +24,7 @@ import { isApiPath } from "@crm/client";
  */
 const sw = self as unknown as ServiceWorkerGlobalScope;
 
-const VERSION = "v1";
+const VERSION = "v2";
 const SHELL = `crm-field-shell-${VERSION}`;
 const SHELL_FILES = ["./", "./index.html", "./app.js", "./styles.css", "./manifest.webmanifest", "./icon.svg"];
 
@@ -80,7 +80,9 @@ sw.addEventListener("fetch", (event) => {
       }
       try {
         const fresh = await fetch(request);
-        if (fresh.ok && url.pathname !== "/config.json") await cache.put(request, fresh.clone());
+        // `endsWith`, not equality: the app may be served from a sub-path (or packaged), and its
+        // config is then `/field/config.json`, which must stay uncached all the same.
+        if (fresh.ok && !url.pathname.endsWith("/config.json")) await cache.put(request, fresh.clone());
         return fresh;
       } catch {
         // A navigation with nothing cached: hand back the shell so the app can boot and

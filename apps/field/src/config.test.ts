@@ -27,6 +27,14 @@ describe("loadConfig", () => {
     expect((await loadConfig(respond({ ...base, apiBaseUrl: "" }))).apiBaseUrl).toBe("");
   });
 
+  it("falls back to the build-time default only when config.json leaves the API out", async () => {
+    // A packaged app has no server to hand it a config pointing back at itself, so the
+    // address is baked in at build time; an operator's config.json still wins.
+    expect((await loadConfig(respond(base), "https://api.example/")).apiBaseUrl).toBe("https://api.example");
+    expect((await loadConfig(respond(base))).apiBaseUrl).toBe("");
+    expect((await loadConfig(respond({ ...base, apiBaseUrl: "" }), "https://api.example")).apiBaseUrl).toBe("");
+  });
+
   it("refuses a config it cannot read rather than booting on defaults", async () => {
     // A 404 here means the file was not deployed. Guessing would give a client that
     // silently talks to the wrong host.

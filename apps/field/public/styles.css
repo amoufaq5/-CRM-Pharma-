@@ -1,5 +1,13 @@
 /* One stylesheet, no framework: a rep's phone in a car park should not download 200 KB
-   of CSS to show eight accounts. Dark by default because that is where this is used. */
+   of CSS to show eight accounts. Dark by default because that is where this is used.
+
+   WRITTEN IN LOGICAL PROPERTIES (inline/block, start/end) and never left/right, because the
+   app is also Arabic: `<html dir="rtl">` mirrors every margin, padding, border and alignment
+   below with no second stylesheet. A physical `left`/`right` added here is a bug in Arabic.
+
+   TOUCH: every control is at least 44px tall (`--touch`), the size a gloved thumb in a moving
+   car can hit. The safe-area insets keep the header and tab bar clear of a notch and of the
+   home indicator once the app runs full-screen (`viewport-fit=cover` in index.html). */
 :root {
   --bg: #0b1f20;
   --panel: #12302f;
@@ -10,60 +18,133 @@
   --warn: #ffd37a;
   --bad: #ff9f9f;
   --ok: #8ce0a8;
+  --touch: 44px;
+  --tabbar: 60px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-start: env(safe-area-inset-left, 0px);
+  --safe-end: env(safe-area-inset-right, 0px);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: dark;
 }
+/* Arabic script needs more line height than Latin, and a face that has it. */
+:root:lang(ar) {
+  font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans Arabic", Tahoma, sans-serif;
+  line-height: 1.6;
+}
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; }
-#app { max-width: 46rem; margin: 0 auto; padding: 0 1rem 4rem; }
-.booting { color: var(--muted); padding: 2rem 0; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%;
+  padding-inline: var(--safe-start) var(--safe-end);
+}
+#app {
+  max-inline-size: 46rem; margin-inline: auto;
+  padding-inline: 1rem; padding-block: 0 calc(var(--tabbar) + 1.5rem + var(--safe-bottom));
+}
+.booting { color: var(--muted); padding-block: 2rem; }
 
 header.bar {
-  position: sticky; top: 0; z-index: 2;
+  position: sticky; inset-block-start: 0; z-index: 3;
   display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
-  padding: .75rem 0; background: var(--bg); border-bottom: 1px solid var(--line);
+  padding-block: calc(.5rem + var(--safe-top)) .5rem; min-block-size: calc(var(--touch) + 1rem);
+  background: var(--bg); border-block-end: 1px solid var(--line);
 }
 header.bar h1 { font-size: 1.05rem; margin: 0; flex: 1 1 auto; }
 .who { color: var(--muted); font-size: .85rem; }
+.page-title { font-size: 1.2rem; margin-block: 1rem 0; }
 
-.pill { font-size: .75rem; padding: .15rem .5rem; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.pill { font-size: .75rem; padding-block: .15rem; padding-inline: .5rem; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .pill.online { color: var(--ok); border-color: var(--ok); }
 .pill.offline { color: var(--warn); border-color: var(--warn); }
 .pill.blocked { color: var(--bad); border-color: var(--bad); }
 
-button {
-  font: inherit; padding: .6rem .9rem; border-radius: .5rem; cursor: pointer;
+button, a.button {
+  font: inherit; padding-block: .6rem; padding-inline: .9rem; border-radius: .5rem; cursor: pointer;
+  min-block-size: var(--touch); min-inline-size: var(--touch);
+  display: inline-flex; align-items: center; justify-content: center; gap: .35rem;
   background: var(--accent); color: #06201f; border: 1px solid var(--accent); font-weight: 600;
+  text-decoration: none;
 }
-button.secondary { background: transparent; color: var(--ink); border-color: var(--line); font-weight: 500; }
+button.secondary, a.button.secondary { background: transparent; color: var(--ink); border-color: var(--line); font-weight: 500; }
 button:disabled { opacity: .5; cursor: not-allowed; }
+button.locale { font-size: .85rem; padding-inline: .7rem; }
+button[aria-pressed="true"] .meta { color: inherit; opacity: .8; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-section { margin: 1.25rem 0; }
-h2 { font-size: .95rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 .5rem; }
+section { margin-block: 1.25rem; }
+h2 { font-size: .95rem; letter-spacing: .06em; color: var(--muted); margin-block: 0 .5rem; }
+/* Upper-casing is a Latin habit: Arabic has no case, and letter-spacing breaks its joins. */
+:root:lang(en) h2 { text-transform: uppercase; }
+:root:lang(ar) h2 { letter-spacing: 0; }
 
-ul.list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+/* `minmax(0, 1fr)`: a grid item's minimum is otherwise its content, and a long unbroken name
+   would widen the page past the phone (which then zooms the whole app out to fit it). */
+ul.list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 ul.list li {
-  display: flex; align-items: center; gap: .75rem;
-  padding: .7rem .85rem; background: var(--panel); border: 1px solid var(--line); border-radius: .6rem;
+  display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
+  padding-block: .7rem; padding-inline: .85rem; min-block-size: var(--touch);
+  background: var(--panel); border: 1px solid var(--line); border-radius: .6rem;
 }
-ul.list li .grow { flex: 1 1 auto; min-width: 0; }
+ul.list li .grow { flex: 1 1 12rem; min-inline-size: 0; }
 ul.list li .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-ul.list li .meta { color: var(--muted); font-size: .8rem; }
+ul.list li .meta { display: block; color: var(--muted); font-size: .8rem; }
+a.menu-link { color: inherit; text-decoration: none; display: block; min-block-size: var(--touch); }
 
 form { display: grid; gap: .75rem; background: var(--panel); border: 1px solid var(--line); border-radius: .6rem; padding: 1rem; }
 label { display: grid; gap: .3rem; font-size: .85rem; color: var(--muted); }
 input, select, textarea {
   font: inherit; color: var(--ink); background: #0c2726; border: 1px solid var(--line);
-  border-radius: .4rem; padding: .55rem .6rem; width: 100%;
+  border-radius: .4rem; padding-block: .55rem; padding-inline: .6rem; inline-size: 100%;
+  min-block-size: var(--touch);
 }
-textarea { min-height: 5rem; resize: vertical; }
+textarea { min-block-size: 5rem; resize: vertical; }
+input[type="checkbox"] { inline-size: 1.4rem; block-size: 1.4rem; min-block-size: 0; margin: 0; }
+label.check { display: flex; flex-direction: row; gap: .5rem; align-items: center; min-block-size: var(--touch); }
+input.count-input { max-inline-size: 7rem; }
+canvas.signature {
+  touch-action: none; background: #fff; border-radius: .4rem;
+  inline-size: 100%; block-size: 180px; display: block;
+}
 .row { display: flex; gap: .5rem; flex-wrap: wrap; }
 .row > * { flex: 1 1 10rem; }
-.actions { display: flex; gap: .5rem; margin-top: .25rem; }
+.actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-block-start: .25rem; }
 
 .note { color: var(--muted); font-size: .85rem; }
 .error { color: var(--bad); }
 .good { color: var(--ok); }
 .warn { color: var(--warn); }
-.dev { border: 1px dashed var(--warn); color: var(--warn); padding: .6rem .8rem; border-radius: .5rem; font-size: .85rem; }
+.dev { border: 1px dashed var(--warn); color: var(--warn); padding-block: .6rem; padding-inline: .8rem; border-radius: .5rem; font-size: .85rem; margin-block-start: 1rem; }
+.dev .dev-first, .dev label { margin-block-start: .5rem; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85em; }
+/* Ids, lot numbers and addresses are Latin inside Arabic sentences: isolate them so the
+   bidi algorithm does not reorder their punctuation. */
+code, bdi { unicode-bidi: isolate; }
+
+/* ---- the tab bar ---------------------------------------------------------
+   On a phone it is fixed to the bottom edge, above the home indicator, where a thumb is.
+   On a wide screen it sits under the header as an ordinary row of links. */
+nav.tabbar {
+  display: flex; gap: .25rem;
+  position: fixed; inset-inline: 0; inset-block-end: 0; z-index: 3;
+  padding-block: .25rem calc(.25rem + var(--safe-bottom));
+  padding-inline: calc(.25rem + var(--safe-start)) calc(.25rem + var(--safe-end));
+  background: var(--panel); border-block-start: 1px solid var(--line);
+}
+a.tab {
+  flex: 1 1 0; min-inline-size: 0; min-block-size: var(--touch);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .1rem;
+  color: var(--muted); text-decoration: none; font-size: .72rem; border-radius: .5rem;
+}
+a.tab .tab-icon { display: block; line-height: 0; }
+a.tab .tab-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-inline-size: 100%; }
+a.tab[aria-current="page"] { color: var(--accent); background: #0c2726; }
+
+@media (min-width: 48rem) {
+  nav.tabbar {
+    position: sticky; inset-block-start: calc(var(--touch) + 1rem + var(--safe-top)); inset-block-end: auto;
+    background: var(--bg); border-block-start: 0; border-block-end: 1px solid var(--line);
+    padding-inline: 0; padding-block: .25rem;
+  }
+  a.tab { flex: 0 0 auto; flex-direction: row; gap: .4rem; font-size: .9rem; padding-inline: .75rem; }
+  #app { padding-block-end: calc(4rem + var(--safe-bottom)); }
+}
