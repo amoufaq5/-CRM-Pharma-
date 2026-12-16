@@ -231,3 +231,21 @@ export async function unmappedCategoriesWithClaims(
   );
   return rows.map((r) => ({ crm_category: r.crm_category, draft_claims: Number(r.draft_claims) }));
 }
+
+/**
+ * The categories a claim can be SUBMITTED in: the active mappings' names, and nothing else.
+ *
+ * For the rep's form, which offers these first. Deliberately the names only — which ledger account
+ * a category posts to is Finance's configuration (administrator-only, `listAccountMappings`), and a
+ * rep has no use for it. A rep may still draft a claim in a category not listed here (the CRM's
+ * vocabulary is the tenant's own), and `submitClaim` then refuses it by name until Finance maps it.
+ */
+export async function claimableCategories(tx: PoolClient, tenantId: string): Promise<readonly string[]> {
+  const { rows } = await tx.query<{ crm_category: string }>(
+    `SELECT crm_category FROM crm.expense_account_map
+      WHERE tenant_id = $1 AND is_active
+      ORDER BY crm_category`,
+    [tenantId],
+  );
+  return rows.map((r) => r.crm_category);
+}

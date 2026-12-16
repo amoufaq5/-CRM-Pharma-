@@ -25,7 +25,7 @@ import {
  * disagreed.
  */
 describe("EXPENSE_CLAIM_STATES", () => {
-  it("lists exactly the six values 0006's state CHECK allows, in its order", () => {
+  it("lists exactly the values the state CHECK allows, in its order: 0006's six and 0080's withdrawn", () => {
     expect(EXPENSE_CLAIM_STATES).toEqual([
       "draft",
       "submitted",
@@ -33,6 +33,7 @@ describe("EXPENSE_CLAIM_STATES", () => {
       "rejected",
       "posted",
       "reimbursed",
+      "withdrawn",
     ]);
   });
 
@@ -168,8 +169,8 @@ describe("terminality", () => {
 });
 
 describe("the CHECK constraints this map has to agree with", () => {
-  it("requires approved_at in exactly approved, posted and reimbursed", () => {
-    expect([...APPROVED_STATES]).toEqual(["approved", "posted", "reimbursed"]);
+  it("requires approved_at in exactly approved, posted, reimbursed and (0080) withdrawn", () => {
+    expect([...APPROVED_STATES]).toEqual(["approved", "posted", "reimbursed", "withdrawn"]);
     for (const state of EXPENSE_CLAIM_STATES) {
       expect(requiresApproval(state)).toBe(APPROVED_STATES.includes(state));
     }
@@ -186,6 +187,7 @@ describe("the CHECK constraints this map has to agree with", () => {
       "rejected",
       "posted",
       "reimbursed",
+      "withdrawn",
     ]);
     for (const state of EXPENSE_CLAIM_STATES) {
       expect(requiresAccountSnapshot(state)).toBe(state !== "draft");
@@ -232,5 +234,19 @@ describe("the CHECK constraints this map has to agree with", () => {
       expect(requiresApproval(s)).toBe(false);
       expect(requiresRejection(s)).toBe(false);
     }
+  });
+});
+
+describe("0080 — withdrawn", () => {
+  it("is reachable from posted alone, and is terminal", () => {
+    for (const from of EXPENSE_CLAIM_STATES) {
+      expect(canTransitionExpenseClaim(from, "withdrawn"), from).toBe(from === "posted");
+    }
+    expect(EXPENSE_CLAIM_TRANSITIONS.withdrawn).toEqual([]);
+    expect(isFinalExpenseClaimState("withdrawn")).toBe(true);
+  });
+
+  it("says a withdrawn claim is final and a correction is a new claim", () => {
+    expect(() => assertExpenseClaimTransition("withdrawn", "posted")).toThrow(/final.*new claim/);
   });
 });

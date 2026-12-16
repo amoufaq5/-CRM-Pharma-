@@ -12,6 +12,7 @@ import {
   type VisitBody,
   type WriteOffBody,
 } from "./api.js";
+import type { ExpenseBody, ExpenseReceiptBody } from "./expenses.js";
 import {
   applyBatchFailure,
   applySyncResults,
@@ -83,6 +84,17 @@ export interface SyncTransport {
    * not conflate them: the row is accepted because the movement landed.
    */
   postReturn(body: ReturnBody): Promise<TransportResult>;
+  /**
+   * An expense claim, its receipt, and its submit (docs/ADR-0004) — three routes, one at a time.
+   *
+   * The claim and the receipt replay by id on the server. A SUBMIT does not: a resend after a
+   * lost reply finds the claim already submitted and the server answers 409, so an implementation
+   * must read the claim back on a 409 and report `ok` when it has left draft — that 409 is the
+   * evidence the first send landed, not a refusal.
+   */
+  postExpense(body: ExpenseBody): Promise<TransportResult>;
+  postExpenseReceipt(claimId: string, body: ExpenseReceiptBody): Promise<TransportResult>;
+  postExpenseSubmit(claimId: string): Promise<TransportResult>;
 }
 
 export interface SyncDeps {
@@ -272,6 +284,24 @@ export const SEND_PLANS: Readonly<Record<OutboxKind, KindPlan>> = {
     reply: "single",
     send: (batch, transport) => transport.postReturn(only(batch, "return_to_warehouse").body),
   },
+  expense: {
+    batchMax: 1,
+    reply: "single",
+    send: (batch, transport) => transport.postExpense(only(batch, "expense").body),
+  },
+  expense_receipt: {
+    batchMax: 1,
+    reply: "single",
+    send: (batch, transport) => {
+      const entry = only(batch, "expense_receipt");
+      return transport.postExpenseReceipt(entry.claimOf, entry.body);
+    },
+  },
+  expense_submit: {
+    batchMax: 1,
+    reply: "single",
+    send: (batch, transport) => transport.postExpenseSubmit(only(batch, "expense_submit").claimOf),
+  },
 };
 
 /**
@@ -301,6 +331,12 @@ const SEND_ORDER: readonly OutboxKind[] = [
   // happened in, and the order that leaves the ledger readable.
   "write_off",
   "return_to_warehouse",
+  // A claim, then its receipt, then the submit — in one reconnection, for the same reason as
+  // a disbursement and its signature: the dependencies forbid the wrong order, and this order
+  // is what lands all three at once.
+  "expense",
+  "expense_receipt",
+  "expense_submit",
 ];
 
 /**

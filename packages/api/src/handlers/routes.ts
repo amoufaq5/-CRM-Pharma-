@@ -104,8 +104,17 @@ import {
   anyAccountMapping,
   approveClaim,
   claimPostingStatus,
+  claimableCategories,
+  correctionOf,
   erpApprovalStatus,
   createClaim,
+  HCP_NAME_MAX,
+  hcpSpendReport,
+  listTeamClaims,
+  mappingSuggestions,
+  withdrawClaim,
+  WITHDRAWAL_REASON_MAX,
+  WITHDRAWAL_REASON_MIN,
   deactivateAccountMapping,
   listAccountMappings,
   listClaimsForRep,
@@ -3916,9 +3925,20 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
           incurredOn: ISO_DATE,
           description: z.string().max(2000).nullish(),
           receiptUrl: z.string().max(2000).nullish(),
+          // Device-minted (README rule 7), so a claim written offline keeps its identity and a
+          // resend after a lost reply lands on the same row. Optional: a desk client may omit it.
+          id: UUID.optional(),
+          // 0079. Who the spend was for. The store checks the three are coherent and that the
+          // account was in the rep's territory on `incurredOn`.
+          erpAccountId: z.string().min(1).max(200).nullish(),
+          erpContactId: z.string().min(1).max(200).nullish(),
+          hcpName: z.string().max(HCP_NAME_MAX).nullish(),
+          // 0080. The withdrawn or rejected claim of the caller's this one corrects.
+          correctsClaimId: UUID.nullish(),
         }),
         ctx.body,
       );
+      const hcpName = input.hcpName === undefined || input.hcpName === null ? input.hcpName : input.hcpName.trim() || null;
       const body = await inTenant(deps, ctx.principal, (tx) =>
         createClaim(tx, ctx.principal.tenantId, {
           // Always the caller's own: a claim is a statement about money somebody spent,
@@ -3928,8 +3948,13 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
           amount: input.amount,
           currency: input.currency,
           incurredOn: input.incurredOn,
+          ...(input.id !== undefined ? { id: input.id } : {}),
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.receiptUrl !== undefined ? { receiptUrl: input.receiptUrl } : {}),
+          ...(input.erpAccountId !== undefined ? { erpAccountId: input.erpAccountId } : {}),
+          ...(input.erpContactId !== undefined ? { erpContactId: input.erpContactId } : {}),
+          ...(hcpName !== undefined ? { hcpName } : {}),
+          ...(input.correctsClaimId !== undefined ? { correctsClaimId: input.correctsClaimId } : {}),
         }),
       );
       return { status: 201, body };
@@ -4041,6 +4066,114 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   });
 
   /**
+   * One claim, for its owner or anybody who supervises them. 404 for "no such claim" and "not on
+   * your team" alike — whether a colleague filed a claim is information about their spending.
+   *
+   * `correctedBy` names the claim that corrects this one, if any (0080), so a withdrawn claim's
+   * screen can link forward to its successor as the successor links back.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/expenses/:id",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const id = parse(UUID, ctx.params["id"]);
+      const body = await inTenant(deps, ctx.principal, async (tx) => {
+        const claim = await requireClaim(tx, ctx.principal.tenantId, id);
+        if (claim.rep_profile_id !== ctx.principal.repProfileId) {
+          await requireClaimOnMyTeam(tx, ctx.principal, id, claim.rep_profile_id);
+        }
+        const correction = await correctionOf(tx, ctx.principal.tenantId, id);
+        return { ...claim, correctedBy: correction?.id ?? null };
+      });
+      return { status: 200, body };
+    },
+  });
+
+  /**
+   * Withdraw a claim a person in the ERP refused (0080, docs/ADR-0004).
+   *
+   * The same gate as approve/post/reimburse — supervision AND not the claimant — because closing a
+   * claim decides the claimant will not be paid. A reason is required: it is the record of why a
+   * claim two managers approved is not going to be, and the rep reads it.
+   *
+   * Answers what was done beyond the state change, because two of those things are not visible on
+   * the claim: how many dead ERP writes were settled as abandoned, and which state the ERP
+   * `Expense` was left in — the CRM files nothing further against it, so a finance user tidies it
+   * up in the ERP.
+   */
+  router.add({
+    method: "POST",
+    pattern: "/v1/expenses/:id/withdraw",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const id = parse(UUID, ctx.params["id"]);
+      const input = parse(
+        z.object({ reason: z.string().trim().min(WITHDRAWAL_REASON_MIN).max(WITHDRAWAL_REASON_MAX) }),
+        ctx.body,
+      );
+      const body = await inTenant(deps, ctx.principal, async (tx) => {
+        const claim = await requireClaim(tx, ctx.principal.tenantId, id);
+        await requireExpenseApprover(tx, ctx.principal, id, claim, "withdrawn");
+        return withdrawClaim(tx, ctx.principal.tenantId, id, ctx.principal.repProfileId, input.reason, now());
+      });
+      return { status: 200, body };
+    },
+  });
+
+  /**
+   * The claims of the reps the caller supervises. `?state=` may repeat — the approval queue is
+   * `?state=submitted`, the hand-over queue `?state=approved`, and the ERP follow-up `?state=posted`.
+   * Scoped inside the SQL (`crm.managed_rep_ids`), never by a rep id the caller supplies.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/team/expenses",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const states = ctx.query.getAll("state").map((v) => parse(EXPENSE_STATE, v));
+      const data = await inTenant(deps, ctx.principal, (tx) =>
+        listTeamClaims(tx, ctx.principal.tenantId, ctx.principal.repProfileId, {
+          ...(states.length > 0 ? { states } : {}),
+        }),
+      );
+      return { status: 200, body: { data } };
+    },
+  });
+
+  /**
+   * The categories a claim can be submitted in today — names only. Readable by every rep, because
+   * the form a rep fills in should offer what Finance has mapped rather than let them discover an
+   * unmapped category at submit. Which account each posts to stays administrator-only.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/expense-categories",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const data = await inTenant(deps, ctx.principal, (tx) => claimableCategories(tx, ctx.principal.tenantId));
+      return { status: 200, body: { data } };
+    },
+  });
+
+  /**
+   * Spend per healthcare professional, per currency, for a period (0079). COMPLIANCE.
+   *
+   * The transparency report: what the company spent on each named professional, which a
+   * disclosure regime asks of the compliance function, not of a rep's manager. Counts only spend the
+   * company has agreed to bear (approved, posted, reimbursed), and says how much counted spend in
+   * the period names nobody, so the report cannot read as complete when reps have not been
+   * recording who spend was for.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/reports/hcp-spend",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      requireRole(ctx.principal, "compliance");
+      const from = parse(ISO_DATE, ctx.query.get("from"));
+      const to = parse(ISO_DATE, ctx.query.get("to"));
+      const body = await inTenant(deps, ctx.principal, (tx) => hcpSpendReport(tx, ctx.principal.tenantId, { from, to }));
+      return { status: 200, body };
+    },
+  });
+
+  /**
    * The category-to-account map. ADMINISTRATOR, not compliance: this is a Finance
    * parameter — which ledger account a category posts to — and no rep is measured
    * against it.
@@ -4050,12 +4183,23 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
     pattern: "/v1/admin/expense-accounts",
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       requireRole(ctx.principal, "administrator");
-      const body = await inTenant(deps, ctx.principal, async (tx) => ({
-        data: await listAccountMappings(tx, ctx.principal.tenantId),
+      const body = await inTenant(deps, ctx.principal, async (tx) => {
+        const data = await listAccountMappings(tx, ctx.principal.tenantId);
         // The Finance to-do list, as a number to watch reach zero: categories reps are
         // already claiming against that nothing can post.
-        unmapped: await unmappedCategoriesWithClaims(tx, ctx.principal.tenantId),
-      }));
+        const unmapped = await unmappedCategoriesWithClaims(tx, ctx.principal.tenantId);
+        return {
+          data,
+          unmapped,
+          // docs/ADR-0004: the owner's default chart (6210–6250), PROPOSED for every category with
+          // no mapping row. Accepting one is the PUT below, with a reason — nothing posts from a
+          // suggestion, and a category already decided (even deactivated) is not re-proposed.
+          suggestions: mappingSuggestions(
+            data.map((m) => m.crm_category),
+            unmapped.map((u) => u.crm_category),
+          ),
+        };
+      });
       return { status: 200, body };
     },
   });

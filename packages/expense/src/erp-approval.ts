@@ -149,6 +149,16 @@ export function decideErpApproval(rows: readonly ApprovalStepRow[]): ApprovalDec
  */
 export type ErpApprovalStatus =
   | { readonly stage: "not_posted" }
+  /**
+   * 0080 (docs/ADR-0004): a manager closed the claim after the ERP refused it. Its ERP writes are
+   * abandoned and nothing more will be asked of the ERP for it.
+   */
+  | {
+      readonly stage: "withdrawn";
+      readonly at: Date | null;
+      readonly by: string | null;
+      readonly reason: string | null;
+    }
   | { readonly stage: "approved_in_erp"; readonly at: Date | null }
   | {
       readonly stage: "waiting_for_erp_approval";
@@ -187,6 +197,9 @@ export async function erpApprovalStatus(
   tenantId: string,
   claim: ExpenseClaim,
 ): Promise<ErpApprovalStatus> {
+  if (claim.state === "withdrawn") {
+    return { stage: "withdrawn", at: claim.withdrawn_at, by: claim.withdrawn_by, reason: claim.withdrawal_reason };
+  }
   if (claim.state !== "posted" && claim.state !== "reimbursed") return { stage: "not_posted" };
   if (claim.erp_approved_at !== null) return { stage: "approved_in_erp", at: claim.erp_approved_at };
   if (claim.erp_expense_id === null) return { stage: "not_posted" };

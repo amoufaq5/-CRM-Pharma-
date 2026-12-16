@@ -22,10 +22,10 @@ import { upsertAccountMapping } from "./accounts.js";
  * `PgConnection` that records `{sql, params}` would assert the shape of the statements this
  * file sends and nothing at all about whether the database refused them.
  *
- * THE MAP IS WALKED PROGRAMMATICALLY. Every ordered pair of the six states is attempted,
- * and the expected outcome comes from `canTransitionExpenseClaim`, so a hand-written list
- * cannot quietly omit the pair that matters. 30 pairs, 5 of them legal — which means the
- * 25 refusals include the ones no route can reach at all (`reimbursed -> draft`,
+ * THE MAP IS WALKED PROGRAMMATICALLY. Every ordered pair of the seven states is attempted
+ * (0080 added `withdrawn`), and the expected outcome comes from `canTransitionExpenseClaim`, so a
+ * hand-written list cannot quietly omit the pair that matters. 42 pairs, 6 of them legal — which
+ * means the 36 refusals include the ones no route can reach at all (`reimbursed -> draft`,
  * `draft -> posted`, `rejected -> approved`), and those are precisely the ones a route check
  * could never have covered.
  *
@@ -41,6 +41,12 @@ const REP = "e6441111-0000-4000-8000-000000000001";
 const MGR = "e6442222-0000-4000-8000-000000000002";
 
 const TRIGGER = "expense_claim_check_lifecycle";
+/**
+ * 0080's withdrawal guard, which asks the OUTBOX whether the ERP refused the claim. Parking a claim
+ * in `withdrawn` writes the state directly, so the fixture has to step past this guard as well as
+ * the lifecycle one; the guard itself is probed in `withdrawal.contract.test.ts`.
+ */
+const WITHDRAWAL_TRIGGER = "expense_claim_check_withdrawal";
 
 /**
  * The columns a claim AT REST in each state carries, which is what a fixture has to write
@@ -65,7 +71,23 @@ const RESTING: Readonly<Record<ExpenseClaimState, Readonly<Record<string, string
   const posted = { ...approved, posted_at: AT, erp_expense_id: ERP_ID };
   // `reimbursed` also carries `erp_approved_at` since 0078: the ERP reimburses only a record a
   // person there has approved, so the CRM may not call a claim reimbursed before it saw that.
-  return { draft, submitted, approved, rejected, posted, reimbursed: { ...posted, erp_approved_at: AT } };
+  // `withdrawn` (0080) is a posted claim the ERP refused, closed by a manager who is not the
+  // claimant and who said why.
+  const withdrawn = {
+    ...posted,
+    withdrawn_at: AT,
+    withdrawn_by: MGR,
+    withdrawal_reason: "The ERP refused the expense: the ledger account is closed.",
+  };
+  return {
+    draft,
+    submitted,
+    approved,
+    rejected,
+    posted,
+    reimbursed: { ...posted, erp_approved_at: AT },
+    withdrawn,
+  };
 })();
 
 /** `SET` fragments for the columns `to` needs and `from` did not have. */
@@ -185,11 +207,13 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
     const sets = Object.entries(RESTING[state]).map(([c, v]) => `${c} = ${literal(v)}`);
     await inTenant(async (tx) => {
       await tx.query(`ALTER TABLE crm.expense_claim DISABLE TRIGGER ${TRIGGER}`);
+      await tx.query(`ALTER TABLE crm.expense_claim DISABLE TRIGGER ${WITHDRAWAL_TRIGGER}`);
       await tx.query(
         `UPDATE crm.expense_claim SET state = $3, ${sets.join(", ")}
           WHERE tenant_id = $1 AND id = $2`,
         [TENANT, claimId, state],
       );
+      await tx.query(`ALTER TABLE crm.expense_claim ENABLE TRIGGER ${WITHDRAWAL_TRIGGER}`);
       await tx.query(`ALTER TABLE crm.expense_claim ENABLE TRIGGER ${TRIGGER}`);
     });
     // The fixture asserts itself. A CHECK this helper failed to satisfy would leave the
@@ -215,6 +239,19 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
       return { code: e.code ?? "", message: e.message ?? "" };
     }
   };
+
+  /** A refused ERP write for the claim: what 0080's withdrawal guard reads as "the ERP said no". */
+  const deadErpWrite = (claimId: string): Promise<void> =>
+    inTenant(async (tx) => {
+      await tx.query(
+        `INSERT INTO crm.outbox
+           (tenant_id, entity, operation, payload, target_record_id, source_table, source_id,
+            state, attempts, dead_at, dead_reason)
+         VALUES ($1,'Expense','create','{}'::jsonb,$2,'crm.expense_claim',$3,
+                 'dead', 1, now(), 'ERP refused: ledger account closed')`,
+        [TENANT, `crm_lc_${claimId.slice(0, 8)}`, claimId],
+      );
+    });
 
   /** Attempts `from -> to` with every column the target needs, and reports what was said. */
   const attempt = async (
@@ -261,11 +298,12 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
       expect(await sqlEdges()).toEqual(tsEdges());
     });
 
-    it("declares the five edges the lifecycle actually has, and no more", async () => {
+    it("declares the six edges the lifecycle actually has, and no more", async () => {
       expect(await sqlEdges()).toEqual([
         "approved->posted",
         "draft->submitted",
         "posted->reimbursed",
+        "posted->withdrawn",
         "submitted->approved",
         "submitted->rejected",
       ]);
@@ -279,7 +317,7 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
      * value admitted by the database and unknown to the map would be a state nothing can
      * move and `idx_expense_claim_state` would quietly accumulate it.
      */
-    it("admits exactly the six states the TypeScript enum knows", async () => {
+    it("admits exactly the seven states the TypeScript enum knows", async () => {
       const def = await inTenant(async (tx) => {
         const { rows } = await tx.query<{ def: string }>(
           `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
@@ -331,7 +369,7 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
         await tx.query("ALTER TABLE crm.expense_claim DROP CONSTRAINT expense_claim_state_check");
         await tx.query(
           `ALTER TABLE crm.expense_claim ADD CONSTRAINT expense_claim_state_check
-             CHECK (state IN ('draft','submitted','approved','rejected','posted','reimbursed','escheated'))`,
+             CHECK (state IN ('draft','submitted','approved','rejected','posted','reimbursed','withdrawn','escheated'))`,
         );
         await tx.query(
           `CREATE OR REPLACE FUNCTION crm.expense_claim_transitions()
@@ -376,6 +414,10 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
         it(`${legal ? "admits" : "refuses"} ${from} -> ${to}`, async () => {
           const id = await draftClaim();
           await park(id, from);
+          // The one legal edge 0080's withdrawal guard reads another table for: the ERP's
+          // refusal is a dead outbox row, so the legal probe carries one. An illegal pair into
+          // `withdrawn` is refused by the lifecycle trigger, which fires first (names sort).
+          if (legal && to === "withdrawn") await deadErpWrite(id);
           const outcome = await attempt(id, from, to);
 
           if (legal) {
@@ -397,12 +439,12 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
     }
 
     /** The count, so a pair silently disappearing from the loop fails too. */
-    it("covers 30 pairs, of which 5 are legal", () => {
+    it("covers 42 pairs, of which 6 are legal", () => {
       const pairs = EXPENSE_CLAIM_STATES.flatMap((f) =>
         EXPENSE_CLAIM_STATES.filter((t) => t !== f).map((t) => canTransitionExpenseClaim(f, t)),
       );
-      expect(pairs).toHaveLength(30);
-      expect(pairs.filter(Boolean)).toHaveLength(5);
+      expect(pairs).toHaveLength(42);
+      expect(pairs.filter(Boolean)).toHaveLength(6);
     });
   });
 
@@ -572,6 +614,11 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
       "erp_expense_id",
       "erp_journal_entry_id",
       "erp_approved_at",
+      // 0080: the withdrawal and the claim a correction restates.
+      "withdrawn_at",
+      "withdrawn_by",
+      "withdrawal_reason",
+      "corrects_claim_id",
     ];
 
     it("is the list the database itself publishes", async () => {
@@ -819,7 +866,20 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
       receipt_url: "https://example.test/other.png",
       erp_ledger_account_code: "9999",
       erp_cost_center_code: "CC-OTHER",
+      // 0079: who the spend was for is part of what an approver read.
+      erp_account_id: "acct_other",
+      erp_contact_id: "contact_other",
+      hcp_name: "Dr. Somebody Else",
     };
+
+    /**
+     * 0079's three are COUPLED in draft — a contact needs a name and an account, and the account
+     * must be one the rep covered that day — so changing one of them alone is not an "ordinary
+     * draft edit" and is refused by those rules, correctly. They are probed together, against a
+     * covered account, in `beneficiary.contract.test.ts`; here they are left out of the
+     * one-column-at-a-time draft probe and kept in the frozen probe, where the freeze speaks first.
+     */
+    const COUPLED_IN_DRAFT = new Set(["erp_account_id", "erp_contact_id", "hcp_name"]);
 
     const frozenColumns = (): Promise<readonly string[]> =>
       inTenant(async (tx) => {
@@ -879,6 +939,7 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
     it("admits every edit while the claim is still a draft", async () => {
       const id = await draftClaim();
       for (const [col, value] of Object.entries(CHANGED)) {
+        if (COUPLED_IN_DRAFT.has(col)) continue;
         expect(
           await refusal(
             `UPDATE crm.expense_claim SET ${col} = ${literal(value)} WHERE tenant_id = $1 AND id = $2`,
@@ -975,7 +1036,7 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
       expect(err?.message).not.toContain("expense-claim-substance");
     });
 
-    it("fires both triggers, in the order their names imply", async () => {
+    it("fires its triggers, in the order their names imply", async () => {
       const names = await inTenant(async (tx) => {
         const { rows } = await tx.query<{ tgname: string }>(
           `SELECT tgname FROM pg_trigger t
@@ -986,7 +1047,17 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
         );
         return rows.map((r) => r.tgname);
       });
-      expect(names).toEqual([TRIGGER, FREEZE_TRIGGER]);
+      // 0079's account guard sorts AFTER the freeze on purpose (`vet_…`), so an edit to the
+      // account of a decided claim is refused as a substance edit; 0080's correction and
+      // withdrawal guards sort around the lifecycle one, which fires before the withdrawal guard so
+      // an illegal move into `withdrawn` is reported as a transition.
+      expect(names).toEqual([
+        "expense_claim_check_correction",
+        TRIGGER,
+        WITHDRAWAL_TRIGGER,
+        FREEZE_TRIGGER,
+        "expense_claim_vet_account",
+      ]);
     });
   });
 });

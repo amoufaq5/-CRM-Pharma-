@@ -1,9 +1,11 @@
 export {
   APPROVED_STATES,
+  CORRECTABLE_STATES,
   EXPENSE_CLAIM_STATES,
   EXPENSE_CLAIM_TRANSITIONS,
   InvalidExpenseClaimTransitionError,
   SNAPSHOT_REQUIRED_STATES,
+  WITHDRAWN_STATES,
   assertExpenseClaimTransition,
   canTransitionExpenseClaim,
   isExpenseClaimState,
@@ -14,7 +16,14 @@ export {
 } from "./states.js";
 export {
   ApprovalFieldsError,
+  ClaimIdReusedError,
+  CorrectionNotAllowedError,
   ErpApprovalPendingError,
+  ExpenseAccountOutsideTerritoryError,
+  InvalidBeneficiaryError,
+  InvalidWithdrawalReasonError,
+  NotRefusedInErpError,
+  WithdrawalFourEyesViolationError,
   ErpWriteDeadLetteredError,
   ExpenseClaimNotFoundError,
   FourEyesViolationError,
@@ -36,6 +45,7 @@ export {
   EXPENSE_CATEGORY_MAX,
   activeAccountMapping,
   anyAccountMapping,
+  claimableCategories,
   deactivateAccountMapping,
   listAccountMappings,
   requireAccountMapping,
@@ -95,6 +105,34 @@ export {
   type ExpensePostSweepResult,
 } from "./sweeper.js";
 export {
+  DEFAULT_ERP_ACCOUNTS,
+  STANDARD_EXPENSE_CATEGORIES,
+  mappingSuggestions,
+  suggestedAccount,
+  type DefaultAccount,
+  type MappingSuggestion,
+  type StandardExpenseCategory,
+} from "./defaults.js";
+export {
+  WITHDRAWAL_REASON_MAX,
+  WITHDRAWAL_REASON_MIN,
+  correctionOf,
+  erpRecordLeftIn,
+  withdrawClaim,
+  type ErpRecordLeftIn,
+  type WithdrawalResult,
+} from "./withdrawal.js";
+export {
+  HCP_SPEND_MAX_DAYS,
+  REPORTABLE_SPEND_STATES,
+  hcpSpendReport,
+  listTeamClaims,
+  type HcpSpendReport,
+  type HcpSpendRow,
+  type TeamClaim,
+} from "./reports.js";
+export {
+  HCP_NAME_MAX,
   approveClaim,
   claimPostingStatus,
   createClaim,

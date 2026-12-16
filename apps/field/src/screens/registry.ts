@@ -15,6 +15,7 @@ import "./accounts/index.js";
 import "./admin/index.js";
 import "./config/index.js";
 import "./erp/index.js";
+import "./expenses/index.js";
 import "./home/index.js";
 import "./notifications/index.js";
 import "./notify-admin/index.js";

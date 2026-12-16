@@ -414,6 +414,17 @@ export const TENANT_SETTLED_BY_OTHER = "f6760000-0000-4000-8000-000000000039";
 export const TENANT_ERP_APPROVAL = "f7780000-0000-4000-8000-00000000003a";
 
 /**
+ * packages/expense — an ERP-refused claim withdrawn and corrected (0080, docs/ADR-0004), and who
+ * a claim's spend was for (0079). Two suites, two tenants: the HCP spend report sums every claim
+ * in its tenant, so a withdrawal fixture beside it would move its totals.
+ */
+export const TENANT_EXPENSE_WITHDRAWAL = "e7900000-0000-4000-8000-0000000000e1";
+export const TENANT_EXPENSE_BENEFICIARY = "e7910000-0000-4000-8000-0000000000e2";
+
+/** packages/api — expenses.contract: the claim, withdrawal, report and mapping routes (ADR-0004). */
+export const TENANT_API_EXPENSES = "e7920000-0000-4000-8000-0000000000e3";
+
+/**
  * A rep to attribute a fixture's configuration write to.
  *
  * Two rules need one. 0060 refuses a notification endpoint that names nobody, because adding

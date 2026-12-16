@@ -157,12 +157,17 @@ authorisation on its own.
 | `GET /v1/admin/notifications/:id/deliveries` | where one signal went, still answering after the notification is pruned |
 | `GET /v1/admin/notification-deliveries` | the tenant's recent pushes, newest first by write order; `?limit=` 1..500 |
 | `POST\|DELETE /v1/admin/notifications/prune-guard/override` | open or close a bounded, attributed window past the ceiling |
-| `GET\|POST /v1/expenses` | own claims (`?state=` repeats) / file one |
+| `GET\|POST /v1/expenses` | own claims (`?state=` repeats) / file one, optionally naming the account and healthcare professional it was for, or the withdrawn or rejected claim it corrects |
+| `GET /v1/expenses/:id` | one claim, for its owner or a supervisor, with `correctedBy` |
 | `POST /v1/expenses/:id/submit` | snapshots the S&M account in force now; **refused if the category is unmapped** |
 | `POST /v1/expenses/:id/{approve,reject}` | the approver must supervise the claimant and not be them |
 | `POST /v1/expenses/:id/{post,reimburse}` | hand it to the ERP, then record the reimbursement (refused 409 until a person in the ERP has approved it) |
 | `GET /v1/expenses/:id/erp` | where the claim's ERP writes have got to, and `erpApproval`: waiting for which person-approved step, approved, or refused (and whether a second person is needed) |
-| `GET /v1/admin/expense-accounts` | the map, plus the categories reps claim against that nothing can post |
+| `POST /v1/expenses/:id/withdraw` | `{reason}`: close a claim a person in the ERP refused (docs/ADR-0004); its dead ERP writes become `abandoned` |
+| `GET /v1/team/expenses` | the claims of the reps the caller supervises (`?state=` repeats) |
+| `GET /v1/expense-categories` | the category names a claim can be submitted in today, for every rep |
+| `GET /v1/reports/hcp-spend` | spend per healthcare professional per currency for `?from=&to=` (**compliance**), with the spend that names nobody |
+| `GET /v1/admin/expense-accounts` | the map, the categories reps claim against that nothing can post, and the proposed default account for each unmapped category (docs/ADR-0004) |
 | `PUT\|DELETE /v1/admin/expense-accounts/:category` | map a category, or deactivate it (**administrator**) |
 
 Every error is RFC 9457 `application/problem+json` — one shape, no exceptions. The ERP
@@ -660,6 +665,13 @@ step; `reimburse` is refused until then. A rejected step tells the rep and their
 person's note; retrying the dead write files a fresh request. If the ERP runs with
 `--segregation-of-duties`, the person who approved the create may not approve `approve` or
 `reimburse`, and the refusal says a **second person** must approve.
+
+When the person in the ERP was right to refuse, a manager **closes** the claim instead of
+retrying (docs/ADR-0004): it becomes `withdrawn` with who, when and why, its dead ERP writes are
+abandoned so no stale retry can file a step, and the rep corrects it, if there is anything to
+correct, with a new claim that names the old one. A claim may also name the account and the
+healthcare professional the money was spent on, which `GET /v1/reports/hcp-spend` totals for
+transparency reporting.
 
 ## Attachments: a signature you can actually produce
 

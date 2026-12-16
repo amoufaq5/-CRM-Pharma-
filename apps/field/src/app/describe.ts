@@ -1,6 +1,6 @@
 import type { OutboxEntry } from "@crm/client";
 
-import { formatDate, formatDecimal } from "../i18n/format.js";
+import { formatCurrency, formatDate, formatDecimal } from "../i18n/format.js";
 import { t } from "./i18n.js";
 import { nameOfLot, nameOfPeer, nameOfWarehouse } from "./names.js";
 
@@ -48,5 +48,11 @@ export function describeEntry(entry: OutboxEntry): string {
         lot: nameOfLot(entry.body.lotId),
         warehouse: nameOfWarehouse(entry.body.erpWarehouseId),
       });
+    case "expense":
+      return t("entryExpense", { amount: formatCurrency(entry.body.amount, entry.body.currency) });
+    case "expense_receipt":
+      return t("entryExpenseReceipt", { id: entry.claimOf.slice(0, 8) });
+    case "expense_submit":
+      return t("entryExpenseSubmit", { id: entry.claimOf.slice(0, 8) });
   }
 }

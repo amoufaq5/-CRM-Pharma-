@@ -215,3 +215,23 @@ span.chip.warn { color: var(--warn); border-color: var(--warn); }
 span.chip.error { color: var(--bad); border-color: var(--bad); }
 details.disclose { background: var(--panel); border: 1px solid var(--line); border-radius: .6rem; padding-inline: .85rem; }
 details.disclose > summary { min-block-size: var(--touch); display: flex; align-items: center; cursor: pointer; }
+/* ---- expenses ------------------------------------------------------------
+   A claim's state is a short coloured phrase beside its amount; its tone (`error`, `good`,
+   `warn`, `note`) is the same word as the text colours above, so the badge only adds a frame. */
+.badge {
+  display: inline-block; padding-block: .1rem; padding-inline: .5rem; border-radius: 999px;
+  border: 1px solid currentColor; font-size: .78rem; white-space: nowrap;
+}
+/* The receipt is shown as taken, at the width of the phone and never wider. */
+img.receipt-preview {
+  display: block; inline-size: 100%; max-inline-size: 28rem; block-size: auto;
+  border-radius: .4rem; border: 1px solid var(--line); background: #0c2726;
+}
+fieldset.group {
+  display: grid; gap: .75rem; margin: 0; padding-block: .5rem .75rem; padding-inline: .75rem;
+  border: 1px solid var(--line); border-radius: .5rem;
+}
+fieldset.group legend { padding-inline: .3rem; font-size: .85rem; color: var(--muted); }
+/* A short code — a currency, an ERP account — is Latin and read left-to-right even in Arabic. */
+input.code-input { max-inline-size: 9rem; direction: ltr; unicode-bidi: isolate; }
+form h3 { font-size: .95rem; margin-block: 0; }
