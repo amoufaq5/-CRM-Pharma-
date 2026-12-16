@@ -27,11 +27,29 @@
 #        taken from draft to approved in the ERP by person approvals and then reimbursed
 #        (docs/ADR-0003; with LIVE_SEGREGATION_OF_DUTIES=1, by a second person), a suspension
 #   9    starts the scheduler BINARY with only ERP_AGENT_KEYS_FILE and checks what it logs
+#   9b   rotates the CRM's agent with no window (docs/ADR-0008): a second agent is created in the
+#        ERP and staged in the CRM, verification refuses it until its key is loaded, the
+#        scheduler is restarted with both keys and verifies it on GET /v1/agent/self, the CRM
+#        switches, the scheduler confirms a write-path request as the new agent, and only then
+#        is the old agent revoked in the ERP — with the scheduler serving throughout
+#   9c   what an agent sees of its tenant (docs/ADR-0008): the ERP suspends the tenant, the
+#        scheduler records `writes_blocked`, holds the relay and tells both CRM administrators;
+#        the ERP reactivates it and the CRM is told again; the new agent is suspended and the
+#        CRM records `key_refused`, then it is reactivated
 #   10-11 the retention vocabulary against the ERP's source, and the checkout untouched
 #
+# THE ERP RUNS AS THE SHIPPED COMPOSE RUNS IT. `migrate` and `document-indexes` run as the
+# database owner (PGUSER); the role the API connects as is then created by the ERP's OWN
+# `deploy/postgres/roles/app-role.sql`, exactly as the compose's `app-role` step runs it, and
+# the API is booted as that role — LOGIN, NOSUPERUSER, NOBYPASSRLS, owning nothing — so every
+# row-level-security policy of the ERP is in force for every request the CRM makes. The boot
+# line `[pg] row-level security: … is confined` is checked, and the role's attributes are read
+# back from pg_roles rather than assumed.
+#
 # WHAT IT DOES NOT PROVE:
-#   * The ERP runs as the cluster superuser here, not as the shipped compose's confined
-#     `crossengin_app` role; RLS-dependent behaviour of the ERP is not exercised.
+#   * The deletion-request flow: the shipped compose mounts no deletion-request route, so a
+#     tenant cannot be put in `pending_deletion` or `deleted` here. What the CRM does then is
+#     proved in packages/relay/src/standing.contract.test.ts against the ERP's documented answer.
 #   * The shipped compose's AI, FX-rate, record-import, unusual-entries and agent-runs flags are
 #     omitted (they need a model provider or the network and touch nothing the CRM calls).
 #   * Only one tenant and one scheduler instance.
@@ -166,12 +184,32 @@ PGDATABASE="$ERP_DB" node "$MIGRATE_BIN" apply > "$WORK/migrate.log" 2>&1 \
 grep -q "failed:  *0" "$WORK/migrate.log" || { tail -20 "$WORK/migrate.log" >&2; fail "the ERP migration left failures"; }
 ok "$ERP_DB migrated by crossengin-pg"
 
+# The compose's `app-role` step, run the way the compose runs it: the ERP's own script, as the
+# owner, with the name and password in the environment (never on argv). A fresh password per
+# run; the role is cluster-wide, and the script re-asserts it idempotently.
+APP_ROLE="${ERP_APP_ROLE:-crossengin_app}"
+APP_PASSWORD="$(openssl rand -hex 24)"
+CROSSENGIN_APP_DB_USER="$APP_ROLE" CROSSENGIN_APP_DB_PASSWORD="$APP_PASSWORD" PGDATABASE="$ERP_DB" \
+  psql -v ON_ERROR_STOP=1 -q -f "$ERP_DIR/deploy/postgres/roles/app-role.sql" > "$WORK/app-role.log" 2>&1 \
+  || { tail -20 "$WORK/app-role.log" >&2; fail "the ERP's app-role.sql failed"; }
+ROLE_ATTRS="$(psql -d "$ERP_DB" -At -c "SELECT rolcanlogin::text || ' ' || rolsuper::text || ' ' || rolbypassrls::text FROM pg_roles WHERE rolname = '$APP_ROLE'")"
+[ "$ROLE_ATTRS" = "true false false" ] || fail "$APP_ROLE has login/superuser/bypassrls = '$ROLE_ATTRS', not 'true false false'"
+OWNED="$(psql -d "$ERP_DB" -At -c "SELECT count(*) FROM pg_class c JOIN pg_roles r ON r.oid = c.relowner WHERE r.rolname = '$APP_ROLE'")"
+[ "$OWNED" = "0" ] || fail "$APP_ROLE owns $OWNED relations in $ERP_DB"
+ok "$APP_ROLE created by the ERP's own app-role.sql: LOGIN, NOSUPERUSER, NOBYPASSRLS, owning nothing"
+
+# The compose's `document-indexes` step: the owner builds the unique indexes `--store pg`
+# enforces, because the app role cannot CREATE INDEX on a table it does not own.
+PGDATABASE="$ERP_DB" node "$ERP_BIN" document-indexes --pack erp-core > "$WORK/document-indexes.log" 2>&1 \
+  || { tail -20 "$WORK/document-indexes.log" >&2; fail "the ERP's document-indexes step failed"; }
+ok "the document store's unique indexes built by the owner, as the compose's document-indexes step does"
+
 # ---------------------------------------------------------------------------
 echo "--- 4. the ERP, booted with the shipped compose's flags ---"
 # Secrets the shipped compose takes from the environment, generated per run and never echoed.
 BOOT_TOKEN="$(openssl rand -hex 24)"
 ERP_ENV=(
-  PGHOST="$PGHOST" PGUSER="$PGUSER" PGDATABASE="$ERP_DB"
+  PGHOST="$PGHOST" PGUSER="$APP_ROLE" PGPASSWORD="$APP_PASSWORD" PGDATABASE="$ERP_DB"
   OPERATE_API_KEY_SPECS="$BOOT_TOKEN:platform_admin:00000000-0000-4000-8000-000000000000"
   CREDENTIAL_PEPPER="$(openssl rand -base64 32)"
   OPERATE_TOKEN_SIGNING_KEY="$(openssl rand -base64 32)"
@@ -219,6 +257,11 @@ for _ in $(seq 1 240); do
 done
 curl -fs -o /dev/null "$ERP_BASE_URL/readyz" || fail "operate-server never became ready on $ERP_PORT"
 ok "operate-server is ready on $ERP_PORT with the shipped flags"
+RLS_LINE="$(grep -m1 '\[pg\] row-level security:' "$WORK/erp.log" || true)"
+case "$RLS_LINE" in
+  *"$APP_ROLE is confined"*) ok "the ERP says so itself — ${RLS_LINE:0:110}" ;;
+  *) fail "the ERP's row-level-security boot line does not say $APP_ROLE is confined: ${RLS_LINE:-<absent>}" ;;
+esac
 ANON="$(curl -s -o /dev/null -w '%{http_code}' "$ERP_BASE_URL/v1/items")"
 [ "$ANON" = "401" ] || fail "an unauthenticated GET /v1/items returned $ANON, not 401"
 ok "an unauthenticated request is refused 401, so acceptance below means something"
@@ -307,6 +350,16 @@ INSERT INTO crm.tenant (tenant_id, display_name) VALUES ('$TENANT', 'CRM Live')
 ON CONFLICT (tenant_id) DO NOTHING;
 INSERT INTO crm.erp_service_principal (tenant_id, credential, agent_id, enabled)
 VALUES ('$TENANT', 'agent_key', '$AGENT_ID', true);
+-- Two CRM administrators, each granted by the other (a grant may not be one's own): the
+-- people §9c expects to be told when the ERP changes the tenant's standing.
+INSERT INTO crm.rep_profile (tenant_id, subject, employee_number, display_name, status)
+VALUES ('$TENANT', 'idp|crm-admin-1', 'ADM-1', 'CRM Admin One', 'active'),
+       ('$TENANT', 'idp|crm-admin-2', 'ADM-2', 'CRM Admin Two', 'active');
+INSERT INTO crm.rep_role (tenant_id, rep_profile_id, role, granted_by, valid_from, grant_reason)
+SELECT '$TENANT', a.id, 'administrator', b.id, CURRENT_DATE - 1, 'the live gate needs two administrators to notify'
+  FROM crm.rep_profile a JOIN crm.rep_profile b
+    ON b.tenant_id = a.tenant_id AND b.subject <> a.subject AND b.subject LIKE 'idp|crm-admin-%'
+ WHERE a.tenant_id = '$TENANT' AND a.subject LIKE 'idp|crm-admin-%';
 COMMIT;
 SQL
 DEFAULT_MODE="$(psql -d "$CRM_DB" -At -c "SELECT credential FROM crm.erp_service_principal WHERE tenant_id = '$TENANT'")"
@@ -365,25 +418,50 @@ LIB_CHECKS="$(sed -n 's/^\([0-9]*\) checks, 0 failure(s)$/\1/p' "$WORK/drive.out
 
 # ---------------------------------------------------------------------------
 echo "--- 9. the scheduler binary, with nothing but the agent key file ---"
+# The ERP-connection probe's production cadence is minutes; the gate shortens it so a change is
+# seen on the next relay pass (30 s). The relay pass itself keeps its shipped interval.
 SCHED_ENV=(
-  PGHOST="$PGHOST" PGUSER="$CRM_PGUSER" PGPASSWORD="$CRM_PGPASSWORD" PGDATABASE="$CRM_DB"
+  PGHOST="$PGHOST" PGPORT="${PGPORT:-5432}" PGUSER="$CRM_PGUSER" PGPASSWORD="$CRM_PGPASSWORD" PGDATABASE="$CRM_DB"
   NODE_ENV=production
   ERP_BASE_URL="$ERP_BASE_URL"
-  ERP_AGENT_KEYS_FILE="$WORK/agent.key"
   TICK_INTERVAL_MS=1000
+  ERP_STANDING_OPEN_PROBE_MS=2000 ERP_STANDING_HELD_PROBE_MS=2000 ERP_ROTATION_VERIFY_MS=1000
 )
-( cd "$ROOT" && exec env -i PATH="$PATH" HOME="$HOME" "${SCHED_ENV[@]}" node "$SCHED_BIN" ) \
-  > "$WORK/sched.out" 2> "$WORK/sched.err" &
-SCHED_PID=$!
-wait_line() {
+start_scheduler() { # $1: the agent-key file
+  : > "$WORK/sched.out"; : > "$WORK/sched.err"
+  ( cd "$ROOT" && exec env -i PATH="$PATH" HOME="$HOME" "${SCHED_ENV[@]}" ERP_AGENT_KEYS_FILE="$1" node "$SCHED_BIN" ) \
+    > "$WORK/sched.out" 2> "$WORK/sched.err" &
+  SCHED_PID=$!
+}
+stop_scheduler() {
+  kill -TERM "$SCHED_PID" 2>/dev/null || true
+  wait "$SCHED_PID" 2>/dev/null || true
+  SCHED_PID=""
+}
+# Waits for a line matching $1 AFTER line $2 of the log, for at most $3 half-seconds.
+wait_after() {
   local i=0
-  while [ "$i" -lt 240 ]; do
-    grep -Eq "$1" "$WORK/sched.out" 2>/dev/null && return 0
+  while [ "$i" -lt "${3:-240}" ]; do
+    tail -n "+$(( ${2:-0} + 1 ))" "$WORK/sched.out" 2>/dev/null | grep -Eq "$1" && return 0
     kill -0 "$SCHED_PID" 2>/dev/null || fail "the scheduler exited before logging /$1/"
     sleep 0.5; i=$((i + 1))
   done
   fail "the scheduler never logged /$1/"
 }
+wait_line() { wait_after "$1" 0 "${2:-240}"; }
+mark() { wc -l < "$WORK/sched.out"; }
+crm_sql() { # runs SQL as the CRM's app role, in the tenant's context
+  PGPASSWORD="$CRM_PGPASSWORD" psql -h "$PGHOST" -U "$CRM_PGUSER" -d "$CRM_DB" -v ON_ERROR_STOP=1 -qAt \
+    -c "BEGIN; SELECT set_config('app.current_tenant_id', '$TENANT', true); $1; COMMIT;"
+}
+self_status() { # GET /v1/agent/self with the key in file $1
+  curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $(cat "$1")" -H "x-tenant-id: $TENANT" "$ERP_BASE_URL/v1/agent/self"
+}
+notices() {
+  psql -d "$CRM_DB" -At -c "SELECT count(*) FROM crm.notification WHERE tenant_id = '$TENANT' AND kind = 'erp_tenant_standing_changed'"
+}
+
+start_scheduler "$WORK/agent.key"
 wait_line '"type":"credential".*"kind":"per_tenant"'
 grep '"type":"credential"' "$WORK/sched.out" | grep -q "\"agentId\":\"$AGENT_ID\"" \
   || fail "the scheduler's credential line does not name the agent"
@@ -396,14 +474,111 @@ esac
 ok "it confirmed its ERP identity — $ERP_AGENT_LINE"
 wait_line '"type":"job_ok".*"job":"snapshot_full"'
 ok "and refreshed a snapshot from the live ERP as the agent"
+wait_line '"job":"relay_drain".*erp standing=open'
+STANDING="$(psql -d "$CRM_DB" -At -c "SELECT state FROM crm.erp_tenant_standing WHERE tenant_id = '$TENANT'")"
+[ "$STANDING" = "open" ] || fail "crm.erp_tenant_standing reads '$STANDING' after the first probe"
+ok "and probed the write path: the ERP's gate let it through, so the tenant's standing is 'open'"
+
+# ---------------------------------------------------------------------------
+echo "--- 9b. rotating the agent with no window in which writes fail (docs/ADR-0008) ---"
+SECONDARY_ONLY_JSON="$(printf '%s\n' $AGENT_SECONDARY_ROLES | jq -R . | jq -cs .)"
+admin -o "$WORK/next-agent.json" -w '%{http_code}' -X POST "$ERP_BASE_URL/v1/admin/agents" \
+  -d "{\"name\":\"CRM (next)\",\"description\":\"The pharma CRM's integration, rotated\",\"primaryRole\":\"$AGENT_PRIMARY_ROLE\",\"secondaryRoles\":$SECONDARY_ONLY_JSON,\"automaticWrites\":[]}" \
+  > "$WORK/next-agent.code"
+[ "$(cat "$WORK/next-agent.code")" = "201" ] || { jq . "$WORK/next-agent.json" >&2; fail "could not create the next agent"; }
+NEXT_ID="$(field "$WORK/next-agent.json" '.agent.id')"
+( umask 077; field "$WORK/next-agent.json" '.token' > "$WORK/next-agent.key" )
+rm -f "$WORK/next-agent.json"
+[ "$(self_status "$WORK/agent.key")" = "200" ] && [ "$(self_status "$WORK/next-agent.key")" = "200" ] \
+  || fail "the ERP does not accept both agents' keys at once"
+ok "the ERP administrator created a second agent $NEXT_ID; both agents' keys are accepted at once"
+
+# Staged BEFORE its key is loaded: the scheduler must refuse to verify, and the switch must be refused.
+crm_sql "SELECT crm.stage_next_erp_agent('$TENANT', '$NEXT_ID', 'rep:live-gate', 'quarterly rotation of the CRM agent')" > /dev/null \
+  || fail "could not stage the next agent"
+M="$(mark)"
+wait_after "ROTATION_REFUSED:$NEXT_ID" "$M"
+set +e
+crm_sql "SELECT crm.switch_to_next_erp_agent('$TENANT', '$NEXT_ID', 'rep:live-gate', 'switching before the key is loaded')" > /dev/null 2> "$WORK/switch-early.err"
+EARLY=$?
+set -e
+[ "$EARLY" -ne 0 ] && grep -q "erp-agent-rotation-" "$WORK/switch-early.err" \
+  || fail "the switch was not refused while the next agent's key was not loaded"
+ok "staged with its key not loaded: the scheduler refuses to verify it, and the switch is refused ($(grep -o 'erp-agent-rotation-[a-z-]*' "$WORK/switch-early.err" | head -1))"
+
+# The operator's procedure: both keys in the file, the scheduler restarted.
+stop_scheduler
+( umask 077; { cat "$WORK/agent.key"; echo; cat "$WORK/next-agent.key"; echo; } > "$WORK/both.keys" )
+start_scheduler "$WORK/both.keys"
+wait_line "rotation=verified:$NEXT_ID"
+ROLES="$(crm_sql "SELECT array_to_string(next_verified_roles, ',') FROM crm.erp_service_principal WHERE tenant_id = '$TENANT'" | tail -1)"
+ok "restarted with both keys: the scheduler verified the next agent on GET /v1/agent/self (roles: $ROLES)"
+CURRENT_BEFORE="$(crm_sql "SELECT agent_id FROM crm.erp_service_principal WHERE tenant_id = '$TENANT'" | tail -1)"
+[ "$CURRENT_BEFORE" = "$AGENT_ID" ] || fail "verification moved the current agent ($CURRENT_BEFORE)"
+crm_sql "SELECT crm.switch_to_next_erp_agent('$TENANT', '$NEXT_ID', 'rep:live-gate', 'switch after a verified check')" > /dev/null \
+  || fail "the switch to the verified next agent was refused"
+M="$(mark)"
+wait_after '"job":"relay_drain".*erp standing=open.* confirmed' "$M"
+CONFIRMED="$(crm_sql "SELECT agent_id::text || ' ' || (current_confirmed_at IS NOT NULL)::text || ' ' || previous_agent_id::text FROM crm.erp_service_principal WHERE tenant_id = '$TENANT'" | tail -1)"
+[ "$CONFIRMED" = "$NEXT_ID true $AGENT_ID" ] || fail "after the switch the principal reads '$CONFIRMED'"
+ok "switched: the scheduler's next pass probed the write path as $NEXT_ID and recorded the confirmation"
+
+admin -o /dev/null -w '%{http_code}' -X POST "$ERP_BASE_URL/v1/admin/agents/$AGENT_ID/status" -d '{"status":"revoked"}' > "$WORK/revoke.code"
+[ "$(cat "$WORK/revoke.code")" = "200" ] || fail "could not revoke the old agent ($(cat "$WORK/revoke.code"))"
+[ "$(self_status "$WORK/agent.key")" = "401" ] || fail "the revoked agent's key is still accepted"
+[ "$(self_status "$WORK/next-agent.key")" = "200" ] || fail "the new agent's key is refused after the old one was revoked"
+M="$(mark)"
+wait_after '"job":"relay_drain".*erp standing=open' "$M"
+if tail -n "+$((M + 1))" "$WORK/sched.out" | grep -Eq '"type":"job_error"|HELD=|key_refused'; then
+  tail -n "+$((M + 1))" "$WORK/sched.out" | grep -E '"type":"job_error"|HELD=|key_refused' | head -3 >&2
+  fail "the scheduler reported a failure after the old agent was revoked"
+fi
+EVENTS="$(crm_sql "SELECT string_agg(event, ',' ORDER BY at, id) FROM crm.erp_agent_rotation_event WHERE tenant_id = '$TENANT'" | tail -1)"
+ok "the old agent revoked in the ERP; its key is refused, the new one served, the scheduler unaffected (events: $EVENTS)"
+stop_scheduler
+( umask 077; cp "$WORK/next-agent.key" "$WORK/agent.key" )
 SECRET_PART="$(cut -d_ -f4- "$WORK/agent.key")"
+
+# ---------------------------------------------------------------------------
+echo "--- 9c. what an agent sees of its tenant, and who is told (docs/ADR-0008) ---"
+start_scheduler "$WORK/agent.key"
+wait_line '"job":"relay_drain".*erp standing=open'
+N0="$(notices)"
+boot -X POST "$ERP_BASE_URL/v1/platform/tenants/$TENANT/suspend" -d '{"reason":"the live gate suspends the tenant"}' > /dev/null \
+  || fail "the ERP refused to suspend the tenant"
+M="$(mark)"
+# The ERP's tenant-status directory caches for 30 s, and a relay pass is every 30 s.
+wait_after '"job":"relay_drain".*HELD=writes_blocked' "$M" 300
+WB="$(psql -d "$CRM_DB" -At -c "SELECT state || ' ' || coalesce(erp_status, '-') FROM crm.erp_tenant_standing WHERE tenant_id = '$TENANT'")"
+[ "$WB" = "writes_blocked suspended" ] || fail "after the ERP suspended the tenant the standing reads '$WB'"
+N1="$(notices)"
+[ "$((N1 - N0))" = "2" ] || fail "suspension notified $((N1 - N0)) people, not the two administrators"
+ok "the ERP suspended the tenant: the CRM recorded writes_blocked (suspended), holds the relay, and told both administrators"
+boot -X POST "$ERP_BASE_URL/v1/platform/tenants/$TENANT/reactivate" -d '{"reason":"the live gate reactivates the tenant"}' > /dev/null \
+  || fail "the ERP refused to reactivate the tenant"
+M="$(mark)"
+wait_after '"job":"relay_drain".*erp standing=open changed' "$M" 300
+N2="$(notices)"
+[ "$((N2 - N1))" = "2" ] || fail "reactivation notified $((N2 - N1)) people, not two"
+ok "the ERP reactivated it: the CRM released the hold and told both administrators again"
+
+admin -o /dev/null -w '%{http_code}' -X POST "$ERP_BASE_URL/v1/admin/agents/$NEXT_ID/status" -d '{"status":"suspended"}' > "$WORK/susp.code"
+[ "$(cat "$WORK/susp.code")" = "200" ] || fail "could not suspend the CRM's agent"
+M="$(mark)"
+wait_after '"job":"relay_drain".*HELD=key_refused' "$M" 300
+ok "the ERP suspended the CRM's agent: the CRM records key_refused and holds — a 401 says no more than that"
+admin -o /dev/null -w '%{http_code}' -X POST "$ERP_BASE_URL/v1/admin/agents/$NEXT_ID/status" -d '{"status":"active"}' > "$WORK/react.code"
+[ "$(cat "$WORK/react.code")" = "200" ] || fail "could not reactivate the CRM's agent"
+M="$(mark)"
+wait_after '"job":"relay_drain".*erp standing=open changed' "$M" 300
+CHANGES="$(psql -d "$CRM_DB" -At -c "SELECT string_agg(coalesce(from_state, '-') || '>' || to_state, ' ' ORDER BY at, id) FROM crm.erp_tenant_standing_change WHERE tenant_id = '$TENANT'")"
+ok "and reactivated: open again (changes: $CHANGES)"
+
 if grep -qF -- "$SECRET_PART" "$WORK/sched.out" "$WORK/sched.err"; then
   fail "the agent key's secret appears in the scheduler's output"
 fi
-ok "and the key's secret appears nowhere in its stdout or stderr"
-kill -TERM "$SCHED_PID" 2>/dev/null || true
-wait "$SCHED_PID" || true
-SCHED_PID=""
+ok "and no agent key's secret appears anywhere in the scheduler's stdout or stderr"
+stop_scheduler
 
 # ---------------------------------------------------------------------------
 echo "--- 10. the retention vocabulary still matches the ERP's own source ---"

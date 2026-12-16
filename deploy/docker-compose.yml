@@ -165,6 +165,11 @@ services:
       FCM_SERVICE_ACCOUNT_FILE: ${FCM_SERVICE_ACCOUNT_FILE:-}
       FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
       FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      # DKIM for both mail senders (docs/ADR-0008). Scheduler only: the api sends no mail.
+      DKIM_PRIVATE_KEY_FILE: ${DKIM_PRIVATE_KEY_FILE:-}
+      DKIM_PRIVATE_KEY_PEM: ${DKIM_PRIVATE_KEY_PEM:-}
+      DKIM_SELECTOR: ${DKIM_SELECTOR:-}
+      DKIM_DOMAIN: ${DKIM_DOMAIN:-}
       # Development-only, and ignored when a signing key is set. The process
       # REFUSES to start with it under NODE_ENV=production.
       ERP_TOKEN: ${ERP_TOKEN:-}

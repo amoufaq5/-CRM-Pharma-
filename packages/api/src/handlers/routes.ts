@@ -197,6 +197,7 @@ import { requireAnyRole, requireRole, type Principal } from "../principal.js";
 import { registerDirectoryRoutes } from "./directory.js";
 import { registerSampleCustodyRoutes } from "./sample-custody.js";
 import { addMobileRoutes, applyOfflinePolicyProposal } from "./mobile-routes.js";
+import { registerErpConnectionRoutes, registerTaxonomyRoutes, type RouteHelpers } from "./taxonomy-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 
@@ -4342,6 +4343,17 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   registerSampleCustodyRoutes(router, deps);
   // The phone app's routes (docs/ADR-0006), in their own module.
   addMobileRoutes(router, deps);
+
+  // The therapeutic taxonomy (0094) and the ERP connection's admin view (0092, 0093) live in
+  // their own module; docs/ADR-0008.
+  const helpers: RouteHelpers = {
+    inTenant: (p, fn) => inTenant(deps, p, fn),
+    asChange: (p, reason, fn) => asChange(deps, p, reason, fn),
+    parse,
+    requireVisiblePlan: (tx, p, planId) => requireVisiblePlan(tx, p, planId),
+  };
+  registerTaxonomyRoutes(router, helpers);
+  registerErpConnectionRoutes(router, helpers);
 
   return router;
 }

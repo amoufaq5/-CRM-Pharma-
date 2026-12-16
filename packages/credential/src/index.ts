@@ -72,8 +72,10 @@ export {
 export {
   AgentKeyConfigError,
   AgentKeyUnavailableError,
+  MAX_AGENT_KEYS_PER_TENANT,
   TenantErpCredential,
   parseAgentKeys,
   type AgentKeyEntry,
+  type AgentKeyRing,
   type TenantErpCredentialOptions,
 } from "./agent-key.js";

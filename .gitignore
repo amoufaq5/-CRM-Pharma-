@@ -6,6 +6,7 @@ coverage/
 .env.local
 .DS_Store
 .smtp-crosscheck-venv/
+.dkim-crosscheck-venv/
 tsconfig.typecheck-tests.json
 
 # scripts/verify-deploy-smoke.sh copies a sandbox CA here to inject into a verification

@@ -29,6 +29,7 @@ export {
   enqueueOutbox,
   markDead,
   markDelivered,
+  markHeld,
   markRetry,
   outboxLag,
   reclaimStale,
@@ -50,6 +51,16 @@ export {
   type AgentProposalDesk,
 } from "./approval.js";
 export { OutboxRelay, type RelayEvent, type RelayOptions, type RelayResult } from "./relay.js";
+export {
+  HOLDING_STANDINGS,
+  checkErpConnection,
+  recordStanding,
+  standingHoldsWrites,
+  summariseErpConnection,
+  type ErpConnectionOptions,
+  type ErpConnectionProbe,
+  type ErpConnectionResult,
+} from "./connection.js";
 export {
   DeadLetterNotFoundError,
   deadLetter,

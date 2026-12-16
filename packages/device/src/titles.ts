@@ -88,6 +88,10 @@ export const PUSH_TITLES: Readonly<Record<NotificationKind, Readonly<Record<Push
   sample_reconciliation_difference: {
     en: "A sample stock check found a difference",
     ar: "وجد فحص مخزون العينات فرقًا",
+  },  // 0093: to administrators, once per change of the ERP's standing for this tenant.
+  erp_tenant_standing_changed: {
+    en: "The ERP connection changed",
+    ar: "تغيّرت حالة الاتصال بنظام تخطيط الموارد",
   },
 };
 

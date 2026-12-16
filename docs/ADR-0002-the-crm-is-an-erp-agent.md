@@ -174,10 +174,13 @@ every claim), or post the claim another way. Until then, expense claims do not r
 ## Open
 
 - ~~`Expense.create` in `approved`, above.~~ Closed by ADR-0003.
-- The tenant-deletion watch has no agent-reachable route; nothing in the shipped scheduler wires
-  it today, but a deployment that wanted it would need an ERP-side route an agent may read.
-- An agent-key rotation is two steps on two systems (ERP rotate, CRM file + restart) with no
-  overlap: the old key stops at once. The ERP has no dual-key window for agents.
+- ~~The tenant-deletion watch has no agent-reachable route.~~ Answered by ADR-0008 §2: the CRM
+  reads the ERP's tenant-status gate through a write-path probe, holds the relay and tells its
+  administrators. An agent-readable lifecycle (and a distinct refusal for an erased tenant's key)
+  is still an ERP change, recorded there.
+- ~~An agent-key rotation has no overlap.~~ Closed by ADR-0008 §1: the CRM moves to a second
+  agent, verified and confirmed before the first is revoked.
 - The service-token gate was not re-run, and its drivers still assume a role that can write
   `LeaveRequest`.
-- The live gate runs the ERP as the cluster superuser, not the shipped `crossengin_app` role.
+- ~~The live gate runs the ERP as the cluster superuser.~~ Closed by ADR-0008 §3: it runs as
+  `crossengin_app`, created by the ERP's own `app-role.sql`.

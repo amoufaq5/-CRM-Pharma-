@@ -1,10 +1,10 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { ErpClient, type FetchLike } from "@crm/acl";
 import { erpStockMovementReader } from "../stock-movements.js";
 import { buildServiceCredential } from "@crm/credential";
 import { DEFAULT_PUSH_SECRET_ENV, PushDispatcher, PushSender, parseServiceAccount } from "@crm/device";
-import { readFileSync } from "node:fs";
 import {
   EndpointProbeRunner,
   NotificationDispatcher,
@@ -13,13 +13,14 @@ import {
   WebhookProber,
   WebhookSender,
   checkChannelCoverage,
+  loadDkimSigner,
   type ChannelProber,
   type ChannelSender,
   type FetchLike as NotifyFetch,
   type SmtpRelayConfig,
   type SmtpTransport,
 } from "@crm/notify";
-import { OutboxRelay, type RelayEvent } from "@crm/relay";
+import { OutboxRelay, checkErpConnection, summariseErpConnection, type RelayEvent } from "@crm/relay";
 import { SnapshotRefresher } from "@crm/sync";
 
 import { Scheduler, type SchedulerEvent } from "../scheduler.js";
@@ -77,6 +78,30 @@ function buildPush(pool: Pool): PushDispatcher {
       ...(projectId !== undefined && projectId !== "" ? { projectId } : {}),
     }),
   });
+}
+
+/**
+ * How often the ERP connection is asked about (docs/ADR-0008). Optional, and the defaults are
+ * the production cadence; a deployment shortens them only to see a change sooner, which is what
+ * the live gate does. A value that is not a positive whole number of milliseconds refuses boot
+ * rather than being read as "probe constantly".
+ */
+function erpProbeTimingFromEnv(): { openProbeMs?: number; heldProbeMs?: number; verifyEveryMs?: number } {
+  const read = (name: string): number | undefined => {
+    const raw = process.env[name];
+    if (raw === undefined || raw === "") return undefined;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 1000) throw new Error(`${name} must be a whole number of milliseconds, at least 1000; got ${JSON.stringify(raw)}`);
+    return n;
+  };
+  const openProbeMs = read("ERP_STANDING_OPEN_PROBE_MS");
+  const heldProbeMs = read("ERP_STANDING_HELD_PROBE_MS");
+  const verifyEveryMs = read("ERP_ROTATION_VERIFY_MS");
+  return {
+    ...(openProbeMs !== undefined ? { openProbeMs } : {}),
+    ...(heldProbeMs !== undefined ? { heldProbeMs } : {}),
+    ...(verifyEveryMs !== undefined ? { verifyEveryMs } : {}),
+  };
 }
 
 const SMTP_TRANSPORTS: readonly SmtpTransport[] = ["starttls", "implicit_tls", "plaintext"];
@@ -238,12 +263,21 @@ async function main(): Promise<void> {
   // One relay config, two consumers. The sender and the prober must agree about the host,
   // the transport and the From, or a probe would report on a relay the sender never uses.
   const mailRelay = buildMailRelay();
+  // DKIM for the From domain (docs/ADR-0008). Loaded at boot so a broken key stops the process
+  // here rather than reaching the first notification; a half configuration is refused too.
+  const dkim = mailRelay === null ? null : loadDkimSigner(process.env, mailRelay.from, (path) => readFileSync(path, "utf8"));
+  if (dkim !== null) {
+    console.log(
+      JSON.stringify({ ts: new Date().toISOString(), type: "dkim", domain: dkim.domain, selector: dkim.selector, algorithm: dkim.algorithm, dns: dkim.dnsName, dnsRecord: dkim.dnsRecord }),
+    );
+  }
+  const signing = dkim === null ? {} : { dkim };
   const senders: readonly ChannelSender[] = [
     new WebhookSender({ fetch: globalThis.fetch as unknown as NotifyFetch }),
     ...(mailRelay === null
       ? []
       : [
-          new SmtpSender({ relay: mailRelay, ...SMTP_TIMEOUT() }),
+          new SmtpSender({ relay: mailRelay, ...signing, ...SMTP_TIMEOUT() }),
           // 0065. TWO SENDERS, ONE CLASS, ONE RELAY — the conversation is identical and only
           // the question "where does this go" differs: the `email` channel takes its mailbox
           // from the endpoint's frozen url, `email_recipient` from the address resolved onto
@@ -252,7 +286,7 @@ async function main(): Promise<void> {
           // personally-addressed signal until it dead-letters. There is no second prober: an
           // `email_recipient` endpoint has no fixed mailbox to probe, and `SmtpProber` says so
           // on the `email` channel's behalf.
-          new SmtpSender({ relay: mailRelay, channel: "email_recipient", ...SMTP_TIMEOUT() }),
+          new SmtpSender({ relay: mailRelay, channel: "email_recipient", ...signing, ...SMTP_TIMEOUT() }),
         ]),
   ];
   const probers: readonly ChannelProber[] = [
@@ -306,6 +340,7 @@ async function main(): Promise<void> {
 
   const push = buildPush(pool);
   const workerId = `${process.env["HOSTNAME"] ?? "local"}-${process.pid}`;
+  const erpProbeTiming = erpProbeTimingFromEnv();
   const scheduler = new Scheduler({
     pool,
     // `onEvent` is what makes a `RelayEvent` exist in a deployed process at all. Without
@@ -315,6 +350,13 @@ async function main(): Promise<void> {
     // that a defect rather than a choice: it names a row whose settlement was discarded,
     // which no aggregate can reconstruct afterwards.
     relay: new OutboxRelay({ pool, client, workerId, onEvent: logRelayEvent }),
+    // The tenant's standing in the ERP and any staged agent-key rotation (docs/ADR-0008), before
+    // each drain. `invalidate` is what makes a switched agent the one presented on the next call
+    // rather than after the principal cache's five minutes.
+    erpConnection: async (tenantId: string) =>
+      summariseErpConnection(
+        await checkErpConnection({ pool, client, invalidate: (t) => built.credential.invalidate(t), ...erpProbeTiming }, tenantId),
+      ),
     refresher: new SnapshotRefresher({ pool, client }),
     // ADR-0005: the issue poll reads the ERP's stock movements at each rep's location.
     stockMovements: erpStockMovementReader(client),

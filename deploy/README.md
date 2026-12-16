@@ -350,11 +350,41 @@ At boot the scheduler logs `{"type":"credential","agentKeys":[{"tenantId":…,"a
 If the row names an agent the key file does not hold, every ERP call for that tenant fails
 with an error naming both.
 
-**Rotating** is the ERP's `POST /v1/admin/agents/{id}/rotate-token`: replace the key in the
-file and restart the scheduler. The old key stops working at the ERP immediately, so do the
-two close together. **Revoking** is the ERP's agent status (`suspended`, `revoked`) — the
+**Rotating — with no window in which writes fail** (docs/ADR-0008). Do **not** use the ERP's
+`rotate-token`: it revokes the old token the moment it answers. Move to a second agent instead:
+
+1. ERP: create a second agent with the same roles and `automaticWrites`; copy its token and id.
+2. CRM: stage it — `POST /v1/admin/erp-connection/rotation` `{"agentId":"<next id>","reason":"…"}`
+   (an administrator).
+3. CRM: put its key **beside** the current one in the key file (two keys for that tenant, two
+   different agents) and restart the scheduler. Its log says `erp rotation=verified:<next id>`
+   once the next key has answered `GET /v1/agent/self` — the only request it is sent on — with
+   the right tenant, agent and no administrator role. `ROTATION_REFUSED:<id>` says why not.
+4. CRM: `POST /v1/admin/erp-connection/rotation/switch`. Refused unless that verification is
+   under an hour old. The next pass logs `confirmed`: a write-path request as the new agent
+   passed the ERP's identity check (`GET /v1/admin/erp-connection` shows `currentConfirmedAt`).
+5. ERP: revoke the old agent (`POST /v1/admin/agents/{old id}/status` `{"status":"revoked"}`).
+6. CRM: drop the old key from the file at the next restart.
+
+Until step 5 both agents are live in the ERP, so there is no moment without a working key.
+`DELETE /v1/admin/erp-connection/rotation` with a reason abandons a staged rotation. **Revoking** is the ERP's agent status (`suspended`, `revoked`) — the
 CRM's next request is refused and the error says so — or, on the CRM side,
 `UPDATE crm.erp_service_principal SET enabled = false WHERE tenant_id = '…'`.
+
+**When the ERP suspends, archives or deletes the tenant** (docs/ADR-0008). An agent cannot read
+the tombstone route, so the scheduler watches what it can: before each relay pass it probes the
+write path (`GET /v1/agent/self`, then an empty `POST /v1/agent/proposals` that the ERP refuses
+without writing anything) and records the answer in `crm.erp_tenant_standing`. The ERP's
+`--tenant-status-gate` (in its shipped compose) answers a blocked tenant with a 403 naming its
+state, so the CRM records `writes_blocked` (suspended, archived, queued for deletion) or
+`reads_blocked` (deleted), **holds the relay** — nothing is sent, nothing is retried or
+dead-lettered — and notifies every CRM administrator once per change. The log line says
+`HELD=writes_blocked`; `GET /v1/admin/erp-connection` shows the standing and its history. When
+the ERP releases the tenant the hold lifts and the administrators are told. A 401 on the probe is
+recorded as `key_refused` (a revoked, suspended or rotated agent) and also holds; the CRM presumes
+an erasure only when that 401 follows a `pending_deletion`, because the ERP answers an erased
+tenant's key exactly as a revoked one. Without `--tenant-status-gate` on the ERP, only the 401
+case is visible.
 
 ### The older path: a CRM-signed service token (not the default)
 
@@ -610,6 +640,14 @@ mail senders on; `SMTP_USERNAME` is what makes the process read the password an 
 `secret_env` names, and without it no AUTH is attempted). TLS is required and refused in the
 constructor rather than per send, so a relay configured without it fails the scheduler at boot
 instead of dead-lettering everything — plaintext is permitted only to a loopback relay.
+
+**DKIM.** Set `DKIM_PRIVATE_KEY_FILE` (or `_PEM`) and `DKIM_SELECTOR`, and the scheduler signs
+every message for the From domain (`DKIM_DOMAIN` to sign for a parent domain). At boot it logs
+`{"type":"dkim",…,"dns":"<selector>._domainkey.<domain>","dnsRecord":"v=DKIM1; k=rsa; p=…"}`:
+publish that value as TXT before turning it on. A production relay configuration — Amazon SES's
+SMTP interface, the key commands, and the SPF, DKIM and DMARC records — is written out in
+docs/ADR-0008 §4. It was verified against an independent verifier (`scripts/crosscheck-dkim.sh`),
+not through a production relay.
 
 **Still no SMS, push or voice sender**, and no provider webhook feeding bounces back into a
 suppression list. `ChannelSender` is the seam and the two mail senders are two instances of one

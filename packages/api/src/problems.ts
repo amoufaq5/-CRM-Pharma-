@@ -340,6 +340,15 @@ export function toProblem(err: unknown): ApiError {
     // endpoint that already points where you want, or raise the cap.
     case "EndpointCapExceededError":
       return new ApiError("conflict", message);
+    // 0092 and 0094 (docs/ADR-0008). A rotation the database refused (not staged, not yet
+    // verified, refused by its last check, stale) and a taxonomy write its own state refuses
+    // (a duplicate code, a retired parent): well-formed requests the state refuses, and every
+    // message names what to do instead.
+    case "ErpAgentRotationError":
+    case "TaxonomyConflictError":
+      return new ApiError("conflict", message);
+    case "TaxonomyNotFoundError":
+      return new ApiError("not_found", message);
     // 0060. A no-op amendment, a direct write to a column that is a projection of the
     // endpoint's change log, a rewrite of who opened the route, an endpoint created with no
     // author: every one of them is a well-formed request the endpoint's own state refuses,

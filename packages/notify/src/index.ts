@@ -202,3 +202,16 @@ export {
   type SmtpStage,
   type SmtpTransport,
 } from "./smtp.js";
+
+/** DKIM signing for outgoing mail (docs/ADR-0008). The key comes from the environment. */
+export {
+  DKIM_SIGNED_HEADERS,
+  DkimConfigError,
+  DkimSigner,
+  canonicalizeBodyRelaxed,
+  canonicalizeHeaderRelaxed,
+  loadDkimSigner,
+  type DkimAlgorithm,
+  type DkimEnvironment,
+  type DkimSignerOptions,
+} from "./dkim.js";

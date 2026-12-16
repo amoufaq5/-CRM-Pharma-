@@ -107,6 +107,15 @@ export const NOTIFICATION_KINDS = [
    * and received back (0084). To the rep's supervisors; closes when a later run is clean.
    */
   "sample_reconciliation_difference",
+  /**
+   * The ERP changed what it will take from this tenant, as the CRM's agent can observe it (0093):
+   * suspended, archived or queued for deletion (writes held), deleted, the agent key no longer
+   * accepted — or writes accepted again. To the administrators only, once per change of standing,
+   * because what the reader can do about it (reactivate, confirm a deletion, load a key) is an
+   * administrator's act and not a rep's. `urgent` for a deletion, `warning` for a hold, `info` for
+   * the release.
+   */
+  "erp_tenant_standing_changed",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

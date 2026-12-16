@@ -4,6 +4,7 @@ import {
   type AgentKeyIdentity,
   type AuthorizingTenantCredential,
   type BearerTenantCredential,
+  type CandidateTenantCredential,
   type ErpAuthorization,
 } from "@crm/acl";
 
@@ -22,8 +23,9 @@ import { ServiceRoleUnavailableError, type ErpPrincipalSource } from "./role-sou
  * WHAT IS REFUSED AT BOOT, and why each is a refusal rather than a guess:
  *   - a malformed entry — a truncated paste is otherwise a 401 on the first ERP call, which
  *     reads as an ERP fault;
- *   - two keys for one tenant — which one is live would decide which ERP identity acts, and the
- *     only symptom of the wrong choice is the audit trail naming the wrong agent.
+ *   - more than two keys for one tenant, or two for one agent — see `parseAgentKeys`. Two keys
+ *     for two agents are the rotation overlap (0092), and `crm.erp_service_principal` decides
+ *     which one acts, so file order never does.
  */
 export class AgentKeyConfigError extends Error {
   constructor(message: string) {
@@ -38,17 +40,37 @@ export interface AgentKeyEntry extends AgentKeyIdentity {
 }
 
 /**
+ * The keys loaded for one tenant: one, or two during a rotation (docs/ADR-0008).
+ *
+ * Which of them is used is NOT decided here. `crm.erp_service_principal` pins the current agent
+ * and, during a rotation, names the next one; this ring only answers "is there a key for agent X".
+ */
+export type AgentKeyRing = ReadonlyMap<string, readonly AgentKeyEntry[]>;
+
+/** The most keys one tenant may hold: the agent in use and the agent a rotation moves to. */
+export const MAX_AGENT_KEYS_PER_TENANT = 2;
+
+/**
  * Parses an `ERP_AGENT_KEYS` value: keys separated by whitespace or commas.
+ *
+ * TWO KEYS FOR ONE TENANT ARE ALLOWED SINCE 0092, and only when they belong to two different
+ * agents. That is the overlap a rotation needs: the ERP revokes an agent's old token the instant
+ * it rotates it, so the only way to have two working keys at once is two agents, and the CRM holds
+ * both until it has switched and confirmed. Refused, each by name:
+ *
+ *   - two keys for the SAME agent — one of them is a rotated-away token that can only ever answer
+ *     401, and keeping it would make which one is presented an accident of file order;
+ *   - three keys for one tenant — there is one agent in use and at most one being moved to.
  *
  * An error names the entry by POSITION and never quotes it, because the entry is a secret and an
  * error message is the most likely thing to reach a log.
  */
-export function parseAgentKeys(raw: string): ReadonlyMap<string, AgentKeyEntry> {
+export function parseAgentKeys(raw: string): AgentKeyRing {
   const entries = raw
     .split(/[\s,]+/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-  const out = new Map<string, AgentKeyEntry>();
+  const out = new Map<string, AgentKeyEntry[]>();
   entries.forEach((key, i) => {
     const named = parseAgentKey(key);
     if (named === null) {
@@ -57,13 +79,21 @@ export function parseAgentKeys(raw: string): ReadonlyMap<string, AgentKeyEntry> 
           `(expected ${AGENT_KEY_PREFIX}<tenant uuid>_<agent uuid>_<43-char secret>, as /v1/admin/agents returns it once)`,
       );
     }
-    if (out.has(named.tenantId)) {
+    const held = out.get(named.tenantId) ?? [];
+    const same = held.find((e) => e.agentId === named.agentId);
+    if (same !== undefined) {
       throw new AgentKeyConfigError(
-        `ERP_AGENT_KEYS holds two keys for tenant ${named.tenantId} ` +
-          `(agents ${out.get(named.tenantId)!.agentId} and ${named.agentId}); keep exactly one per tenant`,
+        `ERP_AGENT_KEYS holds two keys for agent ${named.agentId} of tenant ${named.tenantId}; ` +
+          `the ERP revokes an agent's old token when it rotates it, so keep only the newer one`,
       );
     }
-    out.set(named.tenantId, { ...named, key });
+    if (held.length >= MAX_AGENT_KEYS_PER_TENANT) {
+      throw new AgentKeyConfigError(
+        `ERP_AGENT_KEYS holds more than ${String(MAX_AGENT_KEYS_PER_TENANT)} keys for tenant ${named.tenantId} ` +
+          `(agents ${[...held.map((e) => e.agentId), named.agentId].join(", ")}); keep the agent in use and at most one it is rotating to`,
+      );
+    }
+    out.set(named.tenantId, [...held, { ...named, key }]);
   });
   return out;
 }
@@ -85,7 +115,7 @@ export class AgentKeyUnavailableError extends Error {
 
 export interface TenantErpCredentialOptions {
   readonly principals: ErpPrincipalSource;
-  readonly agentKeys: ReadonlyMap<string, AgentKeyEntry>;
+  readonly agentKeys: AgentKeyRing;
   /** Null when this process holds no signing key; a `service_token` tenant then refuses. */
   readonly service: ServiceCredential | null;
 }
@@ -99,24 +129,32 @@ export interface TenantErpCredentialOptions {
  * in an `Authorization` header would not authenticate, and returning it from a method named
  * `token` invites exactly that.
  */
-export class TenantErpCredential implements AuthorizingTenantCredential, BearerTenantCredential {
+export class TenantErpCredential
+  implements AuthorizingTenantCredential, BearerTenantCredential, CandidateTenantCredential
+{
   constructor(private readonly opts: TenantErpCredentialOptions) {}
+
+  private keyFor(tenantId: string, agentId: string): AgentKeyEntry | undefined {
+    return this.opts.agentKeys.get(tenantId.toLowerCase())?.find((e) => e.agentId === agentId.toLowerCase());
+  }
 
   async authorization(tenantId: string): Promise<ErpAuthorization> {
     const principal = await this.opts.principals.principalFor(tenantId);
     if (principal.credential === "agent_key") {
-      const entry = this.opts.agentKeys.get(tenantId.toLowerCase());
-      if (entry === undefined) {
+      const held = this.opts.agentKeys.get(tenantId.toLowerCase()) ?? [];
+      if (held.length === 0) {
         throw new AgentKeyUnavailableError(
           tenantId,
           `crm.erp_service_principal says agent_key (agent ${principal.agentId}) but ERP_AGENT_KEYS holds no key for this tenant`,
         );
       }
-      if (entry.agentId !== principal.agentId) {
+      const entry = this.keyFor(tenantId, principal.agentId);
+      if (entry === undefined) {
         throw new AgentKeyUnavailableError(
           tenantId,
-          `the configured key belongs to ERP agent ${entry.agentId}, but crm.erp_service_principal pins agent ` +
-            `${principal.agentId}; a different agent is a different ERP identity, so it is not used`,
+          `the configured key(s) belong to ERP agent(s) ${held.map((e) => e.agentId).join(", ")}, but ` +
+            `crm.erp_service_principal pins agent ${principal.agentId}; a different agent is a different ERP ` +
+            `identity, so it is not used`,
         );
       }
       return { scheme: "agent_key", key: entry.key };
@@ -138,8 +176,27 @@ export class TenantErpCredential implements AuthorizingTenantCredential, BearerT
     return auth.token;
   }
 
-  /** The tenants holding a key, by id only — for the boot log. */
+  /**
+   * The key of the agent a rotation is moving to, for `ErpClient.verifyNextAgent` and nothing else
+   * (docs/ADR-0008). `null` when no rotation is staged or the tenant is not an agent tenant;
+   * `{agentId, key: null}` when one is staged and this process holds no key for it.
+   */
+  async candidateAuthorization(
+    tenantId: string,
+  ): Promise<{ readonly agentId: string; readonly key: string | null } | null> {
+    const principal = await this.opts.principals.principalFor(tenantId);
+    if (principal.credential !== "agent_key" || principal.nextAgentId === null) return null;
+    return { agentId: principal.nextAgentId, key: this.keyFor(tenantId, principal.nextAgentId)?.key ?? null };
+  }
+
+  /** Drops whatever the principal source cached for a tenant, so a switch bites on the next call. */
+  invalidate(tenantId?: string): void {
+    const source = this.opts.principals as ErpPrincipalSource & { invalidate?: (t?: string) => void };
+    source.invalidate?.(tenantId);
+  }
+
+  /** The tenants holding a key, by id only — for the boot log. Two entries per tenant mid-rotation. */
   agentKeyIdentities(): readonly AgentKeyIdentity[] {
-    return [...this.opts.agentKeys.values()].map(({ tenantId, agentId }) => ({ tenantId, agentId }));
+    return [...this.opts.agentKeys.values()].flat().map(({ tenantId, agentId }) => ({ tenantId, agentId }));
   }
 }
