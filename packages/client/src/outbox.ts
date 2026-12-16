@@ -11,6 +11,7 @@ import type {
   VisitBody,
 } from "./api.js";
 import { SYNC_BATCH_MAX } from "./api.js";
+import type { ExpenseBody, ExpenseReceiptBody } from "./expenses.js";
 import { classifyRowOutcome, type Disposition, type RowOutcome } from "./outcome.js";
 
 /**
@@ -58,6 +59,13 @@ export const OUTBOX_KINDS = [
   "count_cancel",
   "write_off",
   "return_to_warehouse",
+  // An expense claim, its receipt photos, and the submit that hands it to a manager — in that
+  // order, and the dependencies enforce it: a receipt for a claim the server has never heard of
+  // is a 404, and a claim submitted before its receipt arrived reaches the approver without its
+  // evidence (and a first receipt may still be added while submitted, but a replacement may not).
+  "expense",
+  "expense_receipt",
+  "expense_submit",
 ] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 
@@ -245,6 +253,33 @@ export interface ReturnEntry extends OutboxEntryBase {
   readonly body: ReturnBody;
 }
 
+/** An expense claim, keyed by its device-minted id; the server replays a resend onto the same row. */
+export interface ExpenseEntry extends OutboxEntryBase {
+  readonly kind: "expense";
+  readonly body: ExpenseBody;
+}
+
+/**
+ * A receipt photo for a claim. `claimOf` is the path parameter; `dependsOn` names the claim only
+ * when the claim is itself still unsent here, because a receipt for a claim the server already
+ * holds has nothing to wait for.
+ */
+export interface ExpenseReceiptEntry extends OutboxEntryBase {
+  readonly kind: "expense_receipt";
+  readonly body: ExpenseReceiptBody;
+  readonly claimOf: string;
+}
+
+/**
+ * Submitting a claim. Waits for the claim and for every receipt queued for it, so a manager never
+ * opens a claim whose photo is still on the rep's phone.
+ */
+export interface ExpenseSubmitEntry extends OutboxEntryBase {
+  readonly kind: "expense_submit";
+  readonly body: Record<string, never>;
+  readonly claimOf: string;
+}
+
 export type OutboxEntry =
   | VisitEntry
   | DisbursementEntry
@@ -257,7 +292,10 @@ export type OutboxEntry =
   | CountCommitEntry
   | CountCancelEntry
   | WriteOffEntry
-  | ReturnEntry;
+  | ReturnEntry
+  | ExpenseEntry
+  | ExpenseReceiptEntry
+  | ExpenseSubmitEntry;
 
 export interface BackoffPolicy {
   /** First delay, doubled per attempt. */
@@ -320,7 +358,10 @@ export type NewOutboxEntry =
   | Omit<CountCommitEntry, keyof OutboxEntryStatus>
   | Omit<CountCancelEntry, keyof OutboxEntryStatus>
   | Omit<WriteOffEntry, keyof OutboxEntryStatus>
-  | Omit<ReturnEntry, keyof OutboxEntryStatus>;
+  | Omit<ReturnEntry, keyof OutboxEntryStatus>
+  | Omit<ExpenseEntry, keyof OutboxEntryStatus>
+  | Omit<ExpenseReceiptEntry, keyof OutboxEntryStatus>
+  | Omit<ExpenseSubmitEntry, keyof OutboxEntryStatus>;
 
 /**
  * Every helper takes the rep, and takes it as a REQUIRED option rather than an optional
@@ -522,6 +563,102 @@ export function enqueueWriteOff(
   opts: Attribution,
 ): readonly OutboxEntry[] {
   return enqueue(entries, { id: body.id, kind: "write_off", body, createdBy: opts.createdBy }, now);
+}
+
+/** An expense claim, written offline or on. Editing an unsent claim replaces its body. */
+export function enqueueExpense(
+  entries: readonly OutboxEntry[],
+  body: ExpenseBody,
+  now: number,
+  opts: Attribution,
+): readonly OutboxEntry[] {
+  return enqueue(entries, { id: body.id, kind: "expense", body, createdBy: opts.createdBy }, now);
+}
+
+/**
+ * A receipt photo for a claim.
+ *
+ * At most ONE unsent receipt per claim: retaking the photo before it was sent replaces the queued
+ * one rather than queueing two, because the server would otherwise record the first as the
+ * receipt and refuse the second as a replacement of a submitted claim's evidence.
+ */
+export function enqueueExpenseReceipt(
+  entries: readonly OutboxEntry[],
+  body: ExpenseReceiptBody,
+  now: number,
+  opts: Attribution & { readonly claimOf: string },
+): readonly OutboxEntry[] {
+  const claimUnsent = entries.some((e) => e.id === opts.claimOf && e.kind === "expense");
+  const withoutEarlier = entries.filter(
+    (e) => !(e.kind === "expense_receipt" && e.claimOf === opts.claimOf && e.state === "pending"),
+  );
+  const next = enqueue(
+    withoutEarlier,
+    {
+      id: body.id,
+      kind: "expense_receipt",
+      body,
+      claimOf: opts.claimOf,
+      createdBy: opts.createdBy,
+      ...(claimUnsent ? { dependsOn: [opts.claimOf] } : {}),
+    },
+    now,
+  );
+  // A submit already queued must now wait for this receipt too.
+  return next.map((e) =>
+    e.kind === "expense_submit" && e.claimOf === opts.claimOf
+      ? { ...e, dependsOn: submitDependencies(next, opts.claimOf) }
+      : e,
+  );
+}
+
+/** The queue key of a claim's submit: one per claim, like a count line's one per (count, lot). */
+export function expenseSubmitKey(claimId: string): string {
+  return `${claimId}:submit`;
+}
+
+function submitDependencies(entries: readonly OutboxEntry[], claimId: string): readonly string[] {
+  return entries
+    .filter(
+      (e) =>
+        (e.id === claimId && e.kind === "expense") ||
+        (e.kind === "expense_receipt" && e.claimOf === claimId && e.state === "pending"),
+    )
+    .map((e) => e.id);
+}
+
+/** Submit a claim once it, and every receipt queued for it, has landed. */
+export function enqueueExpenseSubmit(
+  entries: readonly OutboxEntry[],
+  now: number,
+  opts: Attribution & { readonly claimOf: string },
+): readonly OutboxEntry[] {
+  const deps = submitDependencies(entries, opts.claimOf);
+  return enqueue(
+    entries,
+    {
+      id: expenseSubmitKey(opts.claimOf),
+      kind: "expense_submit",
+      body: {},
+      claimOf: opts.claimOf,
+      createdBy: opts.createdBy,
+      ...(deps.length > 0 ? { dependsOn: deps } : {}),
+    },
+    now,
+  );
+}
+
+/** Everything this device still holds for one claim: the claim, its receipts, its submit. */
+export function partsOfExpense(entries: readonly OutboxEntry[], claimId: string): readonly OutboxEntry[] {
+  return entries.filter(
+    (e) => (e.id === claimId && e.kind === "expense") || ((e.kind === "expense_receipt" || e.kind === "expense_submit") && e.claimOf === claimId),
+  );
+}
+
+/** Drop a claim that never left this device, with its receipts and its submit. */
+export function discardExpense(entries: readonly OutboxEntry[], claimId: string): readonly OutboxEntry[] {
+  const parts = new Set(partsOfExpense(entries, claimId).map((e) => e.id));
+  return entries.filter((e) => !parts.has(e.id));
 }
 
 /**

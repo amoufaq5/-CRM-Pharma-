@@ -285,6 +285,115 @@ export class InvalidCategoryError extends Error {
   }
 }
 
+/**
+ * Who the spend was for, stated incoherently (0079).
+ *
+ * The three facts go together: an HCP is named by their ERP Contact id AND by a name a reader
+ * can recognise (the CRM has no contact mirror to resolve the id), and is reached through an
+ * account. The database refuses each half on its own; this says which half, before it gets
+ * there.
+ */
+export class InvalidBeneficiaryError extends Error {
+  constructor(readonly detail: string) {
+    super(`who this expense was for is incomplete: ${detail}`);
+    this.name = "InvalidBeneficiaryError";
+  }
+}
+
+/**
+ * The claim names an account its rep did not cover on the day the money was spent (0079).
+ *
+ * The territory is the only thing the CRM can check about who the spend was for, and it is
+ * dated by `incurred_on`, as a visit's is by the day it happened.
+ */
+export class ExpenseAccountOutsideTerritoryError extends Error {
+  constructor(
+    readonly erpAccountId: string,
+    readonly incurredOn: string,
+  ) {
+    super(
+      `account ${erpAccountId} was not in your territory on ${incurredOn}, so a claim incurred ` +
+        `that day cannot name it — choose an account you covered that day, or leave the account ` +
+        `blank if the spend was for no customer`,
+    );
+    this.name = "ExpenseAccountOutsideTerritoryError";
+  }
+}
+
+/**
+ * A device-minted claim id that already names a DIFFERENT claim.
+ *
+ * The same id with the same substance is a replay and is answered with the stored claim; this is
+ * the other case — two different claims under one id, which only a device bug or a guessed id can
+ * produce. Refused rather than overwritten: overwriting would rewrite a claim somebody may already
+ * have approved.
+ */
+export class ClaimIdReusedError extends Error {
+  constructor(readonly claimId: string) {
+    super(
+      `expense claim id ${claimId} is already used by a different claim; mint a new id for a new ` +
+        `claim (an identical resend of the same claim is accepted as a replay)`,
+    );
+    this.name = "ClaimIdReusedError";
+  }
+}
+
+/**
+ * A withdrawal asked of a claim the ERP has not refused (0080, docs/ADR-0004).
+ *
+ * `posted -> withdrawn` is the CRM closing a claim a person in the ERP declined. A claim still
+ * waiting for a person there, or one they approved, is not that — withdrawing it would race their
+ * decision or cancel money already agreed — and the message says which it is.
+ */
+export class NotRefusedInErpError extends Error {
+  constructor(
+    readonly claimId: string | null,
+    readonly why: string,
+  ) {
+    super(
+      `${claimId === null ? "this expense claim" : `expense claim ${claimId}`} cannot be withdrawn: ` +
+        `${why}. A claim is withdrawn only after a person in the ERP refused one of its steps` +
+        (claimId === null ? "" : `; see GET /v1/expenses/${claimId}/erp`),
+    );
+    this.name = "NotRefusedInErpError";
+  }
+}
+
+/** The withdrawer is the claimant. 0080's `expense_claim_withdraw_four_eyes`. */
+export class WithdrawalFourEyesViolationError extends Error {
+  constructor(message: string) {
+    super(
+      `an expense claim cannot be withdrawn by the rep who filed it (four-eyes): closing a claim ` +
+        `decides that it will not be paid, which is the claimant's own money: ${message}`,
+    );
+    this.name = "WithdrawalFourEyesViolationError";
+  }
+}
+
+/** A withdrawal with no sentence, or one too long to be a sentence (0080's reason shape). */
+export class InvalidWithdrawalReasonError extends Error {
+  constructor(readonly length: number) {
+    super(
+      `a withdrawal needs a reason of 10 to 1000 characters (got ${length}): it is the record of ` +
+        `why a claim two managers approved will not be paid, read by the rep and by an auditor`,
+    );
+    this.name = "InvalidWithdrawalReasonError";
+  }
+}
+
+/**
+ * A correction of a claim that cannot be corrected (0080).
+ *
+ * Only a `withdrawn` or `rejected` claim of the same rep, and only once: correcting a live claim
+ * would leave two payable claims for one spend.
+ */
+export class CorrectionNotAllowedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CorrectionNotAllowedError";
+  }
+}
+
 interface PgErrorShape {
   readonly code?: string;
   readonly constraint?: string;
@@ -327,6 +436,49 @@ export function translateExpenseClaimError(err: unknown): Error {
     message.includes("expense_claim_approved_fields")
   ) {
     return new ApprovalFieldsError(message);
+  }
+  // 0079. Who the spend was for. The territory trigger's prefix first, then the three CHECKs.
+  if (message.includes("expense-claim-account:")) {
+    return new InvalidBeneficiaryError(message.slice(message.indexOf("expense-claim-account:")));
+  }
+  for (const name of [
+    "expense_claim_hcp_is_named",
+    "expense_claim_hcp_at_an_account",
+    "expense_claim_hcp_name_shape",
+  ]) {
+    if (constraint === name || message.includes(name)) {
+      return new InvalidBeneficiaryError(`the database refused it (${name})`);
+    }
+  }
+  // 0080. The withdrawal's own refusals.
+  if (message.includes("expense-claim-withdrawal:")) {
+    return new NotRefusedInErpError(null, message.slice(message.indexOf("expense-claim-withdrawal:")));
+  }
+  if (
+    constraint === "expense_claim_withdraw_four_eyes" ||
+    message.includes("expense_claim_withdraw_four_eyes")
+  ) {
+    return new WithdrawalFourEyesViolationError(message);
+  }
+  if (
+    constraint === "expense_claim_withdrawal_reason_shape" ||
+    message.includes("expense_claim_withdrawal_reason_shape")
+  ) {
+    return new InvalidWithdrawalReasonError(-1);
+  }
+  if (
+    message.includes("expense-claim-correction:") ||
+    constraint === "expense_claim_one_correction" ||
+    message.includes("expense_claim_one_correction") ||
+    constraint === "expense_claim_corrects_claim_id_fkey"
+  ) {
+    return new CorrectionNotAllowedError(
+      constraint === "expense_claim_one_correction" || message.includes("expense_claim_one_correction")
+        ? "this claim has already been corrected once; the correction is its own claim and is where any further change goes"
+        : message.includes("expense-claim-correction:")
+          ? message.slice(message.indexOf("expense-claim-correction:"))
+          : "the claim to correct does not exist in this tenant",
+    );
   }
   // 23514 is a CHECK violation; the only unnamed one on this table is `amount > 0`.
   if (e?.code === "23514" && message.includes("amount")) {

@@ -14,6 +14,10 @@ import {
   type TransferBody,
   type VisitBody,
   type WriteOffBody,
+  ExpenseClaim,
+  type ExpenseBody,
+  type ExpenseMappingBody,
+  type ExpenseReceiptBody,
 } from "@crm/client";
 import type { SyncTransport, TransportResult } from "@crm/client";
 
@@ -163,6 +167,62 @@ export class ApiTransport implements SyncTransport {
   /** Material back to a warehouse, which is also a write the ERP has to be told about. */
   async postReturn(body: ReturnBody): Promise<TransportResult> {
     return this.request("POST", "/v1/samples/returns", body);
+  }
+
+  /** An expense claim. Replayed by id on the server, so a resend lands on the same row. */
+  async postExpense(body: ExpenseBody): Promise<TransportResult> {
+    return this.request("POST", "/v1/expenses", body);
+  }
+
+  /** A receipt photo for a claim. Replayed by id, like the signature it is modelled on. */
+  async postExpenseReceipt(claimId: string, body: ExpenseReceiptBody): Promise<TransportResult> {
+    return this.request("POST", `/v1/expenses/${encodeURIComponent(claimId)}/receipt`, body);
+  }
+
+  /**
+   * Submit a claim — the one queued write here that the server does NOT replay.
+   *
+   * A resend after a lost reply finds the claim already submitted and is answered 409, which
+   * would leave the rep looking at a "refused" row for a claim that is sitting in their
+   * manager's queue. So a 409 is checked against the claim itself: if it has left draft, the
+   * first send landed and this one is reported as the success it was. Any other answer —
+   * including the claim still being a draft — is passed through as it came.
+   */
+  async postExpenseSubmit(claimId: string): Promise<TransportResult> {
+    const path = `/v1/expenses/${encodeURIComponent(claimId)}`;
+    const result = await this.request("POST", `${path}/submit`, {});
+    if (result.kind !== "status" || result.status !== 409) return result;
+    const current = await this.request("GET", path);
+    if (current.kind !== "ok") return result;
+    const claim = ExpenseClaim.safeParse(current.body);
+    return claim.success && claim.data.state !== "draft"
+      ? { kind: "ok", status: 200, body: claim.data }
+      : result;
+  }
+
+  /**
+   * A manager's decision on a claim: approve, reject, post, reimburse.
+   *
+   * NOT QUEUED, for `decideProposal`'s reason: a decision about somebody else's money made at a
+   * desk, where a queued approval landing hours later — after the claim was rejected by another
+   * supervisor — would be a decision its author no longer stands behind.
+   */
+  async decideExpense(claimId: string, verb: "approve" | "reject" | "post" | "reimburse"): Promise<TransportResult> {
+    return this.request("POST", `/v1/expenses/${encodeURIComponent(claimId)}/${verb}`, {});
+  }
+
+  /** Close a claim the ERP refused (docs/ADR-0004). Not queued, for the same reason. */
+  async withdrawExpense(claimId: string, reason: string): Promise<TransportResult> {
+    return this.request("POST", `/v1/expenses/${encodeURIComponent(claimId)}/withdraw`, { reason });
+  }
+
+  /** Set a category's ERP account — the audited path a suggestion is accepted through. */
+  async putExpenseMapping(category: string, body: ExpenseMappingBody): Promise<TransportResult> {
+    return this.request("PUT", `/v1/admin/expense-accounts/${encodeURIComponent(category)}`, body);
+  }
+
+  async deactivateExpenseMapping(category: string, reason: string): Promise<TransportResult> {
+    return this.request("DELETE", `/v1/admin/expense-accounts/${encodeURIComponent(category)}`, { reason });
   }
 
   /**

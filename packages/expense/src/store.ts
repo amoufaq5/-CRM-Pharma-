@@ -2,8 +2,11 @@ import type { PoolClient } from "pg";
 
 import { EXPENSE_CATEGORY_MAX as CATEGORY_MAX, requireAccountMapping } from "./accounts.js";
 import {
+  ClaimIdReusedError,
   ErpApprovalPendingError,
+  ExpenseAccountOutsideTerritoryError,
   ExpenseClaimNotFoundError,
+  InvalidBeneficiaryError,
   InvalidAmountError,
   InvalidCategoryError,
   InvalidCurrencyError,
@@ -62,11 +65,31 @@ export interface ExpenseClaim {
    * is set, because the ERP's `reimburse` accepts only `approved`.
    */
   readonly erp_approved_at: Date | null;
+  /**
+   * Who the spend was for (0079): the account, the healthcare professional (their ERP Contact
+   * id), and the professional's name as the rep recorded it. All null for spend that benefited
+   * nobody — a taxi, a hotel for a cycle meeting.
+   */
+  readonly erp_account_id: string | null;
+  readonly erp_contact_id: string | null;
+  readonly hcp_name: string | null;
+  /** 0080: a manager closed a claim the ERP refused. All three set together, write-once. */
+  readonly withdrawn_at: Date | null;
+  readonly withdrawn_by: string | null;
+  readonly withdrawal_reason: string | null;
+  /** 0080: the withdrawn or rejected claim this one corrects, if any. */
+  readonly corrects_claim_id: string | null;
   readonly created_at: Date;
   readonly updated_at: Date;
 }
 
 export interface CreateClaimInput {
+  /**
+   * Device-minted, like a visit's (README rule 7): a claim written on a phone with no signal is
+   * keyed before the network exists, so a resend after a dropped reply lands on the same row.
+   * Omitted, the database mints one.
+   */
+  readonly id?: string;
   readonly repProfileId: string;
   readonly crmCategory: string;
   /** Decimal string. Not a number: see `InvalidAmountError` for why 'NaN' matters here. */
@@ -75,6 +98,13 @@ export interface CreateClaimInput {
   readonly incurredOn: string;
   readonly description?: string | null;
   readonly receiptUrl?: string | null;
+  /** 0079. The account the spend related to; must be in the rep's territory on `incurredOn`. */
+  readonly erpAccountId?: string | null;
+  /** 0079. The healthcare professional it benefited — needs `hcpName` and `erpAccountId`. */
+  readonly erpContactId?: string | null;
+  readonly hcpName?: string | null;
+  /** 0080. The withdrawn or rejected claim of the same rep this one corrects. */
+  readonly correctsClaimId?: string | null;
 }
 
 /**
@@ -105,6 +135,13 @@ const CLAIM_FIELDS = [
   "rejected_by",
   "posted_at",
   "erp_approved_at",
+  "erp_account_id::text AS erp_account_id",
+  "erp_contact_id::text AS erp_contact_id",
+  "hcp_name",
+  "withdrawn_at",
+  "withdrawn_by",
+  "withdrawal_reason",
+  "corrects_claim_id",
   "created_at",
   "updated_at",
 ] as const;
@@ -119,6 +156,10 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
 /** Up to 12 integer digits and 2 decimals — the headroom `NUMERIC(14,2)` actually has. */
 const AMOUNT_RE = /^\d{1,12}(\.\d{1,2})?$/;
+/** `crm.erp_record_id`'s own shape (0002), so a malformed id is refused in a sentence. */
+const ERP_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
+/** 0079's `expense_claim_hcp_name_shape`. */
+export const HCP_NAME_MAX = 200;
 
 
 /**
@@ -147,7 +188,65 @@ function checkedInput(input: CreateClaimInput): CreateClaimInput {
   }
   if (!CURRENCY_RE.test(input.currency)) throw new InvalidCurrencyError(input.currency);
   if (!DATE_RE.test(input.incurredOn)) throw new InvalidDateError("incurredOn", input.incurredOn);
+  checkBeneficiary(input);
   return input;
+}
+
+/**
+ * Who the spend was for, checked as the three facts 0079 pairs.
+ *
+ * The database refuses every incoherent combination; this refuses it first with a sentence that
+ * says which half is missing, because the person who can fix it is the rep holding the form.
+ */
+function checkBeneficiary(input: CreateClaimInput): void {
+  const account = input.erpAccountId ?? null;
+  const contact = input.erpContactId ?? null;
+  const name = input.hcpName ?? null;
+  if (account !== null && !ERP_ID_RE.test(account)) {
+    throw new InvalidBeneficiaryError(`${JSON.stringify(account)} is not an ERP account id`);
+  }
+  if (contact !== null && !ERP_ID_RE.test(contact)) {
+    throw new InvalidBeneficiaryError(`${JSON.stringify(contact)} is not an ERP contact id`);
+  }
+  if (name !== null && (name.length === 0 || name.length > HCP_NAME_MAX || name !== name.trim())) {
+    throw new InvalidBeneficiaryError(
+      `the healthcare professional's name must be 1-${HCP_NAME_MAX} characters with no surrounding spaces`,
+    );
+  }
+  if ((contact === null) !== (name === null)) {
+    throw new InvalidBeneficiaryError(
+      contact === null
+        ? "a healthcare professional's name was given without their ERP contact id — a transparency report groups spend by the contact, so the id is what makes the name count"
+        : "an ERP contact id was given without the healthcare professional's name — the CRM has no contact list to look the name up in, so the report would list an id nobody can read",
+    );
+  }
+  if (contact !== null && account === null) {
+    throw new InvalidBeneficiaryError(
+      "a healthcare professional is named through the account they practise at, and no account was given",
+    );
+  }
+}
+
+/** The fields a replay must match for the same id to be the same claim. */
+function sameSubstance(stored: ExpenseClaim, input: CreateClaimInput): boolean {
+  return (
+    stored.rep_profile_id === input.repProfileId &&
+    stored.crm_category === input.crmCategory &&
+    stored.amount === normaliseAmount(input.amount) &&
+    stored.currency === input.currency &&
+    stored.incurred_on === input.incurredOn &&
+    (stored.description ?? null) === (input.description ?? null) &&
+    (stored.erp_account_id ?? null) === (input.erpAccountId ?? null) &&
+    (stored.erp_contact_id ?? null) === (input.erpContactId ?? null) &&
+    (stored.hcp_name ?? null) === (input.hcpName ?? null) &&
+    (stored.corrects_claim_id ?? null) === (input.correctsClaimId ?? null)
+  );
+}
+
+/** `NUMERIC(14,2)` prints two decimals: `12` and `12.5` come back as `12.00` and `12.50`. */
+function normaliseAmount(amount: string): string {
+  const [whole = "0", fraction = ""] = amount.split(".");
+  return `${String(BigInt(whole))}.${fraction.padEnd(2, "0")}`;
 }
 
 export async function createClaim(
@@ -156,12 +255,37 @@ export async function createClaim(
   input: CreateClaimInput,
 ): Promise<ExpenseClaim> {
   const checked = checkedInput(input);
+
+  // A replay of a device-minted id is answered with the stored claim and writes nothing — the
+  // phone did not hear the first reply, which is the whole reason the id is minted there. A
+  // DIFFERENT claim under the same id is refused rather than overwritten.
+  if (checked.id !== undefined) {
+    const stored = await getClaim(tx, tenantId, checked.id);
+    if (stored !== null) {
+      if (sameSubstance(stored, checked)) return stored;
+      throw new ClaimIdReusedError(checked.id);
+    }
+  }
+
+  // The territory, in TypeScript first so the refusal names the account and the day. 0079's
+  // trigger asks the same question of the same function and is the backstop for every other
+  // writer.
+  const account = checked.erpAccountId ?? null;
+  if (account !== null) {
+    const { rows } = await tx.query<{ ok: boolean }>(
+      `SELECT crm.rep_can_see_account($1, $2, $3::date) AS ok`,
+      [checked.repProfileId, account, checked.incurredOn],
+    );
+    if (rows[0]?.ok !== true) throw new ExpenseAccountOutsideTerritoryError(account, checked.incurredOn);
+  }
+
   try {
     const { rows } = await tx.query<ExpenseClaim>(
       `INSERT INTO crm.expense_claim
-         (tenant_id, rep_profile_id, crm_category, amount, currency, incurred_on,
-          description, receipt_url)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         (id, tenant_id, rep_profile_id, crm_category, amount, currency, incurred_on,
+          description, receipt_url, erp_account_id, erp_contact_id, hcp_name, corrects_claim_id)
+       VALUES (COALESCE($13::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       ON CONFLICT (id) DO NOTHING
        RETURNING ${CLAIM_COLUMNS}`,
       [
         tenantId,
@@ -172,8 +296,20 @@ export async function createClaim(
         checked.incurredOn,
         checked.description ?? null,
         checked.receiptUrl ?? null,
+        account,
+        checked.erpContactId ?? null,
+        checked.hcpName ?? null,
+        checked.correctsClaimId ?? null,
+        checked.id ?? null,
       ],
     );
+    // Nothing returned: the id exists, but not in this tenant (RLS hid it from the read above)
+    // or a concurrent resend got there first. Re-read and decide as above.
+    if (rows[0] === undefined && checked.id !== undefined) {
+      const stored = await getClaim(tx, tenantId, checked.id);
+      if (stored !== null && sameSubstance(stored, checked)) return stored;
+      throw new ClaimIdReusedError(checked.id);
+    }
     return rows[0]!;
   } catch (err) {
     throw translateExpenseClaimError(err);

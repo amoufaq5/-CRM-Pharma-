@@ -134,3 +134,75 @@ describe("ApiTransport", () => {
     expect(await t.postVisits([])).toEqual({ kind: "ok", status: 200, body: null });
   });
 });
+
+describe("ApiTransport — expense claims (docs/ADR-0004)", () => {
+  const CLAIM = "0190a000-0000-7000-8000-0000000000c1";
+  const held = (state: string): Response =>
+    new Response(
+      JSON.stringify({
+        id: CLAIM,
+        rep_profile_id: "0190a000-0000-7000-8000-000000000001",
+        crm_category: "travel",
+        amount: "10.00",
+        currency: "AED",
+        incurred_on: "2026-12-01",
+        description: null,
+        state,
+        erp_ledger_account_code: null,
+        erp_expense_id: null,
+        submitted_at: null,
+        approved_at: null,
+        approved_by: null,
+        rejected_at: null,
+        rejected_by: null,
+        posted_at: null,
+        erp_approved_at: null,
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      }),
+      { status: 200 },
+    );
+
+  it("posts a claim, its receipt and its submission to their own routes", async () => {
+    const { impl, calls } = stubFetch([new Response("{}", { status: 201 })]);
+    const t = new ApiTransport({ baseUrl: "", accessToken: () => "t", fetchImpl: impl });
+    await t.postExpense({ id: CLAIM, crmCategory: "travel", amount: "10", currency: "AED", incurredOn: "2026-12-01" });
+    await t.postExpenseReceipt(CLAIM, { id: "r1", contentType: "image/jpeg", contentBase64: "AAAA" } as never);
+    await t.postExpenseSubmit(CLAIM);
+    expect(calls.map((c) => `${c.init?.method} ${c.url}`)).toEqual([
+      "POST /v1/expenses",
+      `POST /v1/expenses/${CLAIM}/receipt`,
+      `POST /v1/expenses/${CLAIM}/submit`,
+    ]);
+  });
+
+  it("reads a 409 on submit as delivered when the claim already left draft — a replay", async () => {
+    // The submit route answers 409 to a second submit. If the first one landed and its answer
+    // was lost, the queue must not hold a refused row for something that happened.
+    const { impl, calls } = stubFetch([problem(409, "https://crm.example/problems/conflict"), held("submitted")]);
+    const t = new ApiTransport({ baseUrl: "", accessToken: () => "t", fetchImpl: impl });
+    const result = await t.postExpenseSubmit(CLAIM);
+    expect(result.kind).toBe("ok");
+    expect(calls[1]?.url).toBe(`/v1/expenses/${CLAIM}`);
+  });
+
+  it("keeps a 409 on submit as refused while the claim is still a draft", async () => {
+    const { impl } = stubFetch([problem(409, "https://crm.example/problems/conflict"), held("draft")]);
+    const t = new ApiTransport({ baseUrl: "", accessToken: () => "t", fetchImpl: impl });
+    expect(await t.postExpenseSubmit(CLAIM)).toMatchObject({ kind: "status", status: 409 });
+  });
+
+  it("keeps a 409 on submit as refused when the claim cannot be read back", async () => {
+    const { impl } = stubFetch([problem(409, "https://crm.example/problems/conflict"), new TypeError("Failed to fetch")]);
+    const t = new ApiTransport({ baseUrl: "", accessToken: () => "t", fetchImpl: impl });
+    expect(await t.postExpenseSubmit(CLAIM)).toMatchObject({ kind: "status", status: 409 });
+  });
+
+  it("sends a withdrawal's reason, and encodes the claim id into the path", async () => {
+    const { impl, calls } = stubFetch([new Response("{}", { status: 200 })]);
+    const t = new ApiTransport({ baseUrl: "", accessToken: () => "t", fetchImpl: impl });
+    await t.withdrawExpense("a/b", "The ERP refusal stands");
+    expect(calls[0]?.url).toBe("/v1/expenses/a%2Fb/withdraw");
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ reason: "The ERP refusal stands" });
+  });
+});

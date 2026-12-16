@@ -28,8 +28,14 @@ import {
   enqueueSignature,
   enqueueTransfer,
   enqueueVisit,
+  enqueueExpense,
+  enqueueExpenseReceipt,
+  enqueueExpenseSubmit,
+  expenseSubmitKey,
+  discardExpense,
   type OutboxEntry,
 } from "./outbox.js";
+import type { ExpenseBody } from "./expenses.js";
 import type { CachedReference, ClientStore } from "./store.js";
 import { SEND_PLANS, syncOnce, type SyncTransport, type TransportResult } from "./sync.js";
 
@@ -67,6 +73,9 @@ function recordingTransport(answers: readonly TransportResult[]): SyncTransport 
   cancels: string[];
   writeOffs: WriteOffBody[];
   returns: ReturnBody[];
+  expenses: string[];
+  receipts: { claimId: string; id: string }[];
+  submits: string[];
 } {
   const batches: VisitBody[][] = [];
   const disbursementBatches: DisbursementBody[][] = [];
@@ -80,6 +89,9 @@ function recordingTransport(answers: readonly TransportResult[]): SyncTransport 
   const cancels: string[] = [];
   const writeOffs: WriteOffBody[] = [];
   const returns: ReturnBody[] = [];
+  const expenses: string[] = [];
+  const receipts: { claimId: string; id: string }[] = [];
+  const submits: string[] = [];
   const calls: string[] = [];
   let i = 0;
   const next = (): TransportResult => {
@@ -100,6 +112,9 @@ function recordingTransport(answers: readonly TransportResult[]): SyncTransport 
     cancels,
     writeOffs,
     returns,
+    expenses,
+    receipts,
+    submits,
     calls,
     postVisits: async (visits) => {
       batches.push([...visits]);
@@ -159,6 +174,21 @@ function recordingTransport(answers: readonly TransportResult[]): SyncTransport 
     postReturn: async (body) => {
       returns.push(body);
       calls.push(`return:${body.id}`);
+      return next();
+    },
+    postExpense: async (body) => {
+      expenses.push(body.id);
+      calls.push(`expense:${body.id}`);
+      return next();
+    },
+    postExpenseReceipt: async (claimId, body) => {
+      receipts.push({ claimId, id: body.id });
+      calls.push(`receipt:${body.id}`);
+      return next();
+    },
+    postExpenseSubmit: async (claimId) => {
+      submits.push(claimId);
+      calls.push(`submit:${claimId}`);
       return next();
     },
   };
@@ -1028,5 +1058,81 @@ describe("syncOnce with a return", () => {
     const report = await sync({ store, transport, now, random: () => 0.5 });
     expect(report.retrying).toEqual(["r1"]);
     expect(store.entries[0]?.state).toBe("pending");
+  });
+});
+
+describe("syncOnce with an expense claim (docs/ADR-0004)", () => {
+  const now = (): number => 10_000;
+  const created = { kind: "ok", status: 201, body: {} } as const satisfies TransportResult;
+  const CLAIM = "01995b2a-9c40-7c3a-b7e1-2f4d6a8b0e01";
+  const RECEIPT = "01995b2a-9c40-7c3a-b7e1-2f4d6a8b0e02";
+  const RETAKE = "01995b2a-9c40-7c3a-b7e1-2f4d6a8b0e03";
+  const claim: ExpenseBody = {
+    id: CLAIM,
+    crmCategory: "hcp_meal",
+    amount: "120.50",
+    currency: "AED",
+    incurredOn: "2026-11-10",
+    erpAccountId: "acct_1",
+    erpContactId: "contact_1",
+    hcpName: "Dr. Hana Saleh",
+  };
+  const photo = (id: string) => ({ id, contentType: "image/jpeg" as const, contentBase64: "AAAA" });
+
+  const whole = (): readonly OutboxEntry[] => {
+    let q = enqueueExpense([], claim, 1000, MINE);
+    q = enqueueExpenseReceipt(q, photo(RECEIPT), 1001, { ...MINE, claimOf: CLAIM });
+    return enqueueExpenseSubmit(q, 1002, { ...MINE, claimOf: CLAIM });
+  };
+
+  it("lands the claim, then its receipt, then the submit, in ONE drain", async () => {
+    const store = memoryStore(whole());
+    const transport = recordingTransport([created, created, { kind: "ok", status: 200, body: {} }]);
+    const report = await sync({ store, transport, now });
+    expect(transport.calls).toEqual([`expense:${CLAIM}`, `receipt:${RECEIPT}`, `submit:${CLAIM}`]);
+    expect(transport.receipts).toEqual([{ claimId: CLAIM, id: RECEIPT }]);
+    expect(report.accepted).toEqual([CLAIM, RECEIPT, expenseSubmitKey(CLAIM)]);
+    expect(store.entries).toEqual([]);
+  });
+
+  it("does not submit while the receipt is still on the phone", async () => {
+    const store = memoryStore(whole());
+    const transport = recordingTransport([created, { kind: "network" }]);
+    const report = await sync({ store, transport, now, random: () => 0.5 });
+    expect(transport.calls).toEqual([`expense:${CLAIM}`, `receipt:${RECEIPT}`]);
+    expect(transport.submits).toEqual([]);
+    expect(report.retrying).toEqual([RECEIPT]);
+    expect(store.entries.map((e) => e.id)).toEqual([RECEIPT, expenseSubmitKey(CLAIM)]);
+  });
+
+  it("refuses the receipt and the submit in the same pass when the claim itself is refused", async () => {
+    const store = memoryStore(whole());
+    const transport = recordingTransport([
+      { kind: "status", status: 403, problemKind: "outside_territory", detail: "not your account" },
+    ]);
+    const report = await sync({ store, transport, now });
+    expect(transport.calls).toEqual([`expense:${CLAIM}`]);
+    expect(report.rejected.map((r) => r.id).sort()).toEqual([CLAIM, RECEIPT, expenseSubmitKey(CLAIM)].sort());
+  });
+
+  it("keeps ONE unsent receipt per claim: a retake replaces the queued photo, and the submit waits for the new one", () => {
+    let q = whole();
+    q = enqueueExpenseReceipt(q, photo(RETAKE), 1003, { ...MINE, claimOf: CLAIM });
+    expect(q.filter((e) => e.kind === "expense_receipt").map((e) => e.id)).toEqual([RETAKE]);
+    const submit = q.find((e) => e.kind === "expense_submit");
+    expect(submit?.dependsOn).toEqual([CLAIM, RETAKE]);
+  });
+
+  it("sends a receipt for a claim the server already holds without waiting for anything", async () => {
+    const q = enqueueExpenseReceipt([], photo(RECEIPT), 1000, { ...MINE, claimOf: CLAIM });
+    expect(q[0]?.dependsOn).toBeUndefined();
+    const store = memoryStore(q);
+    const transport = recordingTransport([created]);
+    await sync({ store, transport, now });
+    expect(transport.calls).toEqual([`receipt:${RECEIPT}`]);
+  });
+
+  it("drops an unsent claim with everything queued for it", () => {
+    expect(discardExpense(whole(), CLAIM)).toEqual([]);
   });
 });

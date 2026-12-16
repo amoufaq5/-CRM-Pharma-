@@ -129,6 +129,11 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   expense_claim_rep_profile_id_fkey: { table: "expense_claim", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
   expense_claim_approved_by_fkey: { table: "expense_claim", column: "approved_by", parent: "rep_profile", onDelete: "RESTRICT" },
   expense_claim_rejected_by_fkey: { table: "expense_claim", column: "rejected_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  // 0080: who withdrew an ERP-refused claim, and the claim a correction restates. Both RESTRICT:
+  // the withdrawal is the audit record of a decision, and the original is evidence for the
+  // correction rather than part of it.
+  expense_claim_withdrawn_by_fkey: { table: "expense_claim", column: "withdrawn_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  expense_claim_corrects_claim_id_fkey: { table: "expense_claim", column: "corrects_claim_id", parent: "expense_claim", onDelete: "RESTRICT" },
 
   notification_recipient_rep_profile_id_fkey: { table: "notification", column: "recipient_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
   // `notification_delivery_notification_id_fkey` WAS HERE and is gone as of 0046. The
@@ -527,6 +532,22 @@ const PROBES: Readonly<Record<string, Probe>> = {
                                          erp_ledger_account_code, state, rejected_at, rejected_by)
           VALUES ($1, $2, 'travel', 10.00, 'USD', DATE '2026-01-10', '6000', 'rejected', now(), $3)`,
     params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  expense_claim_withdrawn_by_fkey: {
+    what: "an expense claim withdrawn by another tenant's rep",
+    sql: `INSERT INTO crm.expense_claim (tenant_id, rep_profile_id, crm_category, amount, currency, incurred_on,
+                                         erp_ledger_account_code, state, submitted_at, approved_at, approved_by,
+                                         posted_at, erp_expense_id, withdrawn_at, withdrawn_by, withdrawal_reason)
+          VALUES ($1, $2, 'travel', 10.00, 'USD', DATE '2026-01-10', '6000', 'withdrawn', now(), now(), $3,
+                  now(), 'rec_fk_probe', now(), $4, 'the ERP refused it and it will not be paid')`,
+    params: [TENANT_FK_B, B.rep1, B.rep2, A.rep1],
+  },
+  expense_claim_corrects_claim_id_fkey: {
+    what: "an expense claim correcting another tenant's claim",
+    sql: `INSERT INTO crm.expense_claim (tenant_id, rep_profile_id, crm_category, amount, currency, incurred_on,
+                                         corrects_claim_id)
+          VALUES ($1, $2, 'travel', 10.00, 'USD', DATE '2026-01-10', $3)`,
+    params: [TENANT_FK_B, B.rep1, A.claim],
   },
   notification_recipient_rep_profile_id_fkey: {
     what: "a notification addressed to another tenant's rep",

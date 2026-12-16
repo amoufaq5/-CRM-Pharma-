@@ -430,7 +430,23 @@ export function toProblem(err: unknown): ApiError {
     case "InvalidDateError":
     case "InvalidAccountCodeError":
     case "InvalidCategoryError":
+    // 0079/0080 (docs/ADR-0004). The request's own fields: who the spend was for, stated
+    // incompletely, and a withdrawal with no sentence.
+    case "InvalidBeneficiaryError":
+    case "InvalidWithdrawalReasonError":
       return new ApiError("validation_failed", message);
+    // 0079. The same type a visit outside the territory gets, because it is the same rule.
+    case "ExpenseAccountOutsideTerritoryError":
+      return new ApiError("outside_territory", message);
+    // 0080. The withdrawer is the claimant — the actor is wrong, not the state.
+    case "WithdrawalFourEyesViolationError":
+      return new ApiError("forbidden", message);
+    // 0080. Well-formed requests the state of the world refuses: a claim the ERP has not refused,
+    // a correction of a claim that may still be paid, and a reused device-minted id.
+    case "NotRefusedInErpError":
+    case "CorrectionNotAllowedError":
+    case "ClaimIdReusedError":
+      return new ApiError("conflict", message);
 
     // Attachments (0033, @crm/storage). A signature is a doctor's biometric-adjacent
     // personal data and a receipt may be commercially sensitive, so "missing" and "not
