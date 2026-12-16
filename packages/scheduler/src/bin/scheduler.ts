@@ -3,6 +3,8 @@ import { Pool } from "pg";
 import { ErpClient, type FetchLike } from "@crm/acl";
 import { erpStockMovementReader } from "../stock-movements.js";
 import { buildServiceCredential } from "@crm/credential";
+import { DEFAULT_PUSH_SECRET_ENV, PushDispatcher, PushSender, parseServiceAccount } from "@crm/device";
+import { readFileSync } from "node:fs";
 import {
   EndpointProbeRunner,
   NotificationDispatcher,
@@ -36,6 +38,45 @@ function env(name: string, fallback?: string): string {
   const v = process.env[name] ?? fallback;
   if (v === undefined) throw new Error(`missing required environment variable ${name}`);
   return v;
+}
+
+/**
+ * The push sender, when an FCM credential is configured (docs/ADR-0006).
+ *
+ * `FCM_SERVICE_ACCOUNT_JSON` (the key file's contents) or `FCM_SERVICE_ACCOUNT_FILE` (a path
+ * to it, for a secret mounted as a file) is the switch; neither set means nothing is sent, and
+ * the queue is still swept — pushes expire after a day and are pruned — so phones registered
+ * against a server with no push configured do not grow a table for ever. The key is parsed HERE, at boot, so a
+ * malformed one stops the process with a sentence naming the field — never the key — instead
+ * of dead-lettering every push. `FCM_PROJECT_ID` overrides the key file's own project.
+ *
+ * The contents are held in a process-local map handed to the sender, not written back into
+ * `process.env`: the sender reads its credential by NAME, like the webhook sender, and the
+ * name it is given is the one the operator set.
+ */
+function buildPush(pool: Pool): PushDispatcher {
+  const inline = process.env[DEFAULT_PUSH_SECRET_ENV];
+  const file = process.env["FCM_SERVICE_ACCOUNT_FILE"];
+  let raw: string | undefined = inline !== undefined && inline !== "" ? inline : undefined;
+  if (raw === undefined && file !== undefined && file !== "") raw = readFileSync(file, "utf8");
+  if (raw === undefined) {
+    console.log(JSON.stringify({ ts: new Date().toISOString(), type: "push", note: "no FCM credential: pushes are queued, expired and pruned, never sent" }));
+    return new PushDispatcher({ pool, secretEnv: DEFAULT_PUSH_SECRET_ENV, sender: null });
+  }
+  const projectId = process.env["FCM_PROJECT_ID"];
+  const account = parseServiceAccount(raw, projectId !== undefined && projectId !== "" ? projectId : undefined);
+  console.log(
+    JSON.stringify({ ts: new Date().toISOString(), type: "push", project: account.projectId, client: account.clientEmail }),
+  );
+  return new PushDispatcher({
+    pool,
+    secretEnv: DEFAULT_PUSH_SECRET_ENV,
+    sender: new PushSender({
+      fetch: globalThis.fetch as unknown as NotifyFetch,
+      env: { [DEFAULT_PUSH_SECRET_ENV]: raw },
+      ...(projectId !== undefined && projectId !== "" ? { projectId } : {}),
+    }),
+  });
 }
 
 const SMTP_TRANSPORTS: readonly SmtpTransport[] = ["starttls", "implicit_tls", "plaintext"];
@@ -263,6 +304,7 @@ async function main(): Promise<void> {
     console.error(JSON.stringify({ ts: new Date().toISOString(), type: "warning", detail: line }));
   }
 
+  const push = buildPush(pool);
   const workerId = `${process.env["HOSTNAME"] ?? "local"}-${process.pid}`;
   const scheduler = new Scheduler({
     pool,
@@ -281,6 +323,7 @@ async function main(): Promise<void> {
     // variables those endpoints point at.
     notifications: new NotificationDispatcher({ pool, senders }),
     endpointProbes: new EndpointProbeRunner({ pool, probers, workerId }),
+    push,
     // The same check the boot block above ran, asked again per tenant per dispatch tick.
     // One tenant at a time rather than the whole report: the Scheduler dedupes per tenant,
     // and a report over every tenant would make one tenant's change look like everyone's.

@@ -20,6 +20,7 @@ import { capture } from "../../signature.js";
 import { actions, button, notice, section } from "../../ui/components.js";
 import { escapeHtml, text } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
+import { handOutRefusal } from "../device/hand-out-gate.js";
 import { handOutMessage } from "./custody/hand-over.js";
 import { t, th } from "./i18n.js";
 import { pad } from "./pad.js";
@@ -143,6 +144,17 @@ async function saveDisbursement(form: HTMLFormElement): Promise<void> {
   const parsed = DisbursementBody.safeParse(candidate);
   if (!parsed.success) {
     say("error", t("cannotSaveDisbursement", { issues: parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ") }));
+    render();
+    return;
+  }
+
+  // The offline policy (ADR-0006): only against this rep's confirmed stock, never above it after
+  // what is already queued, and not at all once the reference data is past the tenant's limit.
+  // Checked after the custody rule above (ADR-0005), which is about the figure on screen; this
+  // one adds the freshness of the reference data and the server's confirmed stock.
+  const offlineRefusal = await handOutRefusal(parsed.data.lotId, parsed.data.quantity);
+  if (offlineRefusal !== null) {
+    say("error", offlineRefusal);
     render();
     return;
   }

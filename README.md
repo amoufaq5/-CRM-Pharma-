@@ -26,6 +26,7 @@ cannot do (20 recorded risks; §13 is the important part).
 | `packages/visit/` | Visits and detailing lines. Offline-first, territory-scoped, immutable once final. |
 | `packages/api/` | The HTTP API. JWT auth, one error shape, territory-scoped on every read. |
 | `packages/notify/` | Notifications: the in-app inbox, HMAC-signed webhooks, the dispatcher. |
+| `packages/device/` | The phone: device registration for push, the FCM HTTP v1 sender behind notify's sender interface (no names in a push — a title and an id), the push fan-out and dispatcher, and the tenant's offline policy. docs/ADR-0006. |
 | `packages/credential/` | The ERP credential: per-tenant ERP agent keys (the default, docs/ADR-0002) and the older Ed25519 service token — signing, the JWKS, the key lifecycle, per-tenant roles. |
 | `packages/callplan/` | Cycles, call plans and adherence. Four-eyed approval, frozen once approved. |
 | `packages/sample/` | Sample and promo-material custody: lots, expiry, balances, transfers, counts, the ERP mirror. |
@@ -33,7 +34,8 @@ cannot do (20 recorded risks; §13 is the important part).
 | `packages/expense/` | Expense claims: the lifecycle, the category-to-account map, and the ERP posting. Refuses until Finance maps the category. |
 | `packages/client/` | The field client's pure layer: the wire schemas, the outbox state machine, the backoff, device-minted ids, and the classifier that decides what a refusal MEANS for a queue. No DOM, no `fetch`, no clock. |
 | `apps/field/` | The app a rep uses. A framework-free PWA in English and Arabic: IndexedDB outbox, PKCE sign-in, a canvas signature pad, a service worker for the offline shell, a hash router with one folder per area under `src/screens/`. Visits and sample disbursements, offline, with the signature the ledger commits to. Adding a screen: `apps/field/README.md`. |
-| `deploy/` | Dockerfile, Compose stack, Caddy. One image, three entrypoints, plus a `web` target that serves the app from the same origin — which is why nothing here has CORS. See [`deploy/README.md`](deploy/README.md). |
+| `apps/mobile/` | The same app on iOS and Android, in a Capacitor shell: system-browser sign-in back to a private URL scheme (PKCE), push, the camera, icons from the CrossEngin mark. Build steps: `apps/mobile/README.md`; decisions: docs/ADR-0006. |
+| `deploy/` | Dockerfile, Compose stack, Caddy. One image, three entrypoints, plus a `web` target that serves the app from the same origin — so the web app needs no CORS; the phone app's two origins are allowed by the API's deny-by-default policy (`CORS_ALLOW_NATIVE_APP`). See [`deploy/README.md`](deploy/README.md). |
 | `scripts/` | `erp-fixture.sh` (ERP stand-in), `setup-test-db.sh` (contract-test database), `verify-migration-runner.sh` (the runner, against a real Postgres), `verify-client-live.sh` (the app, in a real Chromium, taken offline), `verify-tenant-registry.sh` (every tenant with data has a registry row — needs the admin credential, because enumeration across tenants is a privileged act). |
 
 ## Running it
@@ -141,6 +143,11 @@ authorisation on its own.
 | `GET /v1/notifications/unread-count` | a real count of a real column |
 | `POST /v1/notifications/:id/read` | idempotent; keeps the first read timestamp |
 | `POST /v1/notifications/read-all` | |
+| `GET /v1/me/devices` | the caller's phones registered for push, each named by the last six characters of its token |
+| `PUT /v1/me/devices/:installationId` | register this phone's push token after sign-in; idempotent, a new token replaces the old |
+| `DELETE /v1/me/devices/:installationId` | sign-out: this phone stops receiving the caller's pushes |
+| `GET /v1/offline-policy` | how long a phone may go without a sync before it warns and before hand-outs stop |
+| `PUT /v1/admin/offline-policy` | set it (**compliance**); moving the block is four-eyed and answers 202 with the proposal |
 | `GET /v1/erp-writes/failed` | writes the ERP refused permanently — theirs |
 | `GET /v1/team/erp-writes/failed` | the team's, for a manager |
 | `POST /v1/erp-writes/:id/retry` | queue the same payload again, once the cause is fixed |

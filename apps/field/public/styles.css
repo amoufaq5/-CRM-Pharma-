@@ -249,3 +249,13 @@ fieldset.plain legend { font-size: .85rem; color: var(--muted); padding: 0; marg
 .serial-cloud { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; }
 textarea.serials-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 h3.subhead { font-size: .85rem; color: var(--muted); margin-block: .75rem .4rem; font-weight: 600; }
+
+/* ---- "last synced" (screens/device, ADR-0006) -------------------------------
+   One line on every signed-in screen, and a link to the device screen, so it is a touch target. */
+a.sync-age {
+  display: flex; align-items: center; min-block-size: var(--touch);
+  margin-block: .75rem 0; padding-block: .4rem; padding-inline: .75rem;
+  border: 1px solid var(--line); border-radius: .5rem; text-decoration: none; font-size: .85rem;
+}
+a.sync-age.warn { border-color: var(--warn); }
+a.sync-age.error { border-color: var(--bad); font-weight: 600; }

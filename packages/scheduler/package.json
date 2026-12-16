@@ -23,6 +23,7 @@
     "@crm/acl": "workspace:*",
     "@crm/credential": "workspace:*",
     "@crm/db": "workspace:*",
+    "@crm/device": "workspace:*",
     "@crm/erasure": "workspace:*",
     "@crm/expense": "workspace:*",
     "@crm/notify": "workspace:*",

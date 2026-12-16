@@ -14,6 +14,7 @@ import { authorId, mintId } from "../../../app/names.js";
 import { runtime } from "../../../app/runtime.js";
 import { state } from "../../../app/state.js";
 import { drain } from "../../../app/sync.js";
+import { handOutRefusal } from "../../device/hand-out-gate.js";
 import { formatDate, formatDecimal } from "../../../i18n/format.js";
 import { href, navigate } from "../../../router.js";
 import { render } from "../../../shell/render.js";
@@ -169,6 +170,15 @@ async function saveHandOver(form: HTMLFormElement): Promise<void> {
   });
   if (!parsed.success) {
     say("error", t("cannotSave", { issues: parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ") }));
+    render();
+    return;
+  }
+  // The offline policy (ADR-0006) holds for a controlled lot as for any other hand-out: not at
+  // all once the reference data is past the tenant's block figure, and never above the
+  // confirmed stock less what is already queued.
+  const offline = await handOutRefusal(parsed.data.lotId, parsed.data.quantity);
+  if (offline !== null) {
+    say("error", offline);
     render();
     return;
   }

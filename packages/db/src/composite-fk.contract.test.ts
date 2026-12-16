@@ -197,6 +197,12 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   // `crm.config_change`, which has its own RESTRICT above, and a tenant erasure that had to
   // delete addresses before profiles would be a third ordering constraint for nothing.
   rep_notify_address_rep_fkey: { table: "rep_notify_address", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
+  // 0090. A rep's phones, and one push to one phone. CASCADE both, for 0065's reason: a
+  // registered phone is a current fact about a person rather than an audit record, and a
+  // delivery row is part of the device it was addressed to. What was sent is on the
+  // notification, which neither reference touches.
+  push_device_rep_profile_id_fkey: { table: "push_device", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
+  push_delivery_device_id_fkey: { table: "push_delivery", column: "device_id", parent: "push_device", onDelete: "CASCADE" },
   // 0061. The generic configuration log, which names its author for EVERY table under
   // attribution rather than one. RESTRICT, like every audit child here: a configuration
   // change whose author has been deleted is a change nobody made.
@@ -285,6 +291,8 @@ interface Fixture {
   readonly obl: string;
   readonly ntf: string;
   readonly endp: string;
+  /** 0090's registered phone, the parent `crm.push_delivery` references. */
+  readonly dev: string;
   /** 0062's proposal, the parent the two logs' `proposal_id` references need. */
   readonly prop: string;
   /** An expense claim, which is what an `expense_receipt` attachment hangs off (0033). */
@@ -312,6 +320,7 @@ const fixture = (p: "a" | "b"): Fixture => ({
   obl: `${p}0000000-0000-4000-8000-000000000081`,
   ntf: `${p}0000000-0000-4000-8000-000000000091`,
   endp: `${p}0000000-0000-4000-8000-0000000000a1`,
+  dev: `${p}0000000-0000-4000-8000-0000000000e1`,
   prop: `${p}0000000-0000-4000-8000-0000000000d1`,
   claim: `${p}0000000-0000-4000-8000-0000000000b1`,
   att: `${p}0000000-0000-4000-8000-0000000000c1`,
@@ -879,6 +888,18 @@ const PROBES: Readonly<Record<string, Probe>> = {
           VALUES ($1, $2, 'fk.probe@example.com')`,
     params: [TENANT_FK_B, A.rep1],
   },
+  push_device_rep_profile_id_fkey: {
+    what: "a phone registered to another tenant's rep",
+    sql: `INSERT INTO crm.push_device (tenant_id, rep_profile_id, installation_id, platform, token)
+          VALUES ($1, $2, 'fk-probe-install', 'ios', 'fk-probe-token-0123456789')`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  push_delivery_device_id_fkey: {
+    what: "a push addressed to another tenant's phone",
+    sql: `INSERT INTO crm.push_delivery (tenant_id, notification_id, device_id, kind)
+          VALUES ($1, $2, $3, 'erp_write_failed')`,
+    params: [TENANT_FK_B, B.ntf, A.dev],
+  },
 };
 
 /** Thrown when a probe's row was NOT refused, to force the probe transaction to roll back. */
@@ -988,6 +1009,13 @@ describe("a cross-tenant reference is refused by the database", () => {
          VALUES ($1, $2, 'webhook', 'https://fk.example.test/hook', 'FK_FIXTURE_SECRET', $3,
                  'the composite-key fixture needs an endpoint to reference')`,
         [f.endp, tenant, f.rep1],
+      );
+      await tx.query(
+        // 0090. Seeded after the notification, so the fan-out trigger finds no live device
+        // and writes no delivery this fixture would then have to account for.
+        `INSERT INTO crm.push_device (id, tenant_id, rep_profile_id, installation_id, platform, token)
+         VALUES ($1, $2, $3, 'fk-fixture-install', 'android', 'fk-fixture-token-0123456789')`,
+        [f.dev, tenant, f.rep1],
       );
       await tx.query(
         // A PENDING proposal, because that is all the two logs' references need and because

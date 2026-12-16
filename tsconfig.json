@@ -51,6 +51,9 @@
     },
     {
       "path": "./packages/erasure"
+    },
+    {
+      "path": "./packages/device"
     }
   ]
 }

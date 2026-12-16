@@ -7,8 +7,9 @@
 #
 # THE ONE-ORIGIN ARRANGEMENT IS LOAD-BEARING, not tidiness. The browser downloads the app
 # from this host and calls `/v1/...` on this host, so it never makes a cross-origin
-# request — which is why neither the app nor the API has a line of CORS in it, and why
-# adding a second host for the app would need one. `scripts/verify-client-live.sh`
+# request — which is why the web app needs no CORS. The phone app is the one other origin, and
+# the API's own deny-by-default policy allows it (CORS_ALLOW_NATIVE_APP, docs/ADR-0006); Caddy
+# passes the Origin header through untouched. `scripts/verify-client-live.sh`
 # reproduces this split with a static server rather than assuming it.
 {
 	email {$ACME_EMAIL}

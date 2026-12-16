@@ -39,3 +39,17 @@ export {
   type AuthConfig,
   type RunningApi,
 } from "./server.js";
+export {
+  CORS_ALLOWED_HEADERS,
+  CORS_ALLOWED_METHODS,
+  CORS_EXPOSED_HEADERS,
+  CORS_MAX_AGE_SECONDS,
+  InvalidCorsOriginError,
+  NATIVE_APP_ORIGINS,
+  applyCors,
+  corsPolicyFromEnv,
+  decideCors,
+  normaliseOrigin,
+  type CorsDecision,
+  type CorsPolicy,
+} from "./cors.js";

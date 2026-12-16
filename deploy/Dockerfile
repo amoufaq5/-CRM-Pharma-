@@ -35,12 +35,14 @@ WORKDIR /app
 # dockerfile:1.7-labs frontend. An unstable frontend is the worse dependency.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tsconfig.json ./
 COPY apps/field/package.json           apps/field/
+COPY apps/mobile/package.json          apps/mobile/
 COPY packages/acl/package.json         packages/acl/
 COPY packages/api/package.json         packages/api/
 COPY packages/callplan/package.json    packages/callplan/
 COPY packages/client/package.json      packages/client/
 COPY packages/credential/package.json  packages/credential/
 COPY packages/db/package.json          packages/db/
+COPY packages/device/package.json      packages/device/
 COPY packages/erasure/package.json     packages/erasure/
 COPY packages/expense/package.json     packages/expense/
 COPY packages/notify/package.json      packages/notify/

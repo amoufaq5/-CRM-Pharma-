@@ -79,6 +79,13 @@ services:
       OIDC_ISSUER: ${OIDC_ISSUER}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL}
+      # CORS (docs/ADR-0006). The web app is served from this API's origin through Caddy
+      # and needs none; the PHONE APP is not — its WebView is capacitor://localhost (iOS)
+      # or https://localhost (Android). Deny-by-default: nothing is allowed until named.
+      # CORS_ALLOW_NATIVE_APP=true allows exactly those two; CORS_ALLOWED_ORIGINS adds
+      # other web origins, comma-separated, each an exact scheme://host[:port].
+      CORS_ALLOW_NATIVE_APP: ${CORS_ALLOW_NATIVE_APP:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
     command: ["node", "packages/api/dist/bin/api.js"]
     expose: ["8080"]
     healthcheck:
@@ -150,6 +157,14 @@ services:
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_CLIENT_NAME: ${SMTP_CLIENT_NAME:-}
       SMTP_TIMEOUT_MS: ${SMTP_TIMEOUT_MS:-}
+      # PUSH to the phone app (docs/ADR-0006): FCM HTTP v1, for Android and — through FCM's
+      # APNs relay — iOS. A Firebase service account's JSON key, read at boot; malformed is
+      # refused, absent means no pushes and says so. Prefer the _FILE form (a mounted
+      # secret under /run/secrets) so the private key is not in `docker inspect`.
+      # FCM_PROJECT_ID overrides the key's own project_id. Never in the repository.
+      FCM_SERVICE_ACCOUNT_FILE: ${FCM_SERVICE_ACCOUNT_FILE:-}
+      FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
       # Development-only, and ignored when a signing key is set. The process
       # REFUSES to start with it under NODE_ENV=production.
       ERP_TOKEN: ${ERP_TOKEN:-}

@@ -1,0 +1,107 @@
+import type { NotificationKind } from "@crm/notify";
+
+/**
+ * What a push SAYS, which is deliberately almost nothing.
+ *
+ * A push is carried by Google's and Apple's servers and shown on a lock screen that anybody
+ * standing next to the rep can read. The notification it announces may name a doctor, a lot
+ * number or a refused claim — so none of that travels. The push says which KIND of thing
+ * happened, in the rep's language, and the app opens the notification itself by id over the
+ * authenticated API (docs/ADR-0006).
+ *
+ * The map is TOTAL over `NotificationKind`: adding a kind without a title here is a compile
+ * error, not a push that falls back to a generic sentence nobody chose. The generic sentence
+ * exists only for a kind this binary has never heard of — a newer server writing a row an
+ * older scheduler drains.
+ */
+export const PUSH_LOCALES = ["en", "ar"] as const;
+export type PushLocale = (typeof PUSH_LOCALES)[number];
+
+export interface PushText {
+  readonly title: string;
+  readonly body: string;
+}
+
+const BODY: Readonly<Record<PushLocale, string>> = {
+  en: "Open the CRM to read it.",
+  ar: "افتح نظام إدارة علاقات العملاء لقراءته.",
+};
+
+export const PUSH_TITLES: Readonly<Record<NotificationKind, Readonly<Record<PushLocale, string>>>> = {
+  disposal_obligation_raised: {
+    en: "Stock in your bag needs disposing of",
+    ar: "مخزون في حقيبتك يجب التخلص منه",
+  },
+  disposal_obligation_overdue: {
+    en: "A disposal is overdue",
+    ar: "عملية تخلص متأخرة عن موعدها",
+  },
+  call_plan_submitted: {
+    en: "A call plan is waiting for your approval",
+    ar: "خطة زيارات بانتظار موافقتك",
+  },
+  call_plan_approved: {
+    en: "Your call plan was approved",
+    ar: "تمت الموافقة على خطة زياراتك",
+  },
+  call_plan_returned: {
+    en: "Your call plan was returned",
+    ar: "أُعيدت إليك خطة زياراتك",
+  },
+  sample_transfer_awaiting_acceptance: {
+    en: "Samples are waiting for you to accept",
+    ar: "عينات بانتظار قبولك",
+  },
+  sample_transfer_recalled: {
+    en: "A sample transfer was recalled",
+    ar: "تم استرداد تحويل عينات",
+  },
+  erp_write_failed: {
+    en: "Something you recorded did not reach the ERP",
+    ar: "لم يصل أمر سجّلته إلى نظام تخطيط الموارد",
+  },
+  expense_post_blocked: {
+    en: "An expense claim needs attention",
+    ar: "مطالبة مصروفات تحتاج إلى متابعة",
+  },
+  config_change_awaiting_approval: {
+    en: "A change is waiting for your approval",
+    ar: "تغيير بانتظار موافقتك",
+  },
+  config_change_approval_overdue: {
+    en: "An approval is overdue",
+    ar: "موافقة متأخرة عن موعدها",
+  },
+  referential_orphans_found: {
+    en: "A data check found a problem",
+    ar: "عثر فحص البيانات على مشكلة",
+  },
+  // The three sample-custody kinds (0082, 0084; ADR-0005).
+  sample_issue_awaiting_receipt: {
+    en: "Samples were issued to you to confirm",
+    ar: "صُرفت لك عينات بانتظار تأكيدك",
+  },
+  sample_issue_disputed: {
+    en: "A sample delivery was reported as wrong",
+    ar: "أُبلغ عن خطأ في تسليم عينات",
+  },
+  sample_reconciliation_difference: {
+    en: "A sample stock check found a difference",
+    ar: "وجد فحص مخزون العينات فرقًا",
+  },
+};
+
+const GENERIC: Readonly<Record<PushLocale, string>> = {
+  en: "You have a new notification",
+  ar: "لديك إشعار جديد",
+};
+
+export function isPushLocale(value: unknown): value is PushLocale {
+  return value === "en" || value === "ar";
+}
+
+/** The title and body for a kind, in the device's language. Never anything from the signal. */
+export function pushText(kind: string, locale: PushLocale): PushText {
+  const titles = (PUSH_TITLES as Readonly<Record<string, Readonly<Record<PushLocale, string>>>>)[kind];
+  return { title: titles?.[locale] ?? GENERIC[locale], body: BODY[locale] };
+}

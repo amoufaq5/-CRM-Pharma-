@@ -100,7 +100,17 @@ describe("the CRM's ERP isolation rule", () => {
     const apiKey = all.filter((s) => /["'`]x-api-key["'`]/i.test(code(s.text))).map((s) => s.file);
     expect(apiKey).toEqual(["packages/acl/src/client.ts"]);
     const bearer = all.filter((s) => /`Bearer \$\{/.test(code(s.text))).map((s) => s.file);
-    expect(bearer).toEqual(["packages/acl/src/client.ts"]);
+    // ONE OTHER BEARER, AND IT IS NOT AN ERP CREDENTIAL. 0090's push sender presents a short-
+    // lived Google OAuth access token to FCM, minted from the deployment's own service-account
+    // key, and the token can authorise nothing but sending a push. It is listed by name rather
+    // than the pattern being loosened, and pinned below to Google's host, so a second bearer
+    // aimed anywhere else still fails here.
+    expect(bearer.sort()).toEqual(["packages/acl/src/client.ts", "packages/device/src/fcm.ts"]);
+    const fcm = all.find((s) => s.file === "packages/device/src/fcm.ts");
+    expect(fcm?.text, "the push sender's bearer must go to Google and nowhere else").toContain(
+      "https://fcm.googleapis.com",
+    );
+    expect(code(fcm?.text ?? "")).not.toMatch(/\bErpClient\b|ERP_AGENT_KEYS|\bERP_TOKEN\b/);
   });
 
   /** The compose service blocks, by name, as text: enough for `environment:` keys. */

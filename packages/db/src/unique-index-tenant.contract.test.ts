@@ -282,6 +282,10 @@ describe("every unique index on a tenant-scoped table (0035, 0032, 0043)", () =>
       "uq_call_plan_live",
       "uq_disposal_obligation_live",
       "uq_notification_endpoint_probe_outstanding",
+      // 0090: one live registration per token and per (rep, installation). Both carry
+      // `tenant_id` in the key; the predicate is the revocation state only.
+      "uq_push_device_live_installation",
+      "uq_push_device_live_token",
       "uq_sample_count_one_open",
       // 0082 (ADR-0005): one discrepancy report per issue, and one receipt per issue.
       "uq_sample_issue_discrepancy",

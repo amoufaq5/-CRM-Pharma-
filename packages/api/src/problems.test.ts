@@ -8,6 +8,7 @@ import * as acl from "@crm/acl";
 import * as callplan from "@crm/callplan";
 import * as credential from "@crm/credential";
 import * as db from "@crm/db";
+import * as device from "@crm/device";
 import * as expense from "@crm/expense";
 import * as notify from "@crm/notify";
 import * as relay from "@crm/relay";
@@ -55,6 +56,9 @@ describe("toProblem covers every domain error", () => {
     ["@crm/callplan", callplan as unknown as Record<string, unknown>],
     ["@crm/credential", credential as unknown as Record<string, unknown>],
     ["@crm/db", db as unknown as Record<string, unknown>],
+    // 0090/0091. The phone routes register and revoke devices and read and write the offline
+    // policy; the push sender itself runs in the scheduler.
+    ["@crm/device", device as unknown as Record<string, unknown>],
     ["@crm/expense", expense as unknown as Record<string, unknown>],
     ["@crm/notify", notify as unknown as Record<string, unknown>],
     ["@crm/relay", relay as unknown as Record<string, unknown>],
@@ -120,6 +124,15 @@ describe("toProblem covers every domain error", () => {
    * remedy for a class the probe cannot construct — see `PROBE_ARGS`.
    */
   const DELIBERATELY_INTERNAL: Readonly<Record<string, string>> = {
+    // 0090, @crm/device's two push errors. Both happen in the SCHEDULER while sending a push:
+    // a service-account key the deployment supplied that does not parse, and Google refusing
+    // the OAuth exchange. No route reaches either — the API's imports from this package are
+    // the device registry and the offline policy — and a misconfigured credential is an
+    // operator's problem, so a status for a caller would be a status for nobody.
+    InvalidServiceAccountError:
+      "the scheduler failing to parse the FCM service-account key it was given; no request reaches it",
+    FcmAuthError:
+      "the scheduler's OAuth exchange with Google for a push; reported per delivery, never to a caller",
     // 0066. `@crm/sync` joined AUDITED when a route started reading the integrity check's
     // findings. `CoercionError` happens inside the SCHEDULER, mid-refresh, where a record whose
     // ERP value will not coerce into a typed column (rule 4) is reported as a `RejectedRecord` in

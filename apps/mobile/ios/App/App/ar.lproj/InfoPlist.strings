@@ -1,0 +1,4 @@
+/* Arabic permission prompts. The app's own interface is localised in the web bundle. */
+"NSCameraUsageDescription" = "تُستخدم الكاميرا لتصوير الإيصالات والتوقيعات التي ترفقها بسجل.";
+"NSPhotoLibraryUsageDescription" = "اختر صورة إيصال أو توقيع لإرفاقها بسجل.";
+"NSPhotoLibraryAddUsageDescription" = "احفظ صورة التقطتها لإيصال أو توقيع.";

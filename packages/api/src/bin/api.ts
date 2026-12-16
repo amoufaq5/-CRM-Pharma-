@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Pool } from "pg";
+import { corsPolicyFromEnv } from "../cors.js";
 import { JwksCache } from "../jwt.js";
 import { startApi } from "../server.js";
 
@@ -19,8 +20,13 @@ async function main(): Promise<void> {
     max: Number(process.env["PG_POOL_MAX"] ?? "10"),
   });
 
+  // Read before anything listens: a mistyped origin is refused at startup, not discovered as an
+  // app that cannot reach the API.
+  const cors = corsPolicyFromEnv(process.env);
+
   const api = await startApi({
     pool,
+    cors,
     port: Number(process.env["PORT"] ?? "8080"),
     auth: {
       issuer: env("OIDC_ISSUER"),
@@ -46,7 +52,9 @@ async function main(): Promise<void> {
       ),
   });
 
-  console.log(JSON.stringify({ ts: new Date().toISOString(), type: "listening", port: api.port }));
+  console.log(
+    JSON.stringify({ ts: new Date().toISOString(), type: "listening", port: api.port, corsOrigins: [...cors.origins] }),
+  );
 
   let shuttingDown = false;
   const shutdown = (signal: string): void => {

@@ -12,9 +12,9 @@ import { z } from "zod";
  *   3. `""`, same origin.
  *
  * Same origin is the deployed web arrangement: Caddy serves this app and proxies `/v1` to the
- * API, which is why this client needs no CORS on the API and the API has none. A different
- * origin (a packaged app) is supported by this client and NOT yet by the API — it would need
- * CORS for that origin, which is the API's decision to make when a native shell exists.
+ * API, so the web app needs no CORS. The packaged app (`apps/mobile`) is a different origin —
+ * `capacitor://localhost` on iOS, `https://localhost` on Android — and the API allows exactly
+ * those when `CORS_ALLOW_NATIVE_APP=true` (ADR-0006).
  */
 export const FieldConfig = z.object({
   apiBaseUrl: z.string(),
@@ -23,6 +23,12 @@ export const FieldConfig = z.object({
     clientId: z.string(),
     scope: z.string(),
     audience: z.string().optional(),
+    /**
+     * The redirect the NATIVE app registers with the identity provider: a private-use scheme,
+     * `com.crossengin.crm:/oauth/callback` by default (RFC 8252; ADR-0006). The web app ignores
+     * it and redirects to its own page. Written by `apps/mobile/scripts/build-web.mjs`.
+     */
+    nativeRedirectUri: z.string().optional(),
   }),
 });
 export type FieldConfig = z.infer<typeof FieldConfig>;

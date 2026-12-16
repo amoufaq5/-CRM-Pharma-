@@ -16,8 +16,15 @@ downloads cannot drift from the API they call.
 
 **One origin is load-bearing, not tidiness.** The app is served from this host and calls
 `/v1/...` on this host, so the browser never makes a cross-origin request — which is why
-neither the app nor the API contains a line of CORS. Serving the app from a second host
-would need one.
+the web app needs no CORS. The **phone app** (`apps/mobile`, docs/ADR-0006) is a different
+origin — `capacitor://localhost` on iOS, `https://localhost` on Android — so the API carries a
+deny-by-default CORS policy that allows exactly those when `CORS_ALLOW_NATIVE_APP=true`, plus
+any web origins named in `CORS_ALLOWED_ORIGINS`. With neither set, every cross-origin request
+is refused, which is the web deployment's behaviour unchanged.
+
+**Push to phones** is the scheduler's: `FCM_SERVICE_ACCOUNT_FILE` (preferred, a mounted secret)
+or `FCM_SERVICE_ACCOUNT_JSON`, a Firebase service account's key with the *Firebase Cloud
+Messaging API Admin* role. Absent, nothing is pushed and the scheduler says so at boot.
 
 > **Status.** The stack **has been built and run** — image, migrations, api,
 > scheduler, and a real Postgres — and that is new as of 2026-10-07. Everything in
