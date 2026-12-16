@@ -4574,3 +4574,30 @@ any credential, and an owner decision (ADR-0002, "Known defect").
 
 **Not proven here.** The older service-token gate (not re-run). The ERP's confined database role.
 More than one tenant or scheduler. The `update` path through a proposal (unit-tested only).
+
+## 2026-12-16 (later): a person approves each expense claim in the ERP (docs/ADR-0003)
+
+The finding above is closed. The CRM now creates the `Expense` in `draft`, and the `expense_post`
+job asks for `submit` and then `approve`, each only after the previous one executed, each a
+request a person approves. `scripts/verify-live-erp.sh` section H drives a real CRM claim through
+it with the CRM's own store, sweep and progression; only the ERP people's approvals are done by
+the driver.
+
+Run against CrossEngin `e1884c4` (its source is identical to `1dcc386` apart from one deleted
+stray file; dist built from `cb87a3c`). The agent now holds `controller` as well, so it may ask
+for `approve`; `packages/acl/schema/baseline.json` was recaptured, and the only change is the
+agent's role list in the `viewer` block. A second ERP person (`controller` + `ap_clerk`) is
+provisioned beside the `erp_admin` one.
+
+| | default | `LIVE_SEGREGATION_OF_DUTIES=1` |
+|---|---|---|
+| driver checks | **47, 0 failures** | **52, 0 failures** |
+| the sweep posts the claim | create queued with `state = draft` | same |
+| while the create waits | claim reads `waiting_for_erp_approval` / `create`; nothing more filed; reimburse refused `ErpApprovalPendingError` | same |
+| person 1 approves the create | ERP `Expense` in `draft`; row `delivered` (`read_back`) | same |
+| next pass | files `submit` and not `approve` | same |
+| person approval #1 (submit) | ERP `submitted`; next pass files `approve` | same |
+| person approval #2 (approve) | person 1 approves; ERP `approved` | person 1 (the creator) approves: HTTP 200, proposal fails `422 maker_cannot_approve`; row dead with "a second person must approve"; claim `refused_in_erp`, `secondPersonRequired: true`; manager told "needs a second approver"; row revived → one fresh request; **person 2** approves; ERP `approved` |
+| next pass | `erp_approved_at` recorded | same |
+| repeated sweeps and passes | one row per step, one ERP `Expense` | same |
+| reimburse | a request; person 1 approves; ERP `reimbursed`, `person_approved` | a request; person 2 approves; ERP `reimbursed` |

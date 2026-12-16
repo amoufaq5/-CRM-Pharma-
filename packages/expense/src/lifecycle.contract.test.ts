@@ -63,7 +63,9 @@ const RESTING: Readonly<Record<ExpenseClaimState, Readonly<Record<string, string
   const approved = { ...submitted, approved_at: AT, approved_by: MGR };
   const rejected = { ...submitted, rejected_at: AT, rejected_by: MGR };
   const posted = { ...approved, posted_at: AT, erp_expense_id: ERP_ID };
-  return { draft, submitted, approved, rejected, posted, reimbursed: { ...posted } };
+  // `reimbursed` also carries `erp_approved_at` since 0078: the ERP reimburses only a record a
+  // person there has approved, so the CRM may not call a claim reimbursed before it saw that.
+  return { draft, submitted, approved, rejected, posted, reimbursed: { ...posted, erp_approved_at: AT } };
 })();
 
 /** `SET` fragments for the columns `to` needs and `from` did not have. */
@@ -569,6 +571,7 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
       "posted_at",
       "erp_expense_id",
       "erp_journal_entry_id",
+      "erp_approved_at",
     ];
 
     it("is the list the database itself publishes", async () => {
@@ -592,6 +595,7 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
       ["posted", "submitted_at", "2020-01-01T00:00:00.000Z"],
       ["posted", "posted_at", "2020-01-01T00:00:00.000Z"],
       ["posted", "erp_expense_id", "rec_somewhere_else"],
+      ["reimbursed", "erp_approved_at", "2020-01-01T00:00:00.000Z"],
       ["rejected", "rejected_by", REP],
       ["rejected", "rejected_at", "2020-01-01T00:00:00.000Z"],
     ] as const) {
@@ -611,7 +615,7 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
 
     /**
      * `approved_by = <the claimant>` on an already-approved claim is the one re-pointing
-     * `expense_claim_four_eyes` WOULD have caught, and it is the only one of the seven. Both
+     * `expense_claim_four_eyes` WOULD have caught, and it is the only one of the eight. Both
      * refusals are correct; which one speaks matters, because a BEFORE trigger runs ahead of
      * a CHECK and the write-once sentence is the one that explains what the writer did wrong.
      */
@@ -665,6 +669,11 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
       await inTenant(async (tx) => {
         seen.push((await postClaim(tx, TENANT, id, new Date())).claim.state);
       });
+      // What the `expense_post` sweep records once a person in the ERP has approved the
+      // record (0078, docs/ADR-0003). `erp-approval.contract.test.ts` drives that for real.
+      await inTenant((tx) =>
+        tx.query("UPDATE crm.expense_claim SET erp_approved_at = now() WHERE tenant_id = $1 AND id = $2", [TENANT, id]),
+      );
       await inTenant(async (tx) => {
         seen.push((await reimburseClaim(tx, TENANT, id)).claim.state);
       });

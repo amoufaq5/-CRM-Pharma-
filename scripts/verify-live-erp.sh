@@ -23,7 +23,9 @@
 #   7    checks the committed schema baseline against what this ERP serves to the agent
 #   8    drives the shipped CRM dist at it (scripts/live-erp/drive-agent.mjs): the credential
 #        built from ERP_AGENT_KEYS_FILE, the identity check, every read, the isolation rule on
-#        the wire, the proposal flow for creates and transitions, a grant, a suspension
+#        the wire, the proposal flow for creates and transitions, a grant, an expense claim
+#        taken from draft to approved in the ERP by person approvals and then reimbursed
+#        (docs/ADR-0003; with LIVE_SEGREGATION_OF_DUTIES=1, by a second person), a suspension
 #   9    starts the scheduler BINARY with only ERP_AGENT_KEYS_FILE and checks what it logs
 #   10-11 the retention vocabulary against the ERP's source, and the checkout untouched
 #
@@ -57,11 +59,17 @@ ERP_JWT_AUDIENCE="crossengin-operate"
 # different key: the point of §8's isolation check is that the ERP trusts none of it.
 CRM_OIDC_ISSUER="https://idp.crm.test"
 CRM_OIDC_AUDIENCE="crm-api"
-# The CRM agent's ERP roles. Read-only by default, plus the two roles whose writes the CRM
-# asks for (StockMovement.create, Expense.create). Never an administrator: the fence in
+# The CRM agent's ERP roles. Read-only by default, plus the roles whose writes the CRM asks for:
+# warehouse_clerk (StockMovement.create), erp_accountant (Expense create, submit, reimburse) and
+# controller (Expense approve — the agent may only ASK for what its own roles permit, and a
+# person approves it; docs/ADR-0003). Never an administrator: the fence in
 # packages/db/src/erp-isolation.contract.test.ts refuses a script that defaults to one.
 AGENT_PRIMARY_ROLE="${LIVE_AGENT_PRIMARY_ROLE:-erp_viewer}"
-AGENT_SECONDARY_ROLES="${LIVE_AGENT_SECONDARY_ROLES:-warehouse_clerk erp_accountant}"
+AGENT_SECONDARY_ROLES="${LIVE_AGENT_SECONDARY_ROLES:-warehouse_clerk erp_accountant controller}"
+# LIVE_SEGREGATION_OF_DUTIES=1 boots the ERP with --segregation-of-duties, under which the person
+# who created an ERP record may not approve it, so a second person must (docs/ADR-0003). The
+# shipped compose does not pass it; run the gate both ways.
+SOD="${LIVE_SEGREGATION_OF_DUTIES:-0}"
 CRM_PGUSER="${CRM_PGUSER:-crm_app}"
 CRM_PGPASSWORD="${CRM_PGPASSWORD:-crm_app}"
 
@@ -185,6 +193,10 @@ SHIPPED_FLAGS=(
   --read-state-routes --read-state-role erp_admin --read-state-role platform_admin --read-state-role controller
   --tenant-status-gate --checkpoints --integrity-proof
 )
+if [ "$SOD" = "1" ]; then
+  SHIPPED_FLAGS+=(--segregation-of-duties)
+  echo "    note: --segregation-of-duties is ON for this run (not in the shipped compose)"
+fi
 
 # The arrangement the older gate depended on, refused by the ERP that ships.
 set +e
@@ -242,6 +254,27 @@ jq -n --arg t "$TENANT" --arg e "$ADMIN_EMAIL" --arg pw "$ADMIN_PASSWORD" '{tena
   || fail "the administrator could not log in"
 ( umask 077; field "$WORK/login.json" '.token' > "$WORK/admin.session" )
 ok "an erp_admin person exists, with a password, and logged in through /v1/auth/token"
+
+# A SECOND person, for the ERP's segregation of duties: `controller` may approve an Expense and
+# `ap_clerk` may reimburse one, so this person can do both where the record's creator may not.
+APPROVER_EMAIL="erp-approver@crm-live.test"
+APPROVER_PASSWORD="$(openssl rand -base64 24)"
+boot -X POST "$ERP_BASE_URL/v1/platform/users" \
+  -d "{\"user\":{\"email\":\"$APPROVER_EMAIL\",\"displayName\":\"ERP Approver\"}}" > "$WORK/approver.json" \
+  || fail "could not create the second ERP person"
+APPROVER_ID="$(field "$WORK/approver.json" '.user.id // .id')"
+boot -X POST "$ERP_BASE_URL/v1/platform/tenants/$TENANT/members" \
+  -d "{\"userId\":\"$APPROVER_ID\",\"primaryRole\":\"controller\",\"secondaryRoles\":[\"ap_clerk\"],\"status\":\"active\"}" \
+  > /dev/null || fail "could not grant the second person a membership"
+jq -n --arg id "$APPROVER_ID" --arg pw "$APPROVER_PASSWORD" '{confirmUserId:$id, password:$pw}' \
+  | boot -X POST "$ERP_BASE_URL/v1/platform/users/$APPROVER_ID/credential" -d @- > /dev/null \
+  || fail "could not set the second person's password"
+jq -n --arg t "$TENANT" --arg e "$APPROVER_EMAIL" --arg pw "$APPROVER_PASSWORD" '{tenant:$t, email:$e, password:$pw}' \
+  | curl -fsS -H 'content-type: application/json' -X POST "$ERP_BASE_URL/v1/auth/token" -d @- > "$WORK/approver-login.json" \
+  || fail "the second person could not log in"
+( umask 077; field "$WORK/approver-login.json" '.token' > "$WORK/approver.session" )
+rm -f "$WORK/approver-login.json"
+ok "and a second person (controller + ap_clerk), who can approve and reimburse an Expense"
 
 admin() { curl -sS -H "authorization: Bearer $(cat "$WORK/admin.session")" -H "x-tenant-id: $TENANT" \
             -H 'content-type: application/json' "$@"; }
@@ -322,7 +355,8 @@ REP_TOKEN="$(LIVE_IDP_PEM="$WORK/idp.pem" LIVE_OIDC_ISSUER="$CRM_OIDC_ISSUER" LI
     ERP_BASE_URL="$ERP_BASE_URL" LIVE_TENANT_ID="$TENANT" LIVE_AGENT_ID="$AGENT_ID" \
     ERP_AGENT_KEYS_FILE="$WORK/agent.key" LIVE_ADMIN_SESSION_FILE="$WORK/admin.session" \
     LIVE_ADMIN_AGENT_KEY_FILE="$WORK/admin-agent.key" LIVE_REP_TOKEN="$REP_TOKEN" \
-    LIVE_AGENT_PRIMARY_ROLE="$AGENT_PRIMARY_ROLE" \
+    LIVE_AGENT_PRIMARY_ROLE="$AGENT_PRIMARY_ROLE" LIVE_APPROVER_SESSION_FILE="$WORK/approver.session" \
+    LIVE_SEGREGATION_OF_DUTIES="$SOD" \
     PGHOST="$PGHOST" PGDATABASE="$CRM_DB" CRM_PGUSER="$CRM_PGUSER" CRM_PGPASSWORD="$CRM_PGPASSWORD" \
     node "$ROOT/scripts/live-erp/drive-agent.mjs" ) | tee "$WORK/drive.out" \
   || fail "the agent driver reported failures"
@@ -396,4 +430,4 @@ diff -q "$WORK/erp-before.txt" "$WORK/erp-after.txt" >/dev/null \
 ok "not one file under $ERP_DIR changed (CrossEngin $(echo "$ERP_HEAD" | cut -c1-12))"
 
 echo
-ok "$LIB_CHECKS driver checks and every shell check passed against the shipped ERP, as an agent"
+ok "$LIB_CHECKS driver checks and every shell check passed against the shipped ERP, as an agent$([ "$SOD" = "1" ] && echo " (with --segregation-of-duties)")"

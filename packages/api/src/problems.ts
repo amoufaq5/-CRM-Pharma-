@@ -421,6 +421,9 @@ export function toProblem(err: unknown): ApiError {
     // definitively, and a 503 would invite exactly the retry that cannot work. The message
     // names the outbox row and the route that re-queues it, so it travels intact.
     case "ErpWriteDeadLetteredError":
+    // Posted, and a person in the ERP has not approved the record yet (docs/ADR-0003). A
+    // conflict with the state of the world, which the message names the route to inspect.
+    case "ErpApprovalPendingError":
       return new ApiError("conflict", message);
     case "InvalidAmountError":
     case "InvalidCurrencyError":

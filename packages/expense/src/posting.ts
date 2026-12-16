@@ -90,6 +90,9 @@ export const ERP_EXPENSE_CATEGORIES = [
 export type ErpExpenseCategory = (typeof ERP_EXPENSE_CATEGORIES)[number];
 
 export const ERP_EXPENSE_ENTITY = "Expense";
+
+/** `EXPENSE_LIFECYCLE_WORKFLOW.initialState` in pack-erp-core: the only state a create may name. */
+export const ERP_EXPENSE_INITIAL_STATE = "draft";
 export const EXPENSE_SOURCE_TABLE = "crm.expense_claim";
 
 /**
@@ -151,9 +154,20 @@ export interface ErpExpenseCreate {
   readonly payload: ErpExpenseCreatePayload;
 }
 
+/**
+ * The ERP `Expense` transitions the CRM drives, in the order it drives them.
+ *
+ * `submit` and `approve` take a record the CRM created in `draft` to `approved`
+ * (docs/ADR-0003); `reimburse` is the later, separate act of paying it. All three are
+ * transitions, so for an agent credential each one is a proposal a person approves in the
+ * ERP — the agent may never fire a transition on its own (CrossEngin ADR-0501).
+ */
+export const ERP_EXPENSE_TRANSITIONS = ["submit", "approve", "reimburse"] as const;
+export type ErpExpenseTransitionName = (typeof ERP_EXPENSE_TRANSITIONS)[number];
+
 export interface ErpExpenseTransition {
   readonly entity: typeof ERP_EXPENSE_ENTITY;
-  readonly operation: "transition:reimburse";
+  readonly operation: `transition:${ErpExpenseTransitionName}`;
   readonly targetRecordId: string;
   readonly payload: Readonly<Record<string, unknown>>;
 }
@@ -234,25 +248,39 @@ export function buildExpenseCreate(
       amount: erpDecimal("amount", claim.amount),
       currency: claim.currency,
       incurred_on: claim.incurred_on,
-      state: "approved",
+      // The ERP lifecycle's INITIAL state, and nothing else. The ERP refuses a create that
+      // lands anywhere but the initial state (`lifecycle_state_not_initial`, CrossEngin
+      // ADR-0419) whoever sends it — this payload used to say `approved`, which every create
+      // since that ERP change dead-lettered on. `approved` is reached by `submit` then
+      // `approve`, each a transition a person approves (`erp-approval.ts`).
+      state: ERP_EXPENSE_INITIAL_STATE,
       description: expenseDescription(claim),
     },
   };
 }
 
 /**
- * The `reimburse` transition for an already-created `Expense`.
+ * One transition on an already-created `Expense`, with an empty body.
  *
- * `approved → reimbursed` in the ERP's `Expense` lifecycle, which is why the create above
- * lands in `approved`: it is the only `from` state `reimburse` accepts.
+ * The ERP's `Expense` lifecycle is `draft --submit--> submitted --approve--> approved
+ * --reimburse--> reimbursed` (pack-erp-core). `reimburse` accepts only `approved`, which is
+ * why the CRM does not offer it until `erp-approval.ts` has seen the `approve` executed.
  */
-export function buildExpenseReimburse(erpExpenseId: string): ErpExpenseTransition {
+export function buildExpenseTransition(
+  erpExpenseId: string,
+  name: ErpExpenseTransitionName,
+): ErpExpenseTransition {
   return {
     entity: ERP_EXPENSE_ENTITY,
-    operation: "transition:reimburse",
+    operation: `transition:${name}`,
     targetRecordId: erpExpenseId,
     payload: {},
   };
+}
+
+/** The `reimburse` transition: `approved → reimbursed`. */
+export function buildExpenseReimburse(erpExpenseId: string): ErpExpenseTransition {
+  return buildExpenseTransition(erpExpenseId, "reimburse");
 }
 
 /**
@@ -336,6 +364,16 @@ export async function enqueueExpenseCreate(
  * transition would be terminal in the CRM — `reimbursed` has no outgoing transition — with
  * the ERP's `Expense` left in `approved` forever and no job that would ever notice.
  */
+export async function enqueueExpenseTransition(
+  tx: PoolClient,
+  tenantId: string,
+  claimId: string,
+  erpExpenseId: string,
+  name: ErpExpenseTransitionName,
+): Promise<boolean> {
+  return enqueueClaimWrite(tx, tenantId, claimId, buildExpenseTransition(erpExpenseId, name));
+}
+
 export async function enqueueExpenseReimburse(
   tx: PoolClient,
   tenantId: string,

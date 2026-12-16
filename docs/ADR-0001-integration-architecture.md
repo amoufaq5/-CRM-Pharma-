@@ -7,7 +7,7 @@
 | **Authors** | amoufaq5 (with AI assistance) |
 | **Reviewers** | amoufaq5 |
 | **Supersedes** | _N/A_ |
-| **Superseded by** | in part (item 10's CRM → ERP credential): `docs/ADR-0002-the-crm-is-an-erp-agent.md` |
+| **Superseded by** | in part: item 10's CRM → ERP credential by `docs/ADR-0002-the-crm-is-an-erp-agent.md`; item 11's "create the `Expense` already approved" by `docs/ADR-0003-a-person-approves-the-expense-in-the-erp.md` |
 | **Related** | `docs/ERP_INTEGRATION_REPORT.md`; CrossEngin ADR-0002 (Multi-Tenancy Model, *Proposed*), ADR-0078 (operate-runtime serving), ADR-0279 (tenant-scope audit), ADR-0283 (emitter reconciliation) |
 
 ## Context

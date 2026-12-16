@@ -279,7 +279,7 @@ async function blockedOutcome(
  * The dedup key takes no date and no attempt count. The sweep runs every five minutes and
  * has to tell somebody once, not 288 times a day.
  */
-function blockedDetail(
+export function blockedDetail(
   claim: ExpenseClaim,
   dedupKey: string,
   extra: Readonly<Record<string, unknown>> = {},

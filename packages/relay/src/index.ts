@@ -41,6 +41,7 @@ export {
   type OutboxState,
 } from "./store.js";
 export {
+  EXECUTION_REFUSAL_HINTS,
   agentApprovalOperation,
   findRowProposal,
   proposalMarker,

@@ -148,6 +148,45 @@ describe("a write the ERP says a person must do", () => {
     expect(outcome.reason).toMatch(/409 invalid_transition/);
   });
 
+  /**
+   * The ERP's segregation of duties (CrossEngin ADR-0421/0433): the person who created the
+   * record approved its `approve`, and the ERP refused. Nothing about the write is wrong, so
+   * the reason has to say what to do — a different person approves the request a retry files
+   * (docs/ADR-0003) — or the reader goes looking for an error in the claim.
+   */
+  it("names a segregation-of-duties refusal as needing a second person", async () => {
+    const t = target({
+      operationId: "expense.approve",
+      listed: {
+        pending: [],
+        decided: [
+          proposal({
+            operationId: "expense.approve",
+            status: "failed",
+            resultStatus: 422,
+            resultError: "maker_cannot_approve",
+          }),
+        ],
+      },
+    });
+    const outcome = await outcomeOf(t, row({ entity: "Expense", operation: "transition:approve" }));
+    expect(outcome).toMatchObject({ kind: "dead" });
+    expect(outcome.reason).toMatch(/422 maker_cannot_approve/);
+    expect(outcome.reason).toMatch(/segregation of duties/);
+    expect(outcome.reason).toMatch(/second person/);
+  });
+
+  it("adds nothing to a refusal it has no hint for", async () => {
+    const t = target({
+      listed: {
+        pending: [],
+        decided: [proposal({ status: "failed", resultStatus: 422, resultError: "some_new_code" })],
+      },
+    });
+    const outcome = await outcomeOf(t);
+    expect(outcome.reason).toMatch(/422 some_new_code$/);
+  });
+
   it("files again after a REVIVE instead of re-reading the old episode's no", async () => {
     const old = proposal({ status: "rejected", decisionNote: "wrong amount" });
     const t = target({ listed: { pending: [], decided: [old] } });

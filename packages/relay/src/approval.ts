@@ -120,6 +120,29 @@ export class AwaitingApprovalError extends Error {
   }
 }
 
+/**
+ * What an ERP refusal of an APPROVED proposal means, for the codes whose remedy is not in the
+ * code itself. Appended to the dead reason, which is what the rep, their manager and the
+ * dead-letter view read.
+ *
+ * `maker_cannot_approve` is the ERP's segregation of duties (`--segregation-of-duties`,
+ * CrossEngin ADR-0421/0433): an approve-class transition (`approve`, `post`, `mark_paid`,
+ * `reimburse`) run by the person who created the record. The person approved in good faith and
+ * nothing about the write is wrong — a DIFFERENT person has to approve the next proposal, which
+ * reviving this row files (docs/ADR-0003).
+ */
+export const EXECUTION_REFUSAL_HINTS: Readonly<Record<string, string>> = {
+  maker_cannot_approve:
+    "the ERP's segregation of duties: the person who created this ERP record cannot also " +
+    "approve it. Retry this write and have a second person approve the new request in the ERP",
+  maker_checker_unverifiable:
+    "the ERP's segregation of duties could not tell who created this record or who approved, " +
+    "so it refused; check the record's creator in the ERP, then retry this write",
+  invalid_transition:
+    "the ERP record was not in a state this step accepts — something else moved it; check the " +
+    "record in the ERP before retrying this write",
+};
+
 /** A person approved it and the ERP ran it as them. The write landed. */
 export class ApprovedByPersonError extends Error {
   constructor(
@@ -255,12 +278,16 @@ export async function resolveAgentApproval(
       return new AwaitingApprovalError(proposal.id, operationId, filedNow);
     case "approved":
       return new ApprovedByPersonError(proposal.id, proposal.resultRecordId);
-    case "failed":
+    case "failed": {
+      const code = proposal.resultError;
+      const hint = code !== null ? EXECUTION_REFUSAL_HINTS[code] : undefined;
       return new ApprovalRefusedError(
         proposal.id,
         "approved by a person and then refused",
-        `${String(proposal.resultStatus ?? "?")} ${proposal.resultError ?? "no reason recorded"}`,
+        `${String(proposal.resultStatus ?? "?")} ${code ?? "no reason recorded"}` +
+          (hint !== undefined ? ` — ${hint}` : ""),
       );
+    }
     default:
       return new ApprovalRefusedError(
         proposal.id,

@@ -3288,6 +3288,16 @@ describe("the API, end to end", () => {
       return id;
     };
 
+    /**
+     * What the `expense_post` sweep records once a person in the ERP has approved the record
+     * (0078, docs/ADR-0003). Set directly: this suite is about the HTTP surface, and
+     * `erp-approval.contract.test.ts` drives the progression itself.
+     */
+    const approvedInErp = (id: string): Promise<unknown> =>
+      withTenantContext(admin, TENANT, (tx) =>
+        tx.query("UPDATE crm.expense_claim SET erp_approved_at = now() WHERE tenant_id = $1 AND id = $2", [TENANT, id]),
+      );
+
     it("files, submits, approves, posts and reimburses — with two different people", async () => {
       const id = await submitted();
       // The manager supervises `rep` through the region, and is not the claimant.
@@ -3299,6 +3309,22 @@ describe("the API, end to end", () => {
       const posted = await call("POST", `/v1/expenses/${id}/post`, { auth: mgrToken() });
       expect(posted.status).toBe(200);
       expect(posted.body.claim.state).toBe("posted");
+
+      // Posted, and waiting for a person in the ERP to approve the record (docs/ADR-0003):
+      // the reimbursement is refused, by name, and the ERP view says which step is waiting.
+      const early = await call("POST", `/v1/expenses/${id}/reimburse`, { auth: mgrToken() });
+      expect(early.status).toBe(409);
+      expect(JSON.stringify(early.body)).toContain("has not approved its Expense yet");
+      const waiting = await call("GET", `/v1/expenses/${id}/erp`);
+      expect(waiting.status).toBe(200);
+      expect(waiting.body.erpApproval).toEqual({
+        stage: "waiting_for_erp_approval",
+        step: "create",
+        secondPersonRequired: false,
+      });
+
+      await approvedInErp(id);
+      expect((await call("GET", `/v1/expenses/${id}/erp`)).body.erpApproval.stage).toBe("approved_in_erp");
 
       const paid = await call("POST", `/v1/expenses/${id}/reimburse`, { auth: mgrToken() });
       expect(paid.status).toBe(200);
@@ -3408,6 +3434,7 @@ describe("the API, end to end", () => {
       const id = await submitted();
       expect((await call("POST", `/v1/expenses/${id}/approve`, { auth: mgrToken() })).status).toBe(200);
       expect((await call("POST", `/v1/expenses/${id}/post`, { auth: mgrToken() })).status).toBe(200);
+      await approvedInErp(id);
       expect((await call("POST", `/v1/expenses/${id}/reimburse`, { auth: mgrToken() })).status).toBe(200);
       const erp = await call("GET", `/v1/expenses/${id}/erp`);
       expect(erp.status).toBe(200);

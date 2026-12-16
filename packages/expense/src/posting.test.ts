@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   ERP_EXPENSE_CATEGORIES,
   ERP_EXPENSE_ENTITY,
+  ERP_EXPENSE_INITIAL_STATE,
+  ERP_EXPENSE_TRANSITIONS,
   EXPENSE_SOURCE_TABLE,
   buildExpenseCreate,
   buildExpenseReimburse,
+  buildExpenseTransition,
   erpExpenseCategory,
   expenseDescription,
   expenseRecordId,
@@ -208,8 +211,12 @@ describe("buildExpenseCreate", () => {
     expect(row.payload["incurred_on"]).toBe("2026-09-01");
   });
 
-  it("creates the record ALREADY approved — the CRM owns the approval graph", () => {
-    expect(row.payload["state"]).toBe("approved");
+  it("creates the record in the ERP lifecycle's initial state, draft (docs/ADR-0003)", () => {
+    // The ERP refuses a create outside the initial state (`lifecycle_state_not_initial`,
+    // CrossEngin ADR-0419) whoever sends it. `approved` is reached by submit then approve,
+    // each a transition a person approves in the ERP.
+    expect(row.payload["state"]).toBe("draft");
+    expect(row.payload["state"]).toBe(ERP_EXPENSE_INITIAL_STATE);
   });
 
   it("does not send expense_number: it is a server-allocated sequence", () => {
@@ -251,6 +258,28 @@ describe("buildExpenseReimburse", () => {
 
   it("parses as a transition under the relay's own operation grammar", () => {
     expect(row.operation).toMatch(/^transition:[A-Za-z_][A-Za-z0-9_]*$/);
+  });
+});
+
+describe("buildExpenseTransition", () => {
+  it("drives the ERP lifecycle in its own order: submit, approve, then reimburse", () => {
+    expect(ERP_EXPENSE_TRANSITIONS).toEqual(["submit", "approve", "reimburse"]);
+  });
+
+  for (const name of ERP_EXPENSE_TRANSITIONS) {
+    it(`builds ${name} against the minted record, with an empty body`, () => {
+      const row = buildExpenseTransition("crm-exp-1", name);
+      expect(row).toEqual({
+        entity: ERP_EXPENSE_ENTITY,
+        operation: `transition:${name}`,
+        targetRecordId: "crm-exp-1",
+        payload: {},
+      });
+    });
+  }
+
+  it("is what buildExpenseReimburse builds for reimburse", () => {
+    expect(buildExpenseReimburse("crm-exp-9")).toEqual(buildExpenseTransition("crm-exp-9", "reimburse"));
   });
 });
 

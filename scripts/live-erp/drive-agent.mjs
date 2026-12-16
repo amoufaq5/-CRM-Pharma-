@@ -28,8 +28,22 @@ import {
 } from "../../packages/acl/dist/index.js";
 import { buildServiceCredential } from "../../packages/credential/dist/index.js";
 import { withTenantContext } from "../../packages/db/dist/index.js";
-import { buildExpenseCreate, buildExpenseReimburse } from "../../packages/expense/dist/index.js";
-import { OutboxRelay, enqueueOutbox, proposalMarker } from "../../packages/relay/dist/index.js";
+import { withFixtureAttribution } from "../../packages/db/dist/testing.js";
+import {
+  ErpApprovalPendingError,
+  advanceErpApprovals,
+  approveClaim,
+  createClaim,
+  erpApprovalStatus,
+  expenseRecordId,
+  getClaim,
+  reimburseClaim,
+  submitClaim,
+  sweepApprovedExpenseClaims,
+  upsertAccountMapping,
+} from "../../packages/expense/dist/index.js";
+import { inbox } from "../../packages/notify/dist/index.js";
+import { OutboxRelay, enqueueOutbox, proposalMarker, reviveDeadLetter } from "../../packages/relay/dist/index.js";
 import { erpMirrorFor } from "../../packages/sample/dist/index.js";
 
 const ERP_BASE = process.env["ERP_BASE_URL"];
@@ -40,6 +54,10 @@ const ADMIN_AGENT_KEY = readFileSync(process.env["LIVE_ADMIN_AGENT_KEY_FILE"], "
 const AGENT_KEY = readFileSync(process.env["ERP_AGENT_KEYS_FILE"], "utf8").trim();
 const REP_TOKEN = process.env["LIVE_REP_TOKEN"];
 const AGENT_PRIMARY_ROLE = process.env["LIVE_AGENT_PRIMARY_ROLE"];
+// A SECOND ERP person (controller + ap_clerk), who approves where the ERP's segregation of
+// duties refuses the first one (docs/ADR-0003).
+const APPROVER_SESSION = readFileSync(process.env["LIVE_APPROVER_SESSION_FILE"], "utf8").trim();
+const SOD = process.env["LIVE_SEGREGATION_OF_DUTIES"] === "1";
 
 let failures = 0;
 let checks = 0;
@@ -84,6 +102,8 @@ async function raw(path, headers, init = {}) {
 }
 const asAdmin = (path, init) =>
   raw(path, { authorization: `Bearer ${ADMIN_SESSION}`, "x-tenant-id": TENANT }, init);
+const asApprover = (path, init) =>
+  raw(path, { authorization: `Bearer ${APPROVER_SESSION}`, "x-tenant-id": TENANT }, init);
 const asAgent = (path, init, tenant = TENANT) => raw(path, { "x-api-key": AGENT_KEY, "x-tenant-id": tenant }, init);
 
 const pool = new pg.Pool({
@@ -92,6 +112,16 @@ const pool = new pg.Pool({
   user: process.env["CRM_PGUSER"] ?? "crm_app",
   password: process.env["CRM_PGPASSWORD"] ?? "crm_app",
 });
+
+/** One transaction in the tenant's context on the CRM database, as crm_app. */
+const inCrm = async (fn) => {
+  const conn = await pool.connect();
+  try {
+    return await withTenantContext(conn, TENANT, fn);
+  } finally {
+    conn.release();
+  }
+};
 
 // ---------------------------------------------------------------------------
 section("A. the credential the scheduler builds from the environment");
@@ -378,71 +408,251 @@ expect(
 );
 
 // ---------------------------------------------------------------------------
-section("H. the expense path, as the CRM builds it");
-const claim = {
-  id: crypto.randomUUID(),
-  crm_category: "travel",
-  amount: "42.50",
-  currency: "USD",
-  incurred_on: "2026-12-01",
-  description: "Live gate claim",
-  erp_ledger_account_code: null,
-  erp_cost_center_code: null,
+section(`H. an expense claim, draft to approved in the ERP by person approvals${SOD ? " (segregation of duties ON)" : ""}`);
+// The CRM's own expense code, end to end (docs/ADR-0003): a claim filed, submitted and approved
+// in the CRM, posted by the `expense_post` sweep, and then taken to `approved` in the ERP one
+// person-approved step at a time by the same job's second pass. Nothing below files a proposal
+// or a transition by hand: the sweep, the progression and the relay do, and this driver only
+// plays the ERP PEOPLE who approve.
+const REP = crypto.randomUUID();
+const MGR = crypto.randomUUID();
+const TERRITORY = crypto.randomUUID();
+await inCrm(async (tx) => {
+  for (const [id, subject, num, name, erpId] of [
+    [REP, `live-rep-${stamp}`, `E-${stamp}`, "Ada Rep", emp.id],
+    [MGR, `live-mgr-${stamp}`, `M-${stamp}`, "Max Manager", null],
+  ]) {
+    await tx.query(
+      `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name, erp_employee_id)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      [id, TENANT, subject, num, name, erpId],
+    );
+  }
+  await tx.query(`INSERT INTO crm.territory (id, tenant_id, code, name) VALUES ($1,$2,$3,'Live')`, [
+    TERRITORY,
+    TENANT,
+    `LIVE-${stamp}`,
+  ]);
+  for (const [rep, role] of [
+    [REP, "primary"],
+    [MGR, "manager"],
+  ]) {
+    await tx.query(
+      `INSERT INTO crm.territory_assignment (tenant_id, territory_id, rep_profile_id, role, valid_from)
+       VALUES ($1,$2,$3,$4,'2026-01-01')`,
+      [TENANT, TERRITORY, rep, role],
+    );
+  }
+  await withFixtureAttribution(tx, TENANT, (t) =>
+    upsertAccountMapping(t, TENANT, { crmCategory: "congress", erpLedgerAccountCode: "6200" }),
+  );
+});
+const claimId = await inCrm(async (tx) => {
+  const c = await createClaim(tx, TENANT, {
+    repProfileId: REP,
+    crmCategory: "congress",
+    amount: "42.50",
+    currency: "USD",
+    incurredOn: "2026-12-01",
+    description: "Live gate claim",
+  });
+  await submitClaim(tx, TENANT, c.id, new Date());
+  await approveClaim(tx, TENANT, c.id, MGR, new Date());
+  return c.id;
+});
+const expenseId = expenseRecordId(claimId);
+
+const withConn = async (fn) => {
+  const conn = await pool.connect();
+  try {
+    return await fn(conn);
+  } finally {
+    conn.release();
+  }
 };
-const create = buildExpenseCreate(claim, emp.id);
-const created = await enqueue({ ...create, sourceTable: "crm.expense_claim", sourceId: claim.id });
-await drain();
-row = await rowOf(created.id);
-const expenseAsk = await proposalsFor(row);
+const postSweep = () => withConn((c) => sweepApprovedExpenseClaims(c, TENANT));
+const progress = () => withConn((c) => advanceErpApprovals(c, TENANT));
+const claimNow = () => inCrm((tx) => getClaim(tx, TENANT, claimId));
+const approvalNow = () => inCrm(async (tx) => erpApprovalStatus(tx, TENANT, await getClaim(tx, TENANT, claimId)));
+const stepRow = (operation) =>
+  inCrm(async (tx) => {
+    const { rows } = await tx.query(
+      `SELECT id, state, attempts, revive_count, last_error, dead_reason, settled_by, operation,
+              payload ->> 'state' AS payload_state
+         FROM crm.outbox WHERE tenant_id = $1 AND target_record_id = $2 AND operation = $3`,
+      [TENANT, expenseId, operation],
+    );
+    return rows[0];
+  });
+const erpExpenseState = async () => (await asAdmin(`/v1/expenses/${expenseId}`)).body?.state;
+/** The one pending proposal for this step's row, as the ERP lists it to the agent. */
+const askFor = async (operation) => {
+  const r = await stepRow(operation);
+  const ps = await proposalsFor(r);
+  return { row: r, pending: ps.filter((p) => p.status === "pending"), all: ps };
+};
+const decide = (as, proposal, verb = "approve") =>
+  as(`/v1/approvals/${proposal?.id}/${verb}`, { method: "POST", body: {} });
+
+const swept = await postSweep();
+let createRow = await stepRow("create");
 expect(
-  row.state === "pending" && expenseAsk.length === 1,
-  "the Expense create (no grant) files a proposal",
-  `outbox=${row.state} proposals=${expenseAsk.length}`,
-);
-const approveExpense = await asAdmin(`/v1/approvals/${expenseAsk[0]?.id}/approve`, { method: "POST", body: {} });
-await drain();
-row = await rowOf(created.id);
-process.stdout.write(
-  `    finding: the approved Expense create answered ${approveExpense.status} ` +
-    `${JSON.stringify(approveExpense.body)?.slice(0, 200)}; the outbox row is ${row.state} — ` +
-    `"${(row.dead_reason ?? row.last_error ?? "").slice(0, 200)}"\n`,
-);
-expect(
-  row.state === "dead" && /lifecycle_state_not_initial/.test(row.dead_reason ?? ""),
-  "KNOWN DEFECT (pre-existing): the CRM creates an Expense in state 'approved', which the ERP now refuses (lifecycle_state_not_initial), and the row dead-letters with the ERP's reason",
-  `${row.state}`,
+  swept.posted === 1 && (await claimNow()).state === "posted" && createRow?.payload_state === "draft",
+  "the expense_post sweep posts the claim, queueing an Expense create in the ERP's initial state",
+  `posted=${swept.posted} payload.state=${createRow?.payload_state}`,
 );
 
-// The reimburse transition, on an Expense a PERSON took to approved.
-const exp = await mk("/v1/expenses", {
-  employee_id: emp.id,
-  category: "travel",
-  amount: 10,
-  currency: "USD",
-  incurred_on: "2026-12-02",
-});
-for (const t of ["submit", "approve"]) {
-  const r = await asAdmin(`/v1/expenses/${exp.id}/${t}`, { method: "POST", body: {} });
-  if (r.status !== 200) fail(`the admin could not ${t} the fixture expense: ${r.status} ${JSON.stringify(r.body)}`);
-}
-const reimb = buildExpenseReimburse(exp.id);
-const reimbRow = await enqueue({ ...reimb, sourceTable: "crm.expense_claim", sourceId: crypto.randomUUID() });
 await drain();
-row = await rowOf(reimbRow.id);
-const reimbAsk = await proposalsFor(row);
+let ask = await askFor("create");
 expect(
-  row.state === "pending" && reimbAsk.length === 1 && reimbAsk[0].params?.id === exp.id,
-  "a transition is never the agent's alone: reimburse files a proposal naming the record",
-  `outbox=${row.state} proposals=${reimbAsk.length}`,
+  ask.row.state === "pending" && ask.pending.length === 1 && ask.pending[0].operationId === "expense.create",
+  "the create (no grant) becomes a request a person decides",
+  `outbox=${ask.row.state} pending=${ask.pending.length}`,
 );
-const approveReimb = await asAdmin(`/v1/approvals/${reimbAsk[0]?.id}/approve`, { method: "POST", body: {} });
-await drain();
-row = await rowOf(reimbRow.id);
-const reimbursed = await asAdmin(`/v1/expenses/${exp.id}`);
+let pass = await progress();
 expect(
-  approveReimb.status === 200 && reimbursed.body?.state === "reimbursed" && row.state === "delivered" && row.settled_by === "person_approved",
-  "the person approves, the expense is reimbursed, and the row settles as person_approved",
-  `approve=${approveReimb.status} state=${reimbursed.body?.state} outbox=${row.state} settled_by=${row.settled_by}`,
+  pass.outcomes[0]?.status === "waiting" && pass.outcomes[0]?.step === "create" && (await approvalNow()).stage === "waiting_for_erp_approval",
+  "the claim reads 'waiting for ERP approval' and nothing further is filed while the create waits",
+  JSON.stringify(pass.outcomes[0]),
+);
+const early = await inCrm((tx) => reimburseClaim(tx, TENANT, claimId)).catch((e) => e);
+expect(
+  early instanceof ErpApprovalPendingError,
+  "and the CRM refuses to reimburse it, by name, before the ERP has approved it",
+  early?.name ?? "no refusal",
+);
+
+const createDecision = await decide(asAdmin, ask.pending[0]);
+await drain();
+createRow = await stepRow("create");
+expect(
+  // `read_back` and not `person_approved`: for a CREATE the relay asks the ERP whether the record
+  // exists before it looks at proposals, and after the person's approval it does.
+  createDecision.status === 200 && createRow.state === "delivered" && ["read_back", "person_approved"].includes(createRow.settled_by) && (await erpExpenseState()) === "draft",
+  "person 1 approves the create: the ERP holds the Expense in draft and the row settles delivered",
+  `approve=${createDecision.status} outbox=${createRow.state}/${createRow.settled_by} erp=${await erpExpenseState()}`,
+);
+
+pass = await progress();
+expect(
+  pass.outcomes[0]?.status === "requested" && pass.outcomes[0]?.step === "transition:submit" && (await stepRow("transition:approve")) === undefined,
+  "only now does the next pass ask for submit — and not yet for approve",
+  JSON.stringify(pass.outcomes[0]),
+);
+await drain();
+ask = await askFor("transition:submit");
+expect(
+  ask.pending.length === 1 && ask.pending[0].operationId === "expense.submit" && ask.pending[0].params?.id === expenseId,
+  "submit is a request naming the ERP record",
+  `pending=${ask.pending.length} op=${ask.pending[0]?.operationId}`,
+);
+const submitDecision = await decide(asAdmin, ask.pending[0]);
+await drain();
+pass = await progress();
+expect(
+  submitDecision.status === 200 && (await erpExpenseState()) === "submitted" && pass.outcomes[0]?.step === "transition:approve",
+  "person approval #1 (submit) executes; the next pass asks for approve",
+  `approve=${submitDecision.status} erp=${await erpExpenseState()} next=${JSON.stringify(pass.outcomes[0])}`,
+);
+await drain();
+ask = await askFor("transition:approve");
+expect(
+  ask.pending.length === 1 && ask.pending[0].operationId === "expense.approve",
+  "approve is a request too (the agent holds `controller`, so it may ask for it)",
+  `pending=${ask.pending.length} op=${ask.pending[0]?.operationId}`,
+);
+
+let finalApprover = asAdmin;
+if (SOD) {
+  // The person who approved the CREATE is the ERP record's creator. Under the ERP's
+  // segregation of duties that person may not approve it.
+  const selfApprove = await decide(asAdmin, ask.pending[0]);
+  await drain();
+  const dead = await stepRow("transition:approve");
+  process.stdout.write(
+    `    finding: the creator approving 'approve' answered ${selfApprove.status} ` +
+      `${JSON.stringify(selfApprove.body)?.slice(0, 160)}; the row is ${dead.state} — "${(dead.dead_reason ?? "").slice(0, 220)}"\n`,
+  );
+  expect(
+    dead.state === "dead" && /maker_cannot_approve/.test(dead.dead_reason ?? "") && /second person/.test(dead.dead_reason ?? ""),
+    "SoD: the creator's approval is refused maker_cannot_approve, and the dead reason says a second person must approve",
+    dead.state,
+  );
+  pass = await progress();
+  const status = await approvalNow();
+  expect(
+    pass.outcomes[0]?.status === "refused" && pass.outcomes[0]?.secondPersonRequired === true &&
+      status.stage === "refused_in_erp" && status.secondPersonRequired === true && (await claimNow()).erp_approved_at === null,
+    "the claim says the ERP refused it and that a second person is required; it is still not approved",
+    JSON.stringify(status).slice(0, 200),
+  );
+  const told = await inCrm((tx) => inbox(tx, MGR));
+  expect(
+    told.some((n) => n.subject_id === claimId && /second approver/.test(n.subject)),
+    "the rep's manager is told a second approver is needed",
+    told.map((n) => n.subject).join(" | "),
+  );
+  expect(await inCrm((tx) => reviveDeadLetter(tx, dead.id, MGR, new Date(Date.now() + offsetMs))), "the dead approve is retried (revived)");
+  await drain();
+  ask = await askFor("transition:approve");
+  expect(
+    ask.pending.length === 1 && ask.all.length === 1,
+    "the retry files ONE fresh request (the refused one is a different episode's marker)",
+    `pending=${ask.pending.length} matching=${ask.all.length}`,
+  );
+  finalApprover = asApprover;
+}
+const approveDecision = await decide(finalApprover, ask.pending[0]);
+await drain();
+const approveRow = await stepRow("transition:approve");
+expect(
+  approveDecision.status === 200 && approveRow.state === "delivered" && (await erpExpenseState()) === "approved",
+  `person approval #2 (approve${SOD ? ", by a second person" : ""}) executes: the ERP record is approved`,
+  `approve=${approveDecision.status} outbox=${approveRow.state} erp=${await erpExpenseState()}`,
+);
+pass = await progress();
+const recorded = await claimNow();
+expect(
+  pass.outcomes[0]?.status === "approved" && recorded.state === "posted" && recorded.erp_approved_at !== null &&
+    (await approvalNow()).stage === "approved_in_erp",
+  "the next pass records the ERP approval on the claim",
+  `erp_approved_at=${recorded.erp_approved_at?.toISOString?.()}`,
+);
+
+// Idempotence: more passes and more sweeps change nothing.
+for (let i = 0; i < 2; i += 1) {
+  await postSweep();
+  await progress();
+  await drain();
+}
+const allRows = await inCrm(async (tx) => {
+  const { rows } = await tx.query(`SELECT operation FROM crm.outbox WHERE tenant_id = $1 AND target_record_id = $2 ORDER BY seq`, [TENANT, expenseId]);
+  return rows.map((r) => r.operation);
+});
+const createCount = (await asAdmin(`/v1/expenses?limit=200`)).body?.data?.filter((e) => e.id === expenseId).length;
+expect(
+  JSON.stringify(allRows) === JSON.stringify(["create", "transition:submit", "transition:approve"]) && createCount === 1,
+  "repeated sweeps and passes file nothing twice: one row per step, one ERP Expense",
+  `${allRows.join(",")} erpRecords=${createCount}`,
+);
+
+const reimbursed = await inCrm((tx) => reimburseClaim(tx, TENANT, claimId));
+await drain();
+ask = await askFor("transition:reimburse");
+expect(
+  reimbursed.claim.state === "reimbursed" && ask.pending.length === 1 && ask.pending[0].operationId === "expense.reimburse",
+  "now the CRM reimburses, and the reimburse becomes a request",
+  `claim=${reimbursed.claim.state} pending=${ask.pending.length}`,
+);
+// Under SoD the creator may not reimburse either (reimburse is approve-class), so the second
+// person does it there too.
+const reimburseDecision = await decide(SOD ? asApprover : asAdmin, ask.pending[0]);
+await drain();
+const reimbRow = await stepRow("transition:reimburse");
+expect(
+  reimburseDecision.status === 200 && reimbRow.state === "delivered" && reimbRow.settled_by === "person_approved" && (await erpExpenseState()) === "reimbursed",
+  "the person approves the reimburse: the ERP Expense is reimbursed",
+  `approve=${reimburseDecision.status} outbox=${reimbRow.state}/${reimbRow.settled_by} erp=${await erpExpenseState()}`,
 );
 
 // ---------------------------------------------------------------------------

@@ -1453,7 +1453,8 @@ describe("attachments", () => {
       approved: [`approved_at = '${CLAIM_AT}'`, `approved_by = '${BOSS}'`],
       rejected: [`rejected_at = '${CLAIM_AT}'`, `rejected_by = '${BOSS}'`],
       posted: [`posted_at = '${CLAIM_AT}'`, "erp_expense_id = 'rec_attachment_fixture'"],
-      reimbursed: [],
+      // 0078: a claim is reimbursed only after a person in the ERP approved its record.
+      reimbursed: [`erp_approved_at = '${CLAIM_AT}'`],
     };
 
     /** The one path into each state, from `draft`. `rejected` hangs off `submitted`. */

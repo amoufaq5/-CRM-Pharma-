@@ -192,6 +192,26 @@ export class MissingErpExpenseIdError extends Error {
 }
 
 /**
+ * The claim is posted, but no person in the ERP has approved the record yet.
+ *
+ * The ERP's `reimburse` accepts only `approved`, and a posted claim's ERP `Expense` sits in
+ * `draft` or `submitted` until somebody in the ERP approves the `submit` and `approve`
+ * proposals the `expense_post` sweep files (docs/ADR-0003). Refused rather than queued:
+ * a `reimburse` filed early would be one more proposal a person can only see fail.
+ * `GET /v1/expenses/{id}/erp` says which step it is waiting on.
+ */
+export class ErpApprovalPendingError extends Error {
+  constructor(readonly claimId: string) {
+    super(
+      `expense claim ${claimId} is posted but a person in the ERP has not approved its Expense ` +
+        `yet, and the ERP reimburses only an approved one. GET /v1/expenses/${claimId}/erp says ` +
+        `which step it is waiting for.`,
+    );
+    this.name = "ErpApprovalPendingError";
+  }
+}
+
+/**
  * The outbox already holds this write, and the ERP refused it permanently.
  *
  * THE SECOND COLLAPSE IS NOT THE FIRST. `enqueueOutbox` is unique on

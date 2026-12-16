@@ -407,6 +407,13 @@ export const TENANT_SETTLED_BY = "f5760000-0000-4000-8000-000000000038";
 export const TENANT_SETTLED_BY_OTHER = "f6760000-0000-4000-8000-000000000039";
 
 /**
+ * packages/expense — a posted claim's ERP `Expense` taken to `approved` one person-approved
+ * step at a time (migration 0078, docs/ADR-0003). Its own tenant, because the pass reads every
+ * posted claim in the tenant and its counts would move with whatever another suite left there.
+ */
+export const TENANT_ERP_APPROVAL = "f7780000-0000-4000-8000-00000000003a";
+
+/**
  * A rep to attribute a fixture's configuration write to.
  *
  * Two rules need one. 0060 refuses a notification endpoint that names nobody, because adding

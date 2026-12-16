@@ -49,7 +49,8 @@ Inventoried from the code (`packages/acl`, `packages/sync`, `packages/sample`,
 | `SnapshotRefresher`, `PollingChangeSource` | `GET /v1/items`, `/warehouses`, `/accounts`, `/employees` | Item, Warehouse, Account, Employee · list | automatic |
 | relay probe (`probeTargetRecord`) | `GET /v1/stock-movements/{id}`, `/expenses/{id}` | read | automatic |
 | sample receipt/return mirror (`erp-mirror.ts`) | `POST /v1/stock-movements` | StockMovement · create | needs grant `StockMovement.create`; else proposal |
-| expense posting (`posting.ts`) | `POST /v1/expenses` | Expense · create | needs grant `Expense.create`; else proposal — **see the defect below** |
+| expense posting (`posting.ts`) | `POST /v1/expenses` (in `draft`) | Expense · create | needs grant `Expense.create`; else proposal |
+| expense approval (`erp-approval.ts`, ADR-0003) | `POST /v1/expenses/{id}/submit`, then `/approve` | Expense · transition | always a person → proposal, one after the other |
 | expense reimbursement | `POST /v1/expenses/{id}/reimburse` | Expense · transition | always a person → proposal |
 | tenant-deletion watch (`tombstones.ts`) | `GET /v1/platform/tenants/{id}/tombstones` | platform route | never (`agent_person_only`); not mounted on the shipped ERP either |
 | identity check | `GET /v1/agent/self` | — | automatic |
@@ -140,7 +141,10 @@ checks plus the shell's, 0 failures, among them:
 (was 51 — `BankAccount`, `BankStatementLine`, `PaymentBankLine` added), `updated_at` filterable on
 0 of 54, 36 of 54 with no sortable field; `src/generated/erp.ts` regenerated from it.
 
-## Known defect, not fixed here
+## Known defect at the time — closed by ADR-0003
+
+*Closed the same day: the create now lands in `draft` and a person in the ERP approves `submit`
+and `approve` (docs/ADR-0003). The text below is what this ADR recorded.*
 
 **Expense posting is refused by the current ERP.** `buildExpenseCreate` creates the `Expense` in
 state `approved` (ADR-0001 item 11: the CRM's approval is the record of truth, so it does not
@@ -156,17 +160,20 @@ every claim), or post the claim another way. Until then, expense claims do not r
 1. A person holding `erp_admin` **and every role the agent will hold** (an agent may only hold
    roles its creator holds).
 2. ERP Settings → Agents, or `POST /v1/admin/agents`: name, `primaryRole: "erp_viewer"`,
-   `secondaryRoles: ["warehouse_clerk", "erp_accountant"]` (add `hr_manager` only for
-   `Employee.work_email`), `automaticWrites`: the company's choice from `StockMovement.create`
-   and `Expense.create`. Never `erp_admin`/`platform_admin`. The token is shown once.
+   `secondaryRoles: ["warehouse_clerk", "erp_accountant", "controller"]` (`controller` since
+   ADR-0003, to ask for an expense `approve`; add `hr_manager` only for `Employee.work_email`),
+   `automaticWrites`: the company's choice from `StockMovement.create` and `Expense.create`.
+   Never `erp_admin`/`platform_admin`. The token is shown once.
 3. Give the CRM operator the token and the agent id. The CRM side is `deploy/README.md`,
    "The ERP credential".
 4. Requests the CRM files appear in the ERP's Agent requests inbox; whoever approves must hold a
-   role that may perform the act.
+   role that may perform the act. Per expense claim that is create (unless granted), submit,
+   approve and later reimburse — see ADR-0003 for the roles, and for the second person the ERP's
+   segregation of duties requires.
 
 ## Open
 
-- `Expense.create` in `approved`, above.
+- ~~`Expense.create` in `approved`, above.~~ Closed by ADR-0003.
 - The tenant-deletion watch has no agent-reachable route; nothing in the shipped scheduler wires
   it today, but a deployment that wanted it would need an ERP-side route an agent may read.
 - An agent-key rotation is two steps on two systems (ERP rotate, CRM file + restart) with no

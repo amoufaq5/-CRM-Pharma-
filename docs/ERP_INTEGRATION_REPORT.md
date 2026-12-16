@@ -503,6 +503,15 @@ routes, each guarded by a role-based permission.
 `approve` and `reject` → `erp_admin`/`hr_manager`/`controller`;
 `reimburse` → `erp_admin`/`ap_clerk`/`erp_accountant`.
 
+> **Updated 2026-12-16 (docs/ADR-0003).** Two things here moved. The ERP now refuses a create
+> outside a lifecycle's initial state (`lifecycle_state_not_initial`, CrossEngin ADR-0419), so
+> the CRM can no longer create an `Expense` already `approved`; it creates it in `draft` and asks
+> for `submit` then `approve`, each a proposal a person in the ERP approves. And there **is**
+> four-eyes at this layer when the ERP runs `--segregation-of-duties` (CrossEngin ADR-0421/0433,
+> off by default): `approve`, `post`, `mark_paid` and `reimburse` are refused
+> `maker_cannot_approve` when run by the record's creator — for a CRM claim, the person who
+> approved the create proposal — so a second person must approve. The submitter is not checked.
+
 **Approvals are role checks only.** There is no manager-hierarchy routing (the workflow
 never reads `Employee.manager_id`), no amount threshold, no multi-step chain, no
 delegation, and **no four-eyes at this layer** — the four-eyes invariant is enforced by

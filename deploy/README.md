@@ -291,20 +291,37 @@ In the ERP, as a person holding `erp_admin` **and every role you will give the a
 agent may only hold roles its creator holds — `agent_role_escalation`):
 
 1. Give that person a membership carrying the agent's roles. Suggested, and what the live
-   gate uses: `erp_viewer`, `warehouse_clerk`, `erp_accountant`. Add `hr_manager` only if
+   gate uses: `erp_viewer`, `warehouse_clerk`, `erp_accountant`, `controller` (the agent may
+   only *ask* for an act its own roles permit, and `controller` is what lets it ask for an
+   expense `approve` — docs/ADR-0003). Add `hr_manager` only if
    the CRM should see `Employee.work_email` (it is redacted otherwise; so is
    `Item.standard_cost`). **Never `erp_admin` or `platform_admin`** — the CRM refuses an
    agent holding either.
 2. Settings → Agents (or `POST /v1/admin/agents`) — create the agent:
    ```json
    {"name": "Pharma CRM", "primaryRole": "erp_viewer",
-    "secondaryRoles": ["warehouse_clerk", "erp_accountant"],
+    "secondaryRoles": ["warehouse_clerk", "erp_accountant", "controller"],
     "automaticWrites": ["StockMovement.create"]}
    ```
    `automaticWrites` is the company's choice. Empty means every CRM write waits for a
    person; `StockMovement.create` and `Expense.create` are the two creates the CRM makes.
    Transitions are never automatic. The response carries the token **once**.
 3. Note the agent's id from the response.
+4. Decide who approves the CRM's requests. Each person needs a role that may perform the act
+   they approve. Per expense claim the CRM asks, in order, for:
+
+   | request | who may approve it in the ERP |
+   |---|---|
+   | create the `Expense` (unless the agent holds `Expense.create`) | `erp_admin`, `erp_accountant`, `hr_manager` |
+   | `submit` | `erp_admin`, `erp_accountant`, `hr_manager` |
+   | `approve` | `erp_admin`, `hr_manager`, `controller` |
+   | `reimburse` (when the CRM marks the claim paid) | `erp_admin`, `ap_clerk`, `erp_accountant` |
+
+   If the ERP runs with `--segregation-of-duties`, **the person who approved the create may
+   not approve `approve` or `reimburse`** — a second person must. The CRM names that refusal
+   (`maker_cannot_approve`, "a second person must approve"); retry the dead write and have
+   the other person approve the fresh request. Granting the agent `Expense.create` makes the
+   agent the record's creator, and then one person may approve every step.
 
 In the CRM:
 
@@ -364,14 +381,30 @@ been re-run since the CRM stopped minting as `erp_admin` (docs/ADR-0002).
 signing key are set. The scheduler refuses to start with it when `NODE_ENV=production`; set
 `SCHEDULER_NODE_ENV=development` to use it against a throwaway ERP.
 
-### Known defect: posting expense claims
+### Expense claims: a person approves each one in the ERP
 
-The CRM posts an approved claim as an `Expense` **created in state `approved`**. The ERP now
-refuses any create outside a lifecycle's initial state (`lifecycle_state_not_initial`), so
-with the agent the approved proposal fails in the ERP and the outbox row dead-letters with
-that reason — measured live by `scripts/verify-live-erp.sh`. Until the CRM's posting is
-changed (an owner decision, docs/ADR-0002), expense claims do not reach the ERP. The
-`reimburse` transition works for an `Expense` a person took to `approved` in the ERP.
+The ERP refuses a create outside a lifecycle's initial state (`lifecycle_state_not_initial`), so
+since migration 0078 the CRM creates the `Expense` in `draft` and the `expense_post` job then
+asks for `submit` and `approve`, each only after the previous one has executed — each a request
+a person approves (docs/ADR-0003). Until the ERP record is `approved` the claim stays `posted`,
+`GET /v1/expenses/{id}/erp` reports `waiting_for_erp_approval` and the step, and
+`POST /v1/expenses/{id}/reimburse` answers 409. A refused step tells the rep and their manager
+once; `POST /v1/erp-writes/{id}/retry` files a fresh request.
+
+**Upgrading from a CRM that posted in `approved`.** A claim whose create already died
+`lifecycle_state_not_initial` is still `approved`, behind a dead row whose stored payload says
+`approved`, and a retry re-sends that payload. Correct it, then retry the row:
+
+```sql
+SET ROLE crm_app;
+SELECT set_config('app.current_tenant_id', '<erp tenant uuid>', false);
+UPDATE crm.outbox SET payload = jsonb_set(payload, '{state}', '"draft"')
+ WHERE state = 'dead' AND entity = 'Expense' AND operation = 'create'
+   AND dead_reason LIKE '%lifecycle_state_not_initial%';
+```
+
+A claim posted against an older ERP that accepted the `approved` create needs nothing: the next
+pass records it approved from that delivered create.
 
 ## Provisioning a tenant
 

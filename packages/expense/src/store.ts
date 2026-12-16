@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 
 import { EXPENSE_CATEGORY_MAX as CATEGORY_MAX, requireAccountMapping } from "./accounts.js";
 import {
+  ErpApprovalPendingError,
   ExpenseClaimNotFoundError,
   InvalidAmountError,
   InvalidCategoryError,
@@ -54,6 +55,13 @@ export interface ExpenseClaim {
   readonly rejected_at: Date | null;
   readonly rejected_by: string | null;
   readonly posted_at: Date | null;
+  /**
+   * When the CRM saw a person in the ERP approve the record (0078, docs/ADR-0003). Null on
+   * a posted claim means it is still waiting for that: the ERP `Expense` is in `draft` or
+   * `submitted`, with a proposal in front of a person. `reimburseClaim` refuses until it
+   * is set, because the ERP's `reimburse` accepts only `approved`.
+   */
+  readonly erp_approved_at: Date | null;
   readonly created_at: Date;
   readonly updated_at: Date;
 }
@@ -96,11 +104,13 @@ const CLAIM_FIELDS = [
   "rejected_at",
   "rejected_by",
   "posted_at",
+  "erp_approved_at",
   "created_at",
   "updated_at",
 ] as const;
 
-const CLAIM_COLUMNS = CLAIM_FIELDS.join(", ");
+/** The claim columns every read selects. Exported for `erp-approval.ts`, which reads the same shape. */
+export const CLAIM_COLUMNS = CLAIM_FIELDS.join(", ");
 
 /** The same list qualified, for the one statement whose FROM clause makes bare names ambiguous. */
 const CLAIM_COLUMNS_C = CLAIM_FIELDS.map((f) => `c.${f}`).join(", ");
@@ -426,6 +436,10 @@ export async function reimburseClaim(
   const claim = await requireClaim(tx, tenantId, claimId);
   assertExpenseClaimTransition(claim.state, "reimbursed");
   if (claim.erp_expense_id === null) throw new MissingErpExpenseIdError(claimId);
+  // The ERP's `reimburse` accepts only `approved`. Filing it against a record a person has
+  // not approved yet would put a proposal in front of somebody that can only fail, and
+  // 0078 makes the database refuse the state change anyway — this says why, first.
+  if (claim.erp_approved_at === null) throw new ErpApprovalPendingError(claimId);
 
   const enqueued = await enqueueExpenseReimburse(tx, tenantId, claimId, claim.erp_expense_id);
 

@@ -104,6 +104,7 @@ import {
   anyAccountMapping,
   approveClaim,
   claimPostingStatus,
+  erpApprovalStatus,
   createClaim,
   deactivateAccountMapping,
   listAccountMappings,
@@ -4040,9 +4041,16 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
         if (claim.rep_profile_id !== ctx.principal.repProfileId) {
           await requireClaimOnMyTeam(tx, ctx.principal, id, claim.rep_profile_id);
         }
-        return claimPostingStatus(tx, ctx.principal.tenantId, id);
+        // `erpApproval` beside the raw rows (docs/ADR-0003): whether a person in the ERP still
+        // has to approve the record, which step is in front of them, and — when the ERP refused
+        // — why, and whether its segregation of duties needs a second person. The rows alone
+        // say all of it, but only to someone who knows the order the steps go in.
+        return {
+          data: await claimPostingStatus(tx, ctx.principal.tenantId, id),
+          erpApproval: await erpApprovalStatus(tx, ctx.principal.tenantId, claim),
+        };
       });
-      return { status: 200, body: { data } };
+      return { status: 200, body: data };
     },
   });
 

@@ -547,7 +547,13 @@ describe("the expense posting sweep", () => {
       expect(open).toEqual({ open: true, unknown: false });
     });
 
-    it("releases it once the claim has been posted", async () => {
+    /**
+     * 0078 widened the branch: a POSTED claim is still open until a person in the ERP has
+     * approved its record, because a refused ERP approval leaves it exactly there, and the
+     * signal about that refusal must outlive the prune. It is released once the ERP approval
+     * is recorded, and not before.
+     */
+    it("holds it while the posted claim waits for the ERP's approval, and releases it after", async () => {
       const stuck = await approvedClaim(ORPHAN);
       await sweep();
       await inTenant((tx) =>
@@ -558,14 +564,24 @@ describe("the expense posting sweep", () => {
       );
       await sweep();
 
-      const open = await inTenant(async (tx) => {
-        const { rows } = await tx.query<{ open: boolean }>(
-          `SELECT crm.notification_subject_open('crm.expense_claim', $1) AS open`,
-          [stuck],
-        );
-        return rows[0]!.open;
-      });
-      expect(open).toBe(false);
+      const open = (): Promise<boolean> =>
+        inTenant(async (tx) => {
+          const { rows } = await tx.query<{ open: boolean }>(
+            `SELECT crm.notification_subject_open('crm.expense_claim', $1) AS open`,
+            [stuck],
+          );
+          return rows[0]!.open;
+        });
+      expect((await inTenant((tx) => getClaim(tx, TENANT, stuck)))?.state).toBe("posted");
+      expect(await open()).toBe(true);
+
+      await inTenant((tx) =>
+        tx.query("UPDATE crm.expense_claim SET erp_approved_at = now() WHERE tenant_id = $1 AND id = $2", [
+          TENANT,
+          stuck,
+        ]),
+      );
+      expect(await open()).toBe(false);
     });
   });
 

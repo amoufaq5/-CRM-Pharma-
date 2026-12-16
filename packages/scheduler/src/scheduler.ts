@@ -7,7 +7,12 @@ import {
   type NotificationDispatcher,
 } from "@crm/notify";
 import { sweepExpiredStock } from "@crm/sample";
-import { summariseExpensePostSweep, sweepApprovedExpenseClaims } from "@crm/expense";
+import {
+  advanceErpApprovals,
+  summariseErpApprovalPass,
+  summariseExpensePostSweep,
+  sweepApprovedExpenseClaims,
+} from "@crm/expense";
 import {
   summariseTenantDeletionWatch,
   runReferentialCheck,
@@ -602,9 +607,21 @@ export class Scheduler {
         // The tick's client, deliberately NOT wrapped: the sweep opens one transaction per
         // claim, so one claim that cannot post must not roll back the ones that already did. It refuses a client that is already in a tenant context rather than
         // nesting a BEGIN inside one, which is why the wrapper is its job and not ours.
-        return summariseExpensePostSweep(
-          await sweepApprovedExpenseClaims(client, tenantId, { asOf: this.now() }),
+        //
+        // Then the second half of the same job (docs/ADR-0003): a posted claim's ERP `Expense`
+        // lands in `draft`, and the ERP's `submit` and `approve` are each a proposal a person
+        // there approves. This pass asks for the next step once the previous one has executed,
+        // and records the approval once `approve` has. Same job and not a new one because it is
+        // the rest of "hand the claim to the ERP", it needs the same per-claim transactions,
+        // and a job name is a CHECK-constrained vocabulary nothing else needs to grow for it.
+        // After the posting sweep, so a claim posted this tick is in the same pass — its create
+        // is not delivered yet, so it reads as waiting and files nothing early.
+        const asOf = this.now();
+        const posted = summariseExpensePostSweep(
+          await sweepApprovedExpenseClaims(client, tenantId, { asOf }),
         );
+        const approval = summariseErpApprovalPass(await advanceErpApprovals(client, tenantId, { asOf }));
+        return `${posted} ; ${approval}`;
       }
       case "notify_dispatch": {
         // Asked FIRST, and outside the dispatcher guard, because the answer is about this

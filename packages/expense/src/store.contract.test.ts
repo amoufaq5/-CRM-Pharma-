@@ -17,6 +17,7 @@ import {
   InvalidCategoryError,
   InvalidCurrencyError,
   InvalidDateError,
+  ErpApprovalPendingError,
   ErpWriteDeadLetteredError,
   ExpenseClaimNotFoundError,
   MissingErpExpenseIdError,
@@ -200,6 +201,21 @@ describe("expense claims", () => {
       await approveClaim(tx, TENANT, claim.id, MGR, new Date("2026-09-03T09:00:00Z"));
       return claim.id;
     });
+
+  /**
+   * Stands in for the ERP having approved the record (docs/ADR-0003): what the
+   * `expense_post` sweep writes once the `approve` proposal has executed. Set directly here
+   * because this suite's subject is the reimbursement, and `erp-approval.contract.test.ts`
+   * drives the real progression row by row.
+   */
+  const approvedInErp = (id: string): Promise<unknown> =>
+    inTenant((tx) =>
+      tx.query(
+        `UPDATE crm.expense_claim SET erp_approved_at = now()
+          WHERE tenant_id = $1 AND id = $2 AND state = 'posted' AND erp_approved_at IS NULL`,
+        [TENANT, id],
+      ),
+    );
 
   describe("creating a claim", () => {
     it("starts in draft with no snapshot and no ERP ids", async () => {
@@ -702,7 +718,9 @@ describe("expense claims", () => {
           amount: 1234.5,
           currency: "GBP",
           incurred_on: "2026-09-01",
-          state: "approved",
+          // The ERP lifecycle's initial state; `approved` is reached by person-approved
+          // transitions (docs/ADR-0003).
+          state: "draft",
         });
       });
     });
@@ -866,6 +884,7 @@ describe("expense claims", () => {
     it("enqueues the reimburse transition against the id the create minted", async () => {
       const id = await approved();
       await inTenant((tx) => postClaim(tx, TENANT, id, new Date()));
+      await approvedInErp(id);
       const out = await inTenant((tx) => reimburseClaim(tx, TENANT, id));
       expect(out.enqueued).toBe(true);
       expect(out.claim.state).toBe("reimbursed");
@@ -884,6 +903,7 @@ describe("expense claims", () => {
       // keeps that impossible.
       const id = await approved();
       await inTenant((tx) => postClaim(tx, TENANT, id, new Date()));
+      await approvedInErp(id);
       await inTenant(async (tx) => {
         expect((await claimPostingStatus(tx, TENANT, id)).length).toBe(1);
       });
@@ -891,6 +911,32 @@ describe("expense claims", () => {
       await inTenant(async (tx) => {
         expect((await claimPostingStatus(tx, TENANT, id)).length).toBe(2);
       });
+    });
+
+    it("refuses a posted claim a person in the ERP has not approved yet, and queues nothing", async () => {
+      const id = await approved();
+      await inTenant((tx) => postClaim(tx, TENANT, id, new Date()));
+      await inTenant(async (tx) => {
+        const err = await reimburseClaim(tx, TENANT, id).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(ErpApprovalPendingError);
+        expect((err as Error).message).toContain(`/v1/expenses/${id}/erp`);
+      });
+      expect((await inTenant((tx) => getClaim(tx, TENANT, id)))?.state).toBe("posted");
+      await inTenant(async (tx) => {
+        expect((await claimPostingStatus(tx, TENANT, id)).map((s) => s.operation)).toEqual(["create"]);
+      });
+    });
+
+    it("is refused by the database too, so a repair cannot skip the ERP approval (0078)", async () => {
+      const id = await approved();
+      await inTenant((tx) => postClaim(tx, TENANT, id, new Date()));
+      const message = await inTenant((tx) =>
+        tx
+          .query("UPDATE crm.expense_claim SET state = 'reimbursed' WHERE tenant_id = $1 AND id = $2", [TENANT, id])
+          .then(() => null)
+          .catch((e: unknown) => (e as Error).message),
+      );
+      expect(message).toContain("erp_approved_at");
     });
 
     it("cannot reimburse a claim that was never posted", async () => {
@@ -935,6 +981,7 @@ describe("expense claims", () => {
     it("refuses to mark a claim reimbursed when its reimburse transition is dead", async () => {
       const id = await approved();
       await inTenant((tx) => postClaim(tx, TENANT, id, new Date()));
+      await approvedInErp(id);
       await inTenant((tx) => reimburseClaim(tx, TENANT, id));
       // Kill the transition row, not the create.
       await inTenant(async (tx) => {
@@ -961,6 +1008,7 @@ describe("expense claims", () => {
     it("is terminal", async () => {
       const id = await approved();
       await inTenant((tx) => postClaim(tx, TENANT, id, new Date()));
+      await approvedInErp(id);
       await inTenant((tx) => reimburseClaim(tx, TENANT, id));
       await inTenant(async (tx) => {
         await expect(reimburseClaim(tx, TENANT, id)).rejects.toBeInstanceOf(

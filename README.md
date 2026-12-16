@@ -159,8 +159,8 @@ authorisation on its own.
 | `GET\|POST /v1/expenses` | own claims (`?state=` repeats) / file one |
 | `POST /v1/expenses/:id/submit` | snapshots the S&M account in force now; **refused if the category is unmapped** |
 | `POST /v1/expenses/:id/{approve,reject}` | the approver must supervise the claimant and not be them |
-| `POST /v1/expenses/:id/{post,reimburse}` | hand it to the ERP, then record the reimbursement |
-| `GET /v1/expenses/:id/erp` | where the claim's ERP writes have got to |
+| `POST /v1/expenses/:id/{post,reimburse}` | hand it to the ERP, then record the reimbursement (refused 409 until a person in the ERP has approved it) |
+| `GET /v1/expenses/:id/erp` | where the claim's ERP writes have got to, and `erpApproval`: waiting for which person-approved step, approved, or refused (and whether a second person is needed) |
 | `GET /v1/admin/expense-accounts` | the map, plus the categories reps claim against that nothing can post |
 | `PUT\|DELETE /v1/admin/expense-accounts/:category` | map a category, or deactivate it (**administrator**) |
 
@@ -648,6 +648,17 @@ employee-reimbursements-payable account anywhere in either system, and one ERP s
 cannot both create an `Expense` and write the GL. All three are in ADR-0001's open table
 with what would close them. Guessing the credit side would dead-letter the write and raise
 `erp_write_failed` at a rep for a misconfiguration they cannot fix.
+
+**A person in the ERP approves each claim** (docs/ADR-0003). The ERP refuses a create outside
+its lifecycle's initial state, so the CRM creates the `Expense` in `draft` and then asks for
+`submit` and `approve`, one after the other — each an agent proposal a person approves in the
+ERP's Agent requests inbox, and each filed only once the previous one has executed. The
+`expense_post` job does it on its second pass. Until the ERP record reaches `approved` the
+claim stays `posted` and `GET /v1/expenses/:id/erp` says `waiting_for_erp_approval` and which
+step; `reimburse` is refused until then. A rejected step tells the rep and their manager with the
+person's note; retrying the dead write files a fresh request. If the ERP runs with
+`--segregation-of-duties`, the person who approved the create may not approve `approve` or
+`reimburse`, and the refusal says a **second person** must approve.
 
 ## Attachments: a signature you can actually produce
 
@@ -1429,7 +1440,9 @@ the AI, FX-rate and agent-run flags are left out), provisions a tenant, an ERP a
 the CRM's agent through the ERP's own routes, and drives the CRM's shipped dist and scheduler
 binary at it as that agent: the credential from `ERP_AGENT_KEYS_FILE`, every read, the isolation
 rule on the wire (a rep's token is refused by the ERP), proposals for writes the agent may not
-make alone, a grant, a suspension. `LIVE_RECAPTURE_BASELINE=1` also recaptures
+make alone, a grant, an expense claim taken from draft to approved in the ERP by person
+approvals and then reimbursed (docs/ADR-0003; `LIVE_SEGREGATION_OF_DUTIES=1` reruns it with the
+ERP's segregation of duties, where a second person must approve), a suspension. `LIVE_RECAPTURE_BASELINE=1` also recaptures
 `packages/acl/schema/baseline.json` from that ERP. It also proves the shipped ERP refuses the
 older arrangement.
 
@@ -1508,7 +1521,8 @@ be configured against a shipped ERP. An ERP administrator creates the agent with
 never `erp_admin` or `platform_admin`, which the CRM refuses — and the scheduler reads its
 `cea_…` key from `ERP_AGENT_KEYS_FILE`. Reads are automatic for an agent; a create needs the
 company's grant or a person's approval, which the relay requests for it in the ERP
-(`POST /v1/agent/proposals`) and waits for; a transition always needs a person.
+(`POST /v1/agent/proposals`) and waits for; a transition always needs a person — so every
+expense claim is approved by a person in the ERP (docs/ADR-0003).
 `deploy/README.md` has the per-company steps.
 
 **The older path** — the CRM signing its own short-lived Ed25519 token per tenant — is kept for
