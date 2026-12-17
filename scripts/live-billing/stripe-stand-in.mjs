@@ -5,7 +5,8 @@
 //
 // A test instrument, never a source of truth. Loopback only. `/__control/*` is how the harness
 // plays the parts Stripe and the ERP play in production: the ERP creating a company's
-// subscription, Stripe moving it to past_due, Stripe signing the event it delivers.
+// subscription, Stripe moving it to past_due, Stripe renewing it, Stripe signing the event it
+// delivers.
 //
 // Usage: node stripe-stand-in.mjs <webhook-secret> [port]   → prints `stripe stand-in listening on <port>`
 import { createServer } from "node:http";
@@ -44,12 +45,18 @@ async function control(req, res, path) {
         prices: b.lookupKeys.map((k) => `price_${k}`),
         trialDays: b.trialDays ?? null,
         metadata: { erp_tenant_id: b.tenant, tenant_id: b.tenant },
+        // A subscription the company has paid for a while: its period began this many days ago.
+        ...(b.periodStartedDaysAgo !== undefined ? { periodStartSeconds: model.nowSeconds() - b.periodStartedDaysAgo * 86400 } : {}),
       });
       return send(res, 200, { customer: customer.id, subscription: s.id });
     }
     case "/__control/status":
       model.setStatus(b.subscription, b.status);
       return send(res, 200, model.view(b.subscription));
+    case "/__control/renew":
+      // Stripe renewing the subscription now: its period ends at this instant and the next begins,
+      // invoiced as Stripe would (every item's full price, its own discounts applied).
+      return send(res, 200, model.endPeriodNow(b.subscription));
     case "/__control/event":
       // Signed with the CRM endpoint's secret, as Stripe signs per endpoint.
       return send(res, 200, model.event(b.subscription, b.type, secret, b.createdSeconds));
@@ -57,6 +64,8 @@ async function control(req, res, path) {
       return send(res, 200, {
         customers: [...model.customers.values()],
         subscriptions: [...model.subscriptions.keys()].map((id) => model.view(id)),
+        coupons: [...model.coupons.values()],
+        invoices: [...model.invoices.values()],
         calls: model.calls,
       });
     default:

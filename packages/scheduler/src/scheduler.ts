@@ -23,7 +23,7 @@ import {
 import { sweepReceipts } from "@crm/erasure";
 import type { TombstoneReader } from "@crm/acl";
 import { summarisePushDispatch, type PushDispatcher } from "@crm/device";
-import { formatBandResult, formatTrialAnswer, type BillingService } from "@crm/billing";
+import { formatBandResult, formatFreeMonthAnswer, formatTrialAnswer, type BillingService } from "@crm/billing";
 import type { Pool, PoolClient } from "pg";
 
 import type { JobName, PlatformJobName } from "./jobs.js";
@@ -657,7 +657,13 @@ export class Scheduler {
         // The tick's client, unwrapped: the starter opens its own tenant contexts around each
         // Stripe call, so no transaction is held open across a network round trip.
         const a = await billing.trial(tenantId, client);
-        return formatTrialAnswer(tenantId, a) ?? a.outcome;
+        // Then the free first month of a company that added the CRM to a subscription it already
+        // paid for (docs/ADR-0011): its $0 receipt, and the invoice for the rest of the period the
+        // moment its thirty days are over. Every minute, so that charge is never a tick late.
+        const f = await billing.freeMonth(tenantId, client);
+        const trialLine = formatTrialAnswer(tenantId, a) ?? a.outcome;
+        const freeLine = formatFreeMonthAnswer(tenantId, f);
+        return freeLine === null ? trialLine : `${trialLine}; ${freeLine}`;
       }
       case "billing_reconcile": {
         const billing = this.options.billing;

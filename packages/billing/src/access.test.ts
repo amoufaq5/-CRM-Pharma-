@@ -17,7 +17,7 @@ const TENANT = "a1000000-0000-4000-8000-000000000001";
 const NOW = new Date("2026-12-16T12:00:00.000Z");
 
 function item(id: string, key: string, interval = "month"): StripeSubscription["items"][number] {
-  return { id, priceId: `price_${key}`, lookupKey: key, recurringInterval: interval, priceMetadata: {}, quantity: 1, currentPeriodEnd: 1_800_000_000 };
+  return { id, priceId: `price_${key}`, lookupKey: key, recurringInterval: interval, priceMetadata: {}, quantity: 1, unitAmount: null, currency: null, currentPeriodStart: null, currentPeriodEnd: 1_800_000_000, metadata: {}, created: null, discounts: [] };
 }
 
 function sub(over: Partial<StripeSubscription> = {}): StripeSubscription {
@@ -27,6 +27,7 @@ function sub(over: Partial<StripeSubscription> = {}): StripeSubscription {
     status: "active",
     metadata: { erp_tenant_id: TENANT },
     items: [item("si_erp", "crossengin_erp_core_u25_month"), item("si_crm", "crossengin_crm_pharma_u10_month")],
+    currentPeriodStart: null,
     currentPeriodEnd: 1_800_000_000,
     trialEnd: null,
     canceledAt: null,

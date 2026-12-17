@@ -10,7 +10,7 @@ import { crmBand, type UserBandId } from "./catalog.js";
  * the same company still over the same cap tells nobody twice.
  */
 
-export const BAND_NOTICE_EVENTS = ["moved_up", "over_trial_cap", "needs_quote", "move_up_not_configured"] as const;
+export const BAND_NOTICE_EVENTS = ["moved_up", "moved_up_in_free_month", "over_trial_cap", "needs_quote", "move_up_not_configured"] as const;
 export type BandNoticeEvent = (typeof BAND_NOTICE_EVENTS)[number];
 
 export interface BandNotice {
@@ -19,6 +19,8 @@ export interface BandNotice {
   readonly fromBand: UserBandId;
   readonly toBand: UserBandId;
   readonly users: number;
+  /** For a move inside the free first month (docs/ADR-0011): when it ends. */
+  readonly freeUntil?: string | null;
 }
 
 function capText(band: UserBandId): string {
@@ -36,6 +38,16 @@ export function bandNoticeText(n: BandNotice): { readonly subject: string; reado
           `${String(n.users)} people can now sign in to the CRM, more than ${capText(n.fromBand)} covers, so the plan moved to ` +
           `${capText(n.toBand)} at once. The difference for the rest of this billing period is invoiced now. Nobody was refused. ` +
           `If you disable logins, the plan moves back down at renewal.`,
+      };
+    case "moved_up_in_free_month":
+      return {
+        severity: "info",
+        subject: `The CRM plan moved up to ${capText(n.toBand)}`,
+        body:
+          `${String(n.users)} people can now sign in to the CRM, more than ${capText(n.fromBand)} covers, so the plan moved to ` +
+          `${capText(n.toBand)} at once. Your first CRM month is free${n.freeUntil != null ? ` until ${n.freeUntil.slice(0, 10)}` : ""}, ` +
+          `so nothing is charged for the move now; when the free month ends, the rest of the billing period is invoiced at ` +
+          `${capText(n.toBand)}. Nobody was refused.`,
       };
     case "over_trial_cap":
       return {
@@ -79,7 +91,7 @@ export async function notifyBandAdministrators(tx: PoolClient, tenantId: string,
       subject: text.subject,
       body: text.body,
       dedupKey: `billing-band:${n.event}:${n.itemId}:${n.fromBand}:${n.toBand}`,
-      payload: { event: n.event, fromBand: n.fromBand, toBand: n.toBand, users: n.users },
+      payload: { event: n.event, fromBand: n.fromBand, toBand: n.toBand, users: n.users, ...(n.freeUntil != null ? { freeUntil: n.freeUntil } : {}) },
     });
     if (r.created) raised += 1;
   }

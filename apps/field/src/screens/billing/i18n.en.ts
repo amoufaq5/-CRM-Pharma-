@@ -35,6 +35,15 @@ export const en = {
   priceQuoted: "Price as quoted",
   noPlan: "The company's subscription carries no CRM line yet.",
   renews: "Renews {date}",
+  // The free first month, for a company that added the CRM to a subscription it already paid for.
+  freeMonthHeading: "First month free, until {date}.",
+  freeMonthThen: "Nothing is charged for the CRM until then; after it, the CRM is charged with the rest of your subscription.",
+  freeMonthThenMonth:
+    "Nothing is charged for the CRM until then. After it, the rest of that month is invoiced at {amount} per month, and the CRM renews with the rest of your subscription.",
+  freeMonthThenYear:
+    "Nothing is charged for the CRM until then. After it, the rest of your subscription's year is invoiced at {amount} per year, and the CRM renews with the rest of your subscription.",
+  freeMonthEnded: "The first month was free, until {date}. {amount} was invoiced for {from} to {to}.",
+  freeMonthOver: "The first month was free, until {date}.",
 
   usersHeading: "People who can sign in",
   usersOf: "{count} of {cap}",

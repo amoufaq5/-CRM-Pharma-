@@ -161,9 +161,10 @@ The scheduler's `billing_trial` job (every minute) gives each active company one
   at u10, no card, `trial_settings.end_behavior.missing_payment_method = cancel` (as the ERP does).
 
 Stripe cannot trial an item on an existing subscription, so the item's first month is free a
-different way: on a `trialing` or **monthly** `active` subscription it is added with
-`proration_behavior=none` — free until the subscription's own renewal, at most one month; on an
-annual `active` subscription it is prorated now (see *Open*).
+different way: on a `trialing` subscription it is added with `proration_behavior=none`; on an
+`active` one, monthly or annual, it is added unprorated with a 100% item discount for 30 days and
+the rest of the period is invoiced when the month ends (ADR-0011, which replaced this section's
+first rule — free only until the renewal, prorated now on an annual subscription).
 
 **Provisioning never waits on Stripe.** A company is provisioned by `INSERT INTO crm.tenant`, as
 before. If Stripe is unreachable the step records the failure and retries with backoff (1 minute
@@ -242,8 +243,8 @@ These are the ERP's to make (read here, not edited):
 
 ## Open
 
-- **An annual `active` subscription gets no free CRM month.** Adding the item prorates it now.
-  A 30-day coupon on the item, or a decision that annual buyers are past trialling, would settle it.
+- ~~**An annual `active` subscription gets no free CRM month.**~~ Settled by ADR-0011: every
+  `active` subscription, monthly or annual, gets 30 free days, then the rest of the period.
 - **Access with no recorded row is full while the trial step is making the line.** A company whose
   step can never succeed (no Stripe key, a price missing from the catalog) keeps full access; the
   step's error is on the administrator's screen and in the scheduler's log, and nothing escalates it.

@@ -285,3 +285,177 @@ export async function tenantDisplayName(tx: PoolClient, tenantId: string): Promi
   const { rows } = await tx.query<{ display_name: string }>("SELECT display_name FROM crm.tenant WHERE tenant_id = $1", [tenantId]);
   return rows[0]?.display_name ?? null;
 }
+
+// ---- the free first month (0121, docs/ADR-0011) ---------------------------------------------------
+
+export const FREE_MONTH_STATUSES = ["promised", "granted", "settled", "ended"] as const;
+export type FreeMonthStatus = (typeof FREE_MONTH_STATUSES)[number];
+
+export interface FreeMonth {
+  readonly tenantId: string;
+  readonly status: FreeMonthStatus;
+  readonly subscriptionId: string;
+  readonly itemId: string | null;
+  readonly interval: BillingInterval;
+  readonly grantedAt: string;
+  readonly freeUntil: string;
+  readonly receiptInvoiceId: string | null;
+  readonly chargeInvoiceId: string | null;
+  readonly chargedCents: number | null;
+  readonly chargedFrom: string | null;
+  readonly chargedUntil: string | null;
+  readonly settlementNote: string | null;
+  readonly settledAt: string | null;
+  readonly attempts: number;
+  readonly lastError: string | null;
+  readonly nextAttemptAt: string;
+}
+
+interface FreeMonthRow {
+  tenant_id: string;
+  status: FreeMonthStatus;
+  stripe_subscription_id: string;
+  stripe_item_id: string | null;
+  billing_interval: BillingInterval;
+  granted_at: Date;
+  free_until: Date;
+  receipt_invoice_id: string | null;
+  charge_invoice_id: string | null;
+  charged_cents: number | null;
+  charged_from: Date | null;
+  charged_until: Date | null;
+  settlement_note: string | null;
+  settled_at: Date | null;
+  attempts: number;
+  last_error: string | null;
+  next_attempt_at: Date;
+}
+
+const FREE_MONTH_COLUMNS =
+  "tenant_id::text AS tenant_id, status, stripe_subscription_id, stripe_item_id, billing_interval, granted_at, free_until, " +
+  "receipt_invoice_id, charge_invoice_id, charged_cents, charged_from, charged_until, settlement_note, settled_at, " +
+  "attempts, last_error, next_attempt_at";
+
+function freeMonthFromRow(r: FreeMonthRow): FreeMonth {
+  return {
+    tenantId: r.tenant_id,
+    status: r.status,
+    subscriptionId: r.stripe_subscription_id,
+    itemId: r.stripe_item_id,
+    interval: r.billing_interval,
+    grantedAt: r.granted_at.toISOString(),
+    freeUntil: r.free_until.toISOString(),
+    receiptInvoiceId: r.receipt_invoice_id,
+    chargeInvoiceId: r.charge_invoice_id,
+    chargedCents: r.charged_cents,
+    chargedFrom: isoOrNull(r.charged_from),
+    chargedUntil: isoOrNull(r.charged_until),
+    settlementNote: r.settlement_note,
+    settledAt: isoOrNull(r.settled_at),
+    attempts: r.attempts,
+    lastError: r.last_error,
+    nextAttemptAt: r.next_attempt_at.toISOString(),
+  };
+}
+
+export async function readFreeMonth(tx: PoolClient, tenantId: string): Promise<FreeMonth | null> {
+  const { rows } = await tx.query<FreeMonthRow>(`SELECT ${FREE_MONTH_COLUMNS} FROM crm.billing_free_month WHERE tenant_id = $1`, [tenantId]);
+  const r = rows[0];
+  return r === undefined ? null : freeMonthFromRow(r);
+}
+
+/**
+ * Promises a company its free month BEFORE the item is added, so an attempt that added the item
+ * and stopped before recording it is recognised by the next one. The dates are provisional until
+ * the grant, which takes them from the item Stripe created. A row that already exists is kept: the
+ * free month is given once per company.
+ */
+export async function promiseFreeMonth(
+  tx: PoolClient,
+  input: { readonly tenantId: string; readonly subscriptionId: string; readonly interval: BillingInterval; readonly grantedAt: Date; readonly freeUntil: Date },
+): Promise<FreeMonth> {
+  await tx.query(
+    `INSERT INTO crm.billing_free_month (tenant_id, stripe_subscription_id, billing_interval, granted_at, free_until, next_attempt_at)
+     VALUES ($1, $2, $3, $4, $5, $4) ON CONFLICT (tenant_id) DO NOTHING`,
+    [input.tenantId, input.subscriptionId, input.interval, input.grantedAt, input.freeUntil],
+  );
+  return (await readFreeMonth(tx, input.tenantId))!;
+}
+
+/** The item exists in Stripe with the free month's discount. */
+export async function markFreeMonthGranted(
+  tx: PoolClient,
+  tenantId: string,
+  input: { readonly subscriptionId: string; readonly itemId: string; readonly grantedAt: Date; readonly freeUntil: Date; readonly at: Date },
+): Promise<void> {
+  // Due at once by the caller's clock, for the receipt (the database's would disagree with a test
+  // clock or a skewed host).
+  await tx.query(
+    `UPDATE crm.billing_free_month
+        SET status = 'granted', stripe_subscription_id = $2, stripe_item_id = $3, granted_at = $4, free_until = $5,
+            next_attempt_at = $6, attempts = 0, last_error = NULL, updated_at = now()
+      WHERE tenant_id = $1 AND status = 'promised'`,
+    [tenantId, input.subscriptionId, input.itemId, input.grantedAt, input.freeUntil, input.at],
+  );
+}
+
+export async function markFreeMonthReceipt(tx: PoolClient, tenantId: string, invoiceId: string): Promise<void> {
+  await tx.query(
+    `UPDATE crm.billing_free_month SET receipt_invoice_id = $2, updated_at = now()
+      WHERE tenant_id = $1 AND receipt_invoice_id IS NULL`,
+    [tenantId, invoiceId],
+  );
+}
+
+/** Remembers the settlement's invoice as soon as Stripe made it, so a retry finishes that one. */
+export async function markFreeMonthChargeInvoice(tx: PoolClient, tenantId: string, invoiceId: string): Promise<void> {
+  await tx.query(
+    `UPDATE crm.billing_free_month SET charge_invoice_id = $2, updated_at = now()
+      WHERE tenant_id = $1 AND charge_invoice_id IS NULL AND status = 'granted'`,
+    [tenantId, invoiceId],
+  );
+}
+
+export async function markFreeMonthSettled(
+  tx: PoolClient,
+  tenantId: string,
+  input:
+    | { readonly status: "settled"; readonly invoiceId: string | null; readonly cents: number; readonly from: Date; readonly until: Date; readonly note: string | null; readonly at: Date }
+    | { readonly status: "ended"; readonly note: string; readonly at: Date },
+): Promise<void> {
+  if (input.status === "settled") {
+    await tx.query(
+      `UPDATE crm.billing_free_month
+          SET status = 'settled', charge_invoice_id = COALESCE($2, charge_invoice_id), charged_cents = $3,
+              charged_from = $4, charged_until = $5, settlement_note = $6, settled_at = $7, last_error = NULL, updated_at = now()
+        WHERE tenant_id = $1 AND status IN ('promised', 'granted')`,
+      [tenantId, input.invoiceId, input.cents, input.from, input.until, input.note, input.at],
+    );
+    return;
+  }
+  await tx.query(
+    `UPDATE crm.billing_free_month
+        SET status = 'ended', settlement_note = $2, settled_at = $3, last_error = NULL, updated_at = now()
+      WHERE tenant_id = $1 AND status IN ('promised', 'granted')`,
+    [tenantId, input.note.slice(0, 500), input.at],
+  );
+}
+
+/** A failed pass: counted, the reason kept (bounded), and the next attempt pushed out. */
+export async function markFreeMonthFailed(tx: PoolClient, tenantId: string, error: string, nextAttemptAt: Date, countAttempt = true): Promise<void> {
+  await tx.query(
+    `UPDATE crm.billing_free_month
+        SET attempts = attempts + $4, last_error = $2, next_attempt_at = $3, updated_at = now()
+      WHERE tenant_id = $1 AND status IN ('promised', 'granted')`,
+    [tenantId, error.slice(0, 1000) || "unknown error", nextAttemptAt, countAttempt ? 1 : 0],
+  );
+}
+
+/**
+ * Serialises the free month's settlement with a band move for the same company, across processes
+ * (the API's login hook and the scheduler): held for the transaction, so whichever runs second sees
+ * what the first did — a move never lands unprorated on a line that was just settled.
+ */
+export async function lockFreeMonth(tx: PoolClient, tenantId: string): Promise<void> {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('crm.billing_free_month:' || $1, 0))", [tenantId]);
+}

@@ -124,6 +124,49 @@ describe("the billing banner and screen (0120)", () => {
     expect(renderBillingScreen()).toContain("الفترة التجريبية");
   });
 
+  it("tells an administrator who added the CRM to a paid subscription that the first month is free, and until when", async () => {
+    const server = installFakeServer();
+    state.roles = ["administrator"];
+    const annual = {
+      ...SUMMARY,
+      status: "active",
+      trialEnd: null,
+      plan: { module: "crm_pharma", band: "u10", interval: "year", maxUsers: 10, monthlyUsd: 199, renewsAt: "2027-05-30T09:00:00.000Z" },
+      trialStep: { ...SUMMARY.trialStep, outcome: "added_to_subscription" },
+      freeMonth: {
+        open: true,
+        status: "granted",
+        grantedAt: "2026-12-16T09:00:00.000Z",
+        freeUntil: "2027-01-15T09:00:00.000Z",
+        chargedCents: null,
+        chargedFrom: null,
+        chargedUntil: null,
+        lastError: null,
+      },
+    };
+    server.answer("GET", "/v1/admin/billing", { status: 200, body: annual });
+    await loadSummary();
+    let html = renderBillingScreen();
+    expect(html).toContain("First month free, until 2027-01-15.");
+    expect(html).toContain("the rest of your subscription's year is invoiced at $1,990.00 per year");
+    expect(html).not.toContain("Trial ends");
+    setLocale("ar");
+    html = renderBillingScreen();
+    expect(html).toContain("الشهر الأول مجاني حتى");
+    expect(html).toContain("بقية سنة اشتراكك");
+
+    setLocale("en");
+    server.answer("GET", "/v1/admin/billing", {
+      status: 200,
+      body: {
+        ...annual,
+        freeMonth: { ...annual.freeMonth, open: false, status: "settled", chargedCents: 147_575, chargedFrom: "2027-01-15T09:00:00.000Z", chargedUntil: "2027-05-30T09:00:00.000Z" },
+      },
+    });
+    await loadSummary();
+    expect(renderBillingScreen()).toContain("The first month was free, until 2027-01-15. $1,475.75 was invoiced for 2027-01-15 to 2027-05-30.");
+  });
+
   it("says billing is off, and keeps the screen from a rep", async () => {
     const server = installFakeServer();
     state.roles = ["administrator"];

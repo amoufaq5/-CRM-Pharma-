@@ -58,6 +58,21 @@ export const BillingSummary = z.union([
         nextAttemptAt: z.string(),
       })
       .nullable(),
+    // The free first month of a company that added the CRM to a subscription it already paid for
+    // (docs/ADR-0011). Optional so an older server's answer still reads.
+    freeMonth: z
+      .object({
+        open: z.boolean(),
+        status: z.string(),
+        grantedAt: z.string(),
+        freeUntil: z.string(),
+        chargedCents: z.number().int().nullable(),
+        chargedFrom: z.string().nullable(),
+        chargedUntil: z.string().nullable(),
+        lastError: z.string().nullable(),
+      })
+      .nullable()
+      .optional(),
     portalAvailable: z.boolean(),
     stripeConfigured: z.boolean(),
   }),
