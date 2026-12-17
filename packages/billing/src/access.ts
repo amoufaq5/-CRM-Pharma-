@@ -72,7 +72,7 @@ function iso(seconds: number | null): string | null {
 /**
  * When access stopped being full, for a lapsed status, or null. A cancellation carries its own
  * instant (`ended_at`, else `canceled_at`); `past_due` and `unpaid` carry none, so the moment Stripe
- * described the subscription stands for it. The store keeps the earliest — CrossEngin ADR-0530's
+ * described the subscription stands for it. The store keeps the earliest — CrossEngin ADR-0524's
  * rule, so the CRM and the ERP count the same fourteen days from the same moment.
  */
 export function lapseInstant(sub: Pick<StripeSubscription, "status" | "endedAt" | "canceledAt">, observedAt: Date): string | null {

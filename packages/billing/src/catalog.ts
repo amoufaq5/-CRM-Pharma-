@@ -1,5 +1,5 @@
 /**
- * The CRM's half of CrossEngin's accepted subscription model (CrossEngin ADR-0530), as data.
+ * The CRM's half of CrossEngin's accepted subscription model (CrossEngin ADR-0524), as data.
  *
  * The ERP owns the whole catalog (`packages/operate-runtime/src/module-catalog.ts` there): three
  * modules, their bands, their prices and how a Stripe price is recognised as one of them. The CRM

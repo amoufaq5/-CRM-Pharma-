@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | **Accepted** (2026-12-17) |
 | **Date** | 2026-12-17 |
-| **Implements** | CrossEngin's accepted subscription model (CrossEngin ADR-0530 – ADR-0532: per company, per module, per month in USD, bands, trial, grace), for the `crm_pharma` module |
+| **Implements** | CrossEngin's accepted subscription model (CrossEngin ADR-0524 – ADR-0526: per company, per module, per month in USD, bands, trial, grace), for the `crm_pharma` module |
 | **Related** | ADR-0001 (integration architecture), ADR-0002 (the CRM is an ERP agent and holds no ERP client in its API), ADR-0006 (the phone app and its outbox), ADR-0007 (the CRM signs its own people in) |
 | **Migration** | `0120_the_crm_bills_its_own_module.sql` |
 | **Verified** | `scripts/verify-billing-live.sh`: the real API and scheduler binaries as `crm_app` on PostgreSQL 16, the real field app in Chromium at 390px, Stripe replaced by a local stand-in reached through `STRIPE_API_BASE_URL` |
