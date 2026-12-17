@@ -43,8 +43,25 @@ import {
   upsertAccountMapping,
 } from "../../packages/expense/dist/index.js";
 import { inbox } from "../../packages/notify/dist/index.js";
-import { OutboxRelay, enqueueOutbox, proposalMarker, reviveDeadLetter } from "../../packages/relay/dist/index.js";
-import { erpMirrorFor } from "../../packages/sample/dist/index.js";
+import { OutboxRelay, deadLetter, enqueueOutbox, proposalMarker, reviveDeadLetter } from "../../packages/relay/dist/index.js";
+import {
+  ControlledUnitsError,
+  compareRep,
+  confirmIssue,
+  disburseSamples,
+  enqueueErpMirror,
+  erpMirrorFor,
+  getLot,
+  issuesFor,
+  pollIssues,
+  registerLot,
+  returnToWarehouse,
+  stockLocationFor,
+  unitsFor,
+  writeOff,
+} from "../../packages/sample/dist/index.js";
+import { erpStockMovementReader } from "../../packages/scheduler/dist/index.js";
+import { SnapshotRefresher } from "../../packages/sync/dist/index.js";
 
 const ERP_BASE = process.env["ERP_BASE_URL"];
 const TENANT = process.env["LIVE_TENANT_ID"];
@@ -653,6 +670,374 @@ expect(
   reimburseDecision.status === 200 && reimbRow.state === "delivered" && reimbRow.settled_by === "person_approved" && (await erpExpenseState()) === "reimbursed",
   "the person approves the reimburse: the ERP Expense is reimbursed",
   `approve=${reimburseDecision.status} outbox=${reimbRow.state}/${reimbRow.settled_by} erp=${await erpExpenseState()}`,
+);
+
+// ---------------------------------------------------------------------------
+section("S. stock that says what moved (docs/ADR-0009, the ERP's ADR-0522)");
+// The ERP PERSON sets up what a warehouse would: two tracked items, a rep's custody location
+// named by their employee, stock at the depot, and three issues to the rep — each the ERP's own
+// transfer pair, the transfer_in naming its transfer_out. Everything after that is the CRM's
+// shipped code: the snapshot sweep, the issue poll over the scheduler's reader, the rep's
+// confirmations, the mirrors and the reconciliation.
+const LOT = `L-${stamp}`;
+const SER_LOT = `S-${stamp}`;
+const EXPIRY = "2027-10-31";
+const SERIALS = [`SN-${stamp}-1`, `SN-${stamp}-2`, `SN-${stamp}-3`];
+const itLot = await mk("/v1/items", {
+  sku: `LOT-${stamp}`,
+  name: "Lot-tracked sample",
+  standard_cost: 4,
+  tracking: "lot",
+  expiry_tracked: true,
+});
+const itSer = await mk("/v1/items", {
+  sku: `SER-${stamp}`,
+  name: "Serial-tracked sample",
+  standard_cost: 20,
+  tracking: "serial",
+  expiry_tracked: true,
+});
+const emp2 = await mk("/v1/employees", {
+  employee_number: `W-${stamp}`,
+  given_name: "Wit",
+  family_name: "Ness",
+  work_email: `wit.${stamp}@live.test`,
+  hire_date: "2026-01-05",
+});
+const custody = await mk("/v1/warehouses", {
+  code: `CUST-${stamp}`,
+  name: "Ada's sample bag",
+  warehouse_type: "field_custody",
+  custodian_employee_id: emp.id,
+});
+const at = (offsetMinutes = 0) => new Date(Date.now() + offsetMinutes * 60_000).toISOString();
+const move = (body) => mk("/v1/stock-movements", { occurred_at: at(), ...body });
+await move({ item_id: itLot.id, warehouse_id: wh.id, movement_type: "receipt", quantity: 50, lot_number: LOT, expiry_date: EXPIRY });
+await move({
+  item_id: itSer.id,
+  warehouse_id: wh.id,
+  movement_type: "receipt",
+  quantity: 3,
+  lot_number: SER_LOT,
+  expiry_date: EXPIRY,
+  serial_numbers: SERIALS,
+});
+const issuePair = async (item, quantity, trace) => {
+  const out = await move({
+    item_id: item.id,
+    warehouse_id: wh.id,
+    movement_type: "transfer_out",
+    quantity,
+    destination_warehouse_id: custody.id,
+    reference: `ISS-${stamp}-${crypto.randomUUID().slice(0, 6)}`,
+    ...trace,
+  });
+  const inn = await move({
+    item_id: item.id,
+    warehouse_id: custody.id,
+    movement_type: "transfer_in",
+    quantity,
+    transfer_out_movement_id: out.id,
+    ...trace,
+  });
+  return { out, inn };
+};
+const lotIssue = await issuePair(itLot, 10, { lot_number: LOT, expiry_date: EXPIRY });
+await issuePair(itLot, 4, { lot_number: LOT, expiry_date: EXPIRY });
+const serIssue = await issuePair(itSer, 3, { lot_number: SER_LOT, expiry_date: EXPIRY, serial_numbers: SERIALS });
+ok(`the admin made Item ${itLot.id} (lot), Item ${itSer.id} (serial), custody location ${custody.id} for Employee ${emp.id}, and three issue pairs`);
+
+// The CRM learns the ERP's items and warehouses through the scheduler's own sweep, as the agent.
+const refresher = new SnapshotRefresher({ pool, client });
+const productSweep = await refresher.refresh(TENANT, "product", "full");
+const warehouseSweep = await refresher.refresh(TENANT, "warehouse", "full");
+const snap = await inCrm(async (tx) => {
+  const p = await tx.query(
+    "SELECT erp_item_id, tracking, expiry_tracked FROM crm.product_snapshot WHERE erp_item_id = ANY($1::text[]) ORDER BY tracking",
+    [[itLot.id, itSer.id]],
+  );
+  const w = await tx.query(
+    "SELECT warehouse_type, custodian_employee_id FROM crm.warehouse_snapshot WHERE erp_warehouse_id = $1",
+    [custody.id],
+  );
+  return { items: p.rows, wh: w.rows[0] };
+});
+expect(
+  productSweep.rejected.length === 0 &&
+    warehouseSweep.rejected.length === 0 &&
+    snap.items.map((i) => `${i.tracking}/${i.expiry_tracked}`).join(",") === "lot/true,serial/true" &&
+    snap.wh?.warehouse_type === "field_custody" &&
+    snap.wh?.custodian_employee_id === emp.id,
+  "the snapshot sweep carries Item.tracking, expiry_tracked and the custody location's custodian",
+  `items=${JSON.stringify(snap.items.map((i) => i.tracking))} wh=${JSON.stringify(snap.wh)}`,
+);
+
+// A manager has already decided which of these products is a controlled sample (the CRM's
+// regulatory flag): one earlier lot of each, as a lot registered by hand would be.
+const COLLEAGUE = crypto.randomUUID();
+await inCrm(async (tx) => {
+  await registerLot(tx, TENANT, { erpItemId: itLot.id, lotNumber: `SEED-${stamp}`, materialKind: "drug_sample", expiryDate: "2027-01-31", controlled: false });
+  await registerLot(tx, TENANT, { erpItemId: itSer.id, lotNumber: `SEED-${stamp}`, materialKind: "drug_sample", expiryDate: "2027-01-31", controlled: true });
+  await tx.query(
+    `INSERT INTO crm.rep_profile (id, tenant_id, subject, employee_number, display_name, erp_employee_id)
+     VALUES ($1,$2,$3,$4,'Wit Ness',$5)`,
+    [COLLEAGUE, TENANT, `live-wit-${stamp}`, `W-${stamp}`, emp2.id],
+  );
+  await tx.query(
+    `INSERT INTO crm.territory_assignment (tenant_id, territory_id, rep_profile_id, role, valid_from)
+     VALUES ($1,$2,$3,'primary','2026-01-01')`,
+    [TENANT, TERRITORY, COLLEAGUE],
+  );
+  await tx.query(
+    `INSERT INTO crm.account_assignment (tenant_id, territory_id, erp_account_id, valid_from)
+     VALUES ($1,$2,$3,'2026-01-01')`,
+    [TENANT, TERRITORY, `ACC-${stamp}`],
+  );
+});
+
+const location = await inCrm((tx) => stockLocationFor(tx, REP));
+expect(
+  location?.erp_warehouse_id === custody.id && location?.source === "erp" && location?.override_id === null,
+  "the rep's custody location is resolved from the ERP by their employee, with no hand-set map",
+  JSON.stringify(location),
+);
+
+// The poll, through the scheduler's reader at two movements a page so a location's read must cross pages.
+const listCalls = () =>
+  wire.filter((w) => w.method === "GET" && /\/v1\/stock-movements\?/.test(w.url) && new URL(w.url).searchParams.get("warehouse_id") !== null);
+const reader = erpStockMovementReader(client, { pageSize: 2 });
+const before1 = listCalls().length;
+const poll1 = await inCrm((tx) => pollIssues(tx, TENANT, reader, new Date()));
+const calls1 = listCalls().slice(before1).filter((w) => new URL(w.url).searchParams.get("warehouse_id") === custody.id);
+expect(
+  poll1.fullReads >= 1 && poll1.issuesCreated === 3 && poll1.pairedByLink === 3 && poll1.pairedByReference === 0,
+  "the first poll reads the location in full and pairs all three issues by the transfer_out they name",
+  JSON.stringify(poll1),
+);
+expect(
+  calls1.length >= 2 && calls1.slice(1).every((w) => new URL(w.url).searchParams.get("cursor") !== null),
+  "and the read crossed pages through the ERP's cursor",
+  `${calls1.length} list request(s) for the location`,
+);
+const issues = await inCrm((tx) => issuesFor(tx, REP, { openOnly: true }));
+const lotOne = issues.find((i) => i.erp_movement_id === lotIssue.inn.id);
+const serOne = issues.find((i) => i.erp_movement_id === serIssue.inn.id);
+expect(
+  lotOne?.lot_number === LOT &&
+    String(lotOne?.expiry_date).slice(0, 10) === EXPIRY &&
+    lotOne?.lot_source === "movement" &&
+    lotOne?.source_pairing === "link" &&
+    lotOne?.source_erp_warehouse_id === wh.id &&
+    lotOne?.status === "awaiting_receipt",
+  "a lot-tracked issue takes its lot and expiry from the movement's fields, not from its reason",
+  JSON.stringify({ lot: lotOne?.lot_number, exp: lotOne?.expiry_date, src: lotOne?.lot_source, pair: lotOne?.source_pairing }),
+);
+expect(
+  serOne?.controlled === true && JSON.stringify(serOne?.issued_serials) === JSON.stringify(SERIALS),
+  "a serial-tracked issue arrives with the serials the warehouse issued",
+  JSON.stringify(serOne?.issued_serials),
+);
+
+// A second poll asks only from the watermark (less the overlap), and the ERP honours the filter.
+await issuePair(itLot, 2, { lot_number: LOT, expiry_date: EXPIRY });
+const before2 = listCalls().length;
+const poll2 = await inCrm((tx) => pollIssues(tx, TENANT, reader, new Date()));
+const calls2 = listCalls().slice(before2).filter((w) => new URL(w.url).searchParams.get("warehouse_id") === custody.id);
+const sinceParam = calls2[0] === undefined ? null : new URL(calls2[0].url).searchParams.get("created_at[gte]");
+expect(
+  poll2.incrementalReads >= 1 && poll2.issuesCreated === 1 && sinceParam !== null,
+  "the next poll is incremental: it asks the ERP for movements created since the watermark",
+  `incremental=${poll2.incrementalReads} new=${poll2.newMovements} created=${poll2.issuesCreated} since=${sinceParam}`,
+);
+const watermark = await inCrm(async (tx) => {
+  const { rows } = await tx.query(
+    "SELECT created_at_watermark FROM crm.sample_poll_watermark WHERE erp_warehouse_id = $1",
+    [custody.id],
+  );
+  return rows[0]?.created_at_watermark ?? null;
+});
+const late = await reader.movementsAt(TENANT, custody.id, new Date(watermark.getTime() + 1));
+expect(
+  watermark !== null && late.incremental && late.rows.length === 0,
+  "and asked from just past the watermark, the ERP returns nothing: the filter is applied server-side",
+  `watermark=${watermark?.toISOString()} rows=${late.rows.length}`,
+);
+
+// The rep confirms. Serial-tracked: the issued units, not typed serials; other serials are refused.
+const confirmAt = new Date();
+const wrongSerials = await inCrm(async (tx) => {
+  await tx.query("SAVEPOINT s");
+  try {
+    await confirmIssue(tx, TENANT, {
+      issueId: serOne.id,
+      repProfileId: REP,
+      transactionId: crypto.randomUUID(),
+      occurredAt: confirmAt,
+      serials: [SERIALS[0], SERIALS[1], "SN-NOT-ISSUED"],
+    });
+    return null;
+  } catch (err) {
+    await tx.query("ROLLBACK TO SAVEPOINT s");
+    return err;
+  }
+});
+expect(
+  wrongSerials instanceof ControlledUnitsError && /wrong_serials/.test(wrongSerials.message),
+  "confirming with serials other than those issued is refused, and points to reporting wrong_serials",
+  wrongSerials instanceof Error ? wrongSerials.message.slice(0, 120) : String(wrongSerials),
+);
+await inCrm(async (tx) => {
+  await confirmIssue(tx, TENANT, { issueId: serOne.id, repProfileId: REP, transactionId: crypto.randomUUID(), occurredAt: confirmAt });
+  await confirmIssue(tx, TENANT, { issueId: lotOne.id, repProfileId: REP, transactionId: crypto.randomUUID(), occurredAt: confirmAt });
+});
+const units = await inCrm((tx) => unitsFor(tx, { repProfileId: REP }));
+expect(
+  JSON.stringify(units.map((u) => u.serial).sort()) === JSON.stringify([...SERIALS].sort()),
+  "the serial-tracked issue is confirmed by its issued serials: the rep holds exactly those units",
+  units.map((u) => u.serial).join(","),
+);
+
+// Custody leaving the rep, mirrored at their ERP location (granted StockMovement.create in G).
+const lotId = (await inCrm((tx) => issuesFor(tx, REP))).find((i) => i.id === lotOne.id)?.lot_id;
+const lot = await inCrm((tx) => getLot(tx, lotId));
+const mirrored = async (fn) => {
+  const tx1 = await inCrm(async (tx) => {
+    const row = await fn(tx);
+    const m = await enqueueErpMirror(tx, TENANT, row, lot);
+    return { row, m };
+  });
+  await drain();
+  return tx1;
+};
+const outboxOf = (sourceId) =>
+  inCrm(async (tx) => {
+    const { rows } = await tx.query(
+      "SELECT target_record_id, state, dead_reason, dead_facts, settled_by FROM crm.outbox WHERE source_id = $1 ORDER BY target_record_id DESC",
+      [sourceId],
+    );
+    return rows;
+  });
+
+const ret = await mirrored((tx) =>
+  returnToWarehouse(tx, TENANT, { id: crypto.randomUUID(), lotId, repProfileId: REP, quantity: 2, occurredAt: new Date(), erpWarehouseId: wh.id }),
+);
+const retRows = await outboxOf(ret.row.id);
+const retOut = await asAdmin(`/v1/stock-movements/${retRows[0]?.target_record_id}`);
+const retIn = await asAdmin(`/v1/stock-movements/${retRows[1]?.target_record_id}`);
+expect(
+  retRows.length === 2 &&
+    retRows.every((r) => r.state === "delivered") &&
+    retOut.body?.movement_type === "transfer_out" &&
+    retOut.body?.warehouse_id === custody.id &&
+    retOut.body?.destination_warehouse_id === wh.id &&
+    retIn.body?.movement_type === "transfer_in" &&
+    retIn.body?.warehouse_id === wh.id &&
+    retIn.body?.transfer_out_movement_id === retOut.body?.id &&
+    retIn.body?.lot_number === LOT &&
+    String(retIn.body?.expiry_date).slice(0, 10) === EXPIRY,
+  "a return is a linked, lot-tracked transfer pair with expiry, custody location to depot, accepted by the ERP",
+  `${retRows.map((r) => r.state).join(",")} out=${retOut.body?.warehouse_id}→${retOut.body?.destination_warehouse_id} in.link=${retIn.body?.transfer_out_movement_id} lot=${retIn.body?.lot_number} exp=${retIn.body?.expiry_date}`,
+);
+
+const disb = await mirrored((tx) =>
+  disburseSamples(tx, TENANT, {
+    id: crypto.randomUUID(),
+    lotId,
+    repProfileId: REP,
+    quantity: 1,
+    occurredAt: new Date(),
+    erpAccountId: `ACC-${stamp}`,
+    erpContactId: `CONTACT-${stamp}`,
+    recipientName: "Dr Ada Example",
+    signatureSha256: "c".repeat(64),
+  }),
+);
+const disbRows = await outboxOf(disb.row.id);
+const disbErp = await asAdmin(`/v1/stock-movements/${disbRows[0]?.target_record_id}`);
+const disbAsAgent = await client.get(TENANT, "StockMovement", disbRows[0]?.target_record_id);
+expect(
+  disbRows[0]?.state === "delivered" &&
+    disbErp.body?.movement_type === "sample_disbursement" &&
+    disbErp.body?.warehouse_id === custody.id &&
+    disbErp.body?.responsible_employee_id === emp.id &&
+    /^crm:hcp:[0-9a-f-]{36}$/.test(disbErp.body?.recipient_reference ?? "") &&
+    !JSON.stringify(disbErp.body).includes("Ada Example") &&
+    disbAsAgent?.recipient_reference === disbErp.body?.recipient_reference,
+  "a disbursement is a sample_disbursement at the rep's location, naming the prescriber by the CRM's pseudonym",
+  `${disbRows[0]?.state} ${disbErp.body?.movement_type} ref=${disbErp.body?.recipient_reference}`,
+);
+
+const destroy = await mirrored((tx) =>
+  writeOff(tx, TENANT, {
+    id: crypto.randomUUID(),
+    lotId,
+    repProfileId: REP,
+    quantity: 1,
+    occurredAt: new Date(),
+    kind: "destruction",
+    reason: "crushed in transit",
+    witnessRepProfileId: COLLEAGUE,
+  }),
+);
+const destroyRows = await outboxOf(destroy.row.id);
+const destroyErp = await asAdmin(`/v1/stock-movements/${destroyRows[0]?.target_record_id}`);
+expect(
+  destroyRows[0]?.state === "delivered" &&
+    destroyErp.body?.movement_type === "destruction" &&
+    destroyErp.body?.responsible_employee_id === emp.id &&
+    destroyErp.body?.witness_employee_id === emp2.id,
+  "a witnessed destruction is a destruction at the rep's location naming both people's ERP employees",
+  `${destroyRows[0]?.state} ${destroyErp.body?.movement_type} responsible=${destroyErp.body?.responsible_employee_id} witness=${destroyErp.body?.witness_employee_id}`,
+);
+
+// The ERP's own movements take the location below what the CRM holds, and a return is refused short.
+// The location received 16 of the lot (issues of 10, 4 and 2) and the CRM's mirrors took 4 out, so
+// an ERP-side issue of 11 leaves 1 there while the rep's confirmed 10 less 4 is 6 in the CRM.
+await move({ item_id: itLot.id, warehouse_id: custody.id, movement_type: "issue", quantity: 11, lot_number: LOT, expiry_date: EXPIRY });
+const short = await mirrored((tx) =>
+  returnToWarehouse(tx, TENANT, { id: crypto.randomUUID(), lotId, repProfileId: REP, quantity: 3, occurredAt: new Date(), erpWarehouseId: wh.id }),
+);
+const shortRows = await outboxOf(short.row.id);
+const refusedOut = shortRows.find((r) => r.state === "dead");
+const letter = refusedOut === undefined ? null : await inCrm(async (tx) => {
+  const { rows } = await tx.query("SELECT id FROM crm.outbox WHERE source_id = $1 AND state = 'dead'", [short.row.id]);
+  return deadLetter(tx, rows[0].id);
+});
+const sf = letter?.dead_facts?.shortfall;
+expect(
+  /^stock_insufficient: /.test(refusedOut?.dead_reason ?? "") &&
+    sf?.itemId === itLot.id &&
+    sf?.warehouseId === custody.id &&
+    sf?.lotNumber === LOT &&
+    Number(sf?.requested) === 3 &&
+    Number(sf?.available) === 1,
+  "a return the location cannot cover dead-letters with the ERP's structured shortfall",
+  JSON.stringify(sf),
+);
+
+// The daily reconciliation, after the poll has read the ERP's side back.
+await move({
+  item_id: itLot.id,
+  warehouse_id: custody.id,
+  movement_type: "sample_disbursement",
+  quantity: 1,
+  lot_number: LOT,
+  expiry_date: EXPIRY,
+  recipient_reference: "erp-side-handover",
+});
+await inCrm((tx) => pollIssues(tx, TENANT, reader, new Date()));
+const findings = await inCrm((tx) => compareRep(tx, REP, custody.id, new Date()));
+const refusedFinding = findings.find((f) => f.kind === "erp_refused_stock_insufficient");
+const disbFinding = findings.find((f) => f.kind === "disbursement_differs");
+expect(
+  refusedFinding?.shortfall?.warehouseId === custody.id && refusedFinding?.shortfall?.lotNumber === LOT,
+  "the reconciliation reports the refusal with the shortfall in fields",
+  JSON.stringify(refusedFinding?.shortfall),
+);
+expect(
+  Number(disbFinding?.erp_quantity) === 2 && Number(disbFinding?.crm_quantity) === 1 && !findings.some((f) => f.kind === "destruction_differs"),
+  "and compares disbursements: the ERP's own extra hand-over is the difference, the CRM's mirrored one and the destruction agree",
+  `disbursement erp=${disbFinding?.erp_quantity} crm=${disbFinding?.crm_quantity}; kinds=${findings.map((f) => f.kind).join(",")}`,
 );
 
 // ---------------------------------------------------------------------------

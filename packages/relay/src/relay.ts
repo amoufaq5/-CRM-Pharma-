@@ -248,7 +248,7 @@ export class OutboxRelay {
               // row another worker has already DELIVERED, and that is the ordering with a
               // user-visible consequence: the write reached the ERP, and raising the alarm
               // anyway tells a rep urgently that it did not — about a write that is fine.
-              if (!(await markDead(tx, row.id, this.now(), outcome.reason))) {
+              if (!(await markDead(tx, row.id, this.now(), outcome.reason, outcome.facts ?? null))) {
                 lost += 1;
                 this.options.onEvent?.({ type: "settle_lost", row, outcome });
                 return;
@@ -347,7 +347,7 @@ export class OutboxRelay {
     } catch (err) {
       const standing = standingFromWriteError(err);
       if (standing !== null) return { held: standing };
-      const outcome = classify({ error: err, isTransition });
+      const outcome = classify({ error: err, isTransition, targetRecordId: row.target_record_id });
       return outcome.kind === "already_delivered" ? { ...outcome, response: null } : outcome;
     }
   }

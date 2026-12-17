@@ -163,6 +163,8 @@ every claim), or post the claim another way. Until then, expense claims do not r
    `secondaryRoles: ["warehouse_clerk", "erp_accountant", "controller"]` (`controller` since
    ADR-0003, to ask for an expense `approve`; add `hr_manager` only for `Employee.work_email`),
    `automaticWrites`: the company's choice from `StockMovement.create` and `Expense.create`.
+   `warehouse_clerk` is also what lets the agent mirror a disbursement and a witnessed
+   destruction and read a disbursement's `recipient_reference` back (docs/ADR-0009).
    Never `erp_admin`/`platform_admin`. The token is shown once.
 3. Give the CRM operator the token and the agent id. The CRM side is `deploy/README.md`,
    "The ERP credential".

@@ -80,13 +80,24 @@ export {
   type ExpirySweepResult,
 } from "./expiry-sweep.js";
 export {
+  UNKNOWN_TRACE,
   enqueueErpMirror,
+  erpDestructionMirror,
+  erpDisbursementMirror,
   erpMirrorFor,
   erpReturnMirrorsAtLocation,
+  erpTransferMirrors,
   mirrorRecordId,
+  traceFactsFor,
+  traceFieldsFor,
+  type ErpMirrorResult,
   type ErpStockMirror,
+  type TraceFacts,
+  type UnmirroredReason,
 } from "./erp-mirror.js";
+export { HCP_REFERENCE_PREFIX, hcpReferenceFor, hcpReferenceText } from "./hcp-reference.js";
 export {
+  CRM_MIRROR_PREFIX,
   DISCREPANCY_KINDS,
   ISSUE_RESOLUTIONS,
   confirmIssue,
@@ -103,22 +114,33 @@ export {
   type IngestResult,
   type IssueResolution,
   type IssueStatus,
+  type LotSource,
   type SampleIssue,
+  type SourcePairing,
 } from "./issues.js";
 export {
   compareRep,
   findingsFingerprint,
   reconcileRep,
   setStockLocation,
+  stockLocationFor,
   stockLocationOf,
   stockLocations,
   teamReconciliation,
   type Finding,
   type FindingKind,
+  type FindingShortfall,
   type ReconciliationRun,
   type RepStockLocation,
 } from "./reconcile.js";
-export { pollIssues, reconcileAll, type IssuePollReport, type StockMovementReader } from "./issue-poll.js";
+export {
+  WATERMARK_OVERLAP_MS,
+  pollIssues,
+  reconcileAll,
+  type IssuePollReport,
+  type MovementRead,
+  type StockMovementReader,
+} from "./issue-poll.js";
 export {
   getUnit,
   unitHistory,

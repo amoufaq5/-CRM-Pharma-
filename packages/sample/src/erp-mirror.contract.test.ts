@@ -141,6 +141,7 @@ describe("mirroring sample movements to the ERP", () => {
         state: "pending",
         deadLettered: false,
         deadReason: null,
+        unmirroredReason: null,
       });
 
       const rows = await outbox(tx);
@@ -240,6 +241,7 @@ describe("mirroring sample movements to the ERP", () => {
         state: null,
         deadLettered: false,
         deadReason: null,
+        unmirroredReason: null,
       });
       expect((await outbox(tx)).size).toBe(1);
     });
@@ -278,6 +280,7 @@ describe("mirroring sample movements to the ERP", () => {
         state: "pending",
         deadLettered: false,
         deadReason: null,
+        unmirroredReason: null,
       });
       expect((await outbox(tx)).size).toBe(1);
     });
@@ -353,6 +356,7 @@ describe("mirroring sample movements to the ERP", () => {
         state: "dead",
         deadLettered: true,
         deadReason: DEAD_REASON,
+        unmirroredReason: null,
       });
     });
 
@@ -447,6 +451,7 @@ describe("mirroring sample movements to the ERP", () => {
         state: "delivered",
         deadLettered: false,
         deadReason: null,
+        unmirroredReason: null,
       });
     });
   });

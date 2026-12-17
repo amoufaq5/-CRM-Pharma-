@@ -10,6 +10,7 @@ export {
 export {
   SETTLED_BY,
   STOCK_INSUFFICIENT,
+  STOCK_REFUSALS,
   classify,
   isTerminal,
   type ClassifyInput,
@@ -50,6 +51,7 @@ export {
   proposalRequestFor,
   type AgentProposalDesk,
 } from "./approval.js";
+export { shortfallOf, type StockShortfall } from "./stock-shortfall.js";
 export { OutboxRelay, type RelayEvent, type RelayOptions, type RelayResult } from "./relay.js";
 export {
   HOLDING_STANDINGS,

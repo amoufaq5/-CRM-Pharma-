@@ -9,6 +9,7 @@ import { renderRemote, type RemoteWords } from "../../ui/remote-view.js";
 import { say } from "../../ui/toast.js";
 import { t, th } from "./i18n.js";
 import { isManager, loadTeamFailed, memberById, rosterMembers, team } from "./state.js";
+import { failedWriteReason } from "../erp/stock-refusal.js";
 import type { TeamFailedWrite, TeamMember } from "./wire.js";
 
 /**
@@ -107,7 +108,7 @@ function failedRow(write: TeamFailedWrite, showWho: boolean): string {
   const metas: string[] = [];
   if (showWho) metas.push(escapeHtml(write.display_name ?? "—"));
   metas.push(
-    `${escapeHtml(write.dead_reason ?? t("noReason"))} · ${th("attempts", { count: write.attempts })}${
+    `${failedWriteReason(write)} · ${th("attempts", { count: write.attempts })}${
       write.revive_count > 0 ? ` · ${th("retried", { count: write.revive_count })}` : ""
     }${write.dead_at !== null ? ` · ${th("died", { date: formatDate(write.dead_at) })}` : ""}`,
   );

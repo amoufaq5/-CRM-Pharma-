@@ -22,6 +22,12 @@ export interface DeadLetter {
   readonly revive_count: number;
   readonly dead_at: Date | null;
   readonly dead_reason: string | null;
+  /**
+   * The ERP's structured refusal, when it sent one (0105): for `stock_insufficient`,
+   * `{shortfall: {itemId, sku, warehouseId, warehouseCode, available, requested, lotNumber}}`.
+   * Null for every other refusal and for every row that died before the column existed.
+   */
+  readonly dead_facts: Readonly<Record<string, unknown>> | null;
   readonly created_at: Date;
 }
 
@@ -119,9 +125,11 @@ export async function deadLetters(
   opts: { repProfileId?: string | null; limit?: number } = {},
 ): Promise<readonly DeadLetter[]> {
   const { rows } = await tx.query<DeadLetter>(
-    `SELECT id, entity, operation, target_record_id, source_table, source_id,
-            rep_profile_id, display_name, attempts, revive_count, dead_at, dead_reason, created_at
-       FROM crm.dead_outbox_letters($1, $2)`,
+    `SELECT d.id, d.entity, d.operation, d.target_record_id, d.source_table, d.source_id,
+            d.rep_profile_id, d.display_name, d.attempts, d.revive_count, d.dead_at, d.dead_reason,
+            o.dead_facts, d.created_at
+       FROM crm.dead_outbox_letters($1, $2) d JOIN crm.outbox o ON o.id = d.id
+      ORDER BY d.dead_at DESC NULLS LAST`,
     [opts.repProfileId ?? null, opts.limit ?? 100],
   );
   return rows;
@@ -139,7 +147,7 @@ export async function deadLetter(tx: PoolClient, id: string): Promise<DeadLetter
     `SELECT o.id, o.entity, o.operation, o.target_record_id::text AS target_record_id,
             o.source_table, o.source_id,
             crm.outbox_recipient(o.source_table, o.source_id) AS rep_profile_id,
-            rp.display_name, o.attempts, o.revive_count, o.dead_at, o.dead_reason, o.created_at
+            rp.display_name, o.attempts, o.revive_count, o.dead_at, o.dead_reason, o.dead_facts, o.created_at
        FROM crm.outbox o
        LEFT JOIN crm.rep_profile rp
               ON rp.id = crm.outbox_recipient(o.source_table, o.source_id)
@@ -156,10 +164,11 @@ export async function teamDeadLetters(
   opts: { limit?: number } = {},
 ): Promise<readonly DeadLetter[]> {
   const { rows } = await tx.query<DeadLetter>(
-    `SELECT d.* FROM crm.dead_outbox_letters(NULL, $2) d
+    `SELECT d.*, o.dead_facts FROM crm.dead_outbox_letters(NULL, $2) d JOIN crm.outbox o ON o.id = d.id
       WHERE d.rep_profile_id IN (
               SELECT rep_profile_id FROM crm.managed_rep_ids($1, CURRENT_DATE)
-            )`,
+            )
+      ORDER BY d.dead_at DESC NULLS LAST`,
     [managerRepProfileId, opts.limit ?? 100],
   );
   return rows;

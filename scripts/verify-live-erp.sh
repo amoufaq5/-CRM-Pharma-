@@ -25,7 +25,12 @@
 #        built from ERP_AGENT_KEYS_FILE, the identity check, every read, the isolation rule on
 #        the wire, the proposal flow for creates and transitions, a grant, an expense claim
 #        taken from draft to approved in the ERP by person approvals and then reimbursed
-#        (docs/ADR-0003; with LIVE_SEGREGATION_OF_DUTIES=1, by a second person), a suspension
+#        (docs/ADR-0003; with LIVE_SEGREGATION_OF_DUTIES=1, by a second person), sample custody
+#        against ADR-0522's stock fields (docs/ADR-0009: lot- and serial-tracked items, a rep's
+#        field_custody location found by employee, issues paired by link and polled
+#        incrementally across pages, issued serials confirmed, a return as a linked transfer
+#        pair with expiry, a disbursement and a witnessed destruction mirrored, a structured
+#        stock shortfall, the reconciliation comparing disbursements), a suspension
 #   9    starts the scheduler BINARY with only ERP_AGENT_KEYS_FILE and checks what it logs
 #   9b   rotates the CRM's agent with no window (docs/ADR-0008): a second agent is created in the
 #        ERP and staged in the CRM, verification refuses it until its key is loaded, the

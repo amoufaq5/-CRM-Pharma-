@@ -155,7 +155,7 @@ sign-in routes need a CRM session.
 | `POST /v1/team/samples/issues/:id/lot` | name the lot and expiry of an issue the ERP sent without one |
 | `POST /v1/team/samples/issues/:id/resolve` | settle a disputed issue — accept what was reported, confirm what was issued, or nothing received |
 | `GET /v1/team/samples/reconciliation` | each rep's latest comparison of CRM custody with the ERP location's issues and returns |
-| `GET\|PUT /v1/admin/samples/stock-locations[/:repId]` | which ERP warehouse is each rep's custody location — **administrator** |
+| `GET\|PUT /v1/admin/samples/stock-locations[/:repId]` | each rep's custody location: resolved from the ERP's `field_custody` warehouse for the rep's employee, or a hand-set override that wins (docs/ADR-0009) — **administrator** |
 | `GET /v1/team/visits` | one rep's activity |
 | `GET /v1/samples/obligations` | what the caller must dispose of, with the deadline |
 | `GET /v1/samples/obligations/:lotId/history` | the whole continuation chain for one lot, with each link's resolution and the ledger movement that discharged it |

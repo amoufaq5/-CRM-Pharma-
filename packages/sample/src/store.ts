@@ -106,6 +106,8 @@ export interface SampleTransaction {
   readonly issue_id: string | null;
   /** Who declared a receipt the ERP never issued — the audited exception (0082). */
   readonly declared_by: string | null;
+  /** The second person at a destruction, controlled or not (0105). Null for every other kind. */
+  readonly witness_rep_profile_id: string | null;
   readonly occurred_at: Date;
   readonly recorded_at: Date;
 }
@@ -128,7 +130,8 @@ const TX_COLUMNS =
   "id, lot_id, rep_profile_id, kind, quantity::text AS quantity, " +
   "erp_account_id::text AS erp_account_id, erp_contact_id::text AS erp_contact_id, visit_id, " +
   "recipient_name, signature_sha256, erp_warehouse_id::text AS erp_warehouse_id, " +
-  "counterparty_rep_profile_id, transfer_of, reason, issue_id, declared_by, occurred_at, recorded_at";
+  "counterparty_rep_profile_id, transfer_of, reason, issue_id, declared_by, witness_rep_profile_id, " +
+  "occurred_at, recorded_at";
 
 // ---- lots -----------------------------------------------------------------
 
@@ -340,8 +343,9 @@ async function insertMovement(
       `INSERT INTO crm.sample_transaction
          (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_account_id, erp_contact_id,
           visit_id, recipient_name, signature_sha256, erp_warehouse_id,
-          counterparty_rep_profile_id, transfer_of, reason, occurred_at, issue_id, declared_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+          counterparty_rep_profile_id, transfer_of, reason, occurred_at, issue_id, declared_by,
+          witness_rep_profile_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
        -- A redelivered offline movement collapses into the row already there
        -- rather than handing the samples out twice in the record. The device-minted
        -- id is what makes that possible; same guarantee the outbox relies on.
@@ -366,6 +370,10 @@ async function insertMovement(
         row.occurredAt,
         row.issueId ?? null,
         row.declaredBy ?? null,
+        // On the ledger row for a destruction only (0105): the ERP's `destruction` needs a witness
+        // on every destruction, not only a controlled lot's units. An expiry write-off is not
+        // witnessed, so a witness passed for one stays on its units' movements, as before.
+        row.kind === "destruction" ? (row.witnessRepProfileId ?? null) : null,
       ],
     );
     if (rows[0] !== undefined) {

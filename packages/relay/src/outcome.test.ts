@@ -6,6 +6,7 @@ import {
   classify,
   isAmbiguousWriteFailure,
   isTerminal,
+  STOCK_REFUSALS,
 } from "./outcome.js";
 
 /**
@@ -294,5 +295,72 @@ describe("a probe that found the record ABSENT outranks the regex", () => {
       isTransition: false,
     });
     expect(out.kind).toBe("dead");
+  });
+});
+
+describe("ADR-0009: the ERP's stock refusals, by name", () => {
+  const withBody = (code: string, body: Record<string, unknown>, status = 422, detail?: string) =>
+    new ErpError(status === 409 ? "conflict" : "validation_failed", status, code, detail, { error: code, ...body });
+
+  it("keeps the shortfall the ERP named beside the reason, so nobody parses prose", () => {
+    const shortfall = {
+      itemId: "ITEM-1",
+      sku: "SKU-1",
+      warehouseId: "WH-1",
+      warehouseCode: "MAIN",
+      available: "2.000",
+      requested: "5.000",
+      lotNumber: "L-1",
+    };
+    const out = classify({ error: withBody("stock_insufficient", { shortfall }, 422, "below zero"), isTransition: false });
+    expect(out.kind).toBe("dead");
+    expect(out.reason.startsWith("stock_insufficient: ")).toBe(true);
+    expect(out.kind === "dead" ? out.facts : undefined).toEqual({ shortfall });
+  });
+
+  it("names every other stock refusal by its code and says what it means", () => {
+    for (const code of Object.keys(STOCK_REFUSALS)) {
+      if (code === "stock_transfer_already_received") continue;
+      const out = classify({ error: withBody(code, {}), isTransition: false });
+      expect(out.kind, code).toBe("dead");
+      expect(out.reason.startsWith(`${code}: `), code).toBe(true);
+      expect(out.reason).toContain(STOCK_REFUSALS[code]!);
+    }
+  });
+
+  it("carries a pair mismatch's facts", () => {
+    const mismatch = { field: "lot_number", transferOut: "L-1", transferIn: "L-2" };
+    const out = classify({
+      error: withBody("stock_transfer_pair_mismatch", { mismatch, transferOutMovementId: "crm-sm-1-out" }),
+      isTransition: false,
+    });
+    expect(out.kind === "dead" ? out.facts : undefined).toEqual({ mismatch, transferOutMovementId: "crm-sm-1-out" });
+  });
+
+  it("treats an already-received transfer as delivered only when THIS movement is the one that received it", () => {
+    const body = { transferOutMovementId: "crm-sm-1-out", transferInMovementId: "crm-sm-1-in" };
+    const mine = classify({
+      error: withBody("stock_transfer_already_received", body, 409),
+      isTransition: false,
+      targetRecordId: "crm-sm-1-in",
+    });
+    expect(mine.kind).toBe("already_delivered");
+    const another = classify({
+      error: withBody("stock_transfer_already_received", body, 409),
+      isTransition: false,
+      targetRecordId: "crm-sm-2-in",
+    });
+    expect(another.kind).toBe("dead");
+    expect(another.reason.startsWith("stock_transfer_already_received: ")).toBe(true);
+  });
+
+  it("waits for the transfer_out half rather than dead-lettering the transfer_in that names it", () => {
+    const out = classify({
+      error: withBody("reference_not_found", { field: "transfer_out_movement_id" }),
+      isTransition: false,
+    });
+    expect(out.kind).toBe("retry_ordering");
+    const other = classify({ error: withBody("reference_not_found", { field: "item_id" }), isTransition: false });
+    expect(other.kind).not.toBe("retry_ordering");
   });
 });

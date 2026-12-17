@@ -83,6 +83,8 @@ const DiscrepancyBody = z
     receivedQuantity: QUANTITY,
     observedLotNumber: z.string().regex(/^[A-Za-z0-9._/-]{1,64}$/).nullish(),
     observedExpiryDate: ISO_DATE.nullish(),
+    /** On `wrong_serials`: every serial that arrived, one per unit received (docs/ADR-0009). */
+    observedSerials: SERIALS.nullish(),
     note: z.string().trim().min(1).max(500),
     occurredAt: z.string().datetime(),
   })
@@ -93,6 +95,14 @@ const DiscrepancyBody = z
   .refine((b) => b.kind !== "wrong_expiry" || (b.observedExpiryDate ?? null) !== null, {
     message: "say which expiry the packs carry",
     path: ["observedExpiryDate"],
+  })
+  .refine((b) => b.kind !== "wrong_serials" || (b.observedSerials ?? null) !== null, {
+    message: "name the serials that arrived",
+    path: ["observedSerials"],
+  })
+  .refine((b) => b.kind === "wrong_serials" || (b.observedSerials ?? null) === null, {
+    message: "serials are named only on a wrong_serials report",
+    path: ["observedSerials"],
   });
 
 const NameLotBody = z.object({
@@ -195,6 +205,7 @@ export function registerSampleCustodyRoutes(router: Router<Principal>, deps: Han
           receivedQuantity: input.receivedQuantity,
           observedLotNumber: input.observedLotNumber ?? null,
           observedExpiryDate: input.observedExpiryDate ?? null,
+          observedSerials: input.observedSerials ?? null,
           note: input.note,
           occurredAt: new Date(input.occurredAt),
         });

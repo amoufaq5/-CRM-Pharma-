@@ -187,7 +187,6 @@ import {
   transferOut,
   transferPeers,
   writeOff,
-  stockLocationOf,
   countUnits,
 } from "@crm/sample";
 import type { Pool, PoolClient } from "pg";
@@ -509,7 +508,11 @@ const WriteOffBody = z.object({
   /** Required by the schema too; stated here so the 422 names the field. */
   reason: z.string().min(1).max(500),
   serials: SERIALS.optional(),
-  /** For a controlled lot's destruction: the second person who saw it (0083). */
+  /**
+   * The second person who saw a destruction: required for a controlled lot (0083), and what lets
+   * any destruction be mirrored to the ERP, which records a destruction only with a witness
+   * (docs/ADR-0009). Without one the destruction is recorded and reported as not mirrored.
+   */
   witnessRepProfileId: UUID.optional(),
 });
 
@@ -526,9 +529,12 @@ const ReturnBody = z.object({
 /**
  * Records a disbursement.
  *
- * No outbox write, deliberately: a hand-over is invisible to the ERP because the
- * material left its warehouse when the rep received it. Mirroring it would subtract the
- * same quantity from the warehouse twice. The receipt route is where the mirror belongs.
+ * Mirrored to the ERP since its ADR-0522 (docs/ADR-0009), when the rep has an ERP custody
+ * location: a `sample_disbursement` at that location, naming the recipient by the CRM's pseudonym
+ * (`crm:hcp:<id>`), never by name. The stock left the warehouse when the rep received it — into
+ * the rep's location, which is the ERP's record of the rep's custody — so this takes it out of
+ * the location, not the warehouse, and nothing is counted twice. A rep with no location holds the
+ * stock outside the ERP's books, and nothing is mirrored, as before.
  */
 async function recordDisbursement(
   tx: PoolClient,
@@ -548,7 +554,9 @@ async function recordDisbursement(
     ...(input.visitId != null ? { visitId: input.visitId } : {}),
     ...(input.serials !== undefined ? { serials: input.serials } : {}),
   });
-  return row;
+  const lot = await getLot(tx, row.lot_id);
+  const mirror = lot === null ? null : await enqueueErpMirror(tx, p.tenantId, row, lot);
+  return mirror === null ? row : { ...row, erpMirrorEnqueued: mirror.enqueued, erpMirror: mirror };
 }
 
 /**
@@ -1452,14 +1460,20 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       const transferOfId = parse(UUID, ctx.params["id"]);
       const input = parse(AcceptBody, ctx.body);
-      const row = await inTenant(deps, ctx.principal, (tx) =>
-        acceptTransfer(tx, ctx.principal.tenantId, {
+      const row = await inTenant(deps, ctx.principal, async (tx) => {
+        const accepted = await acceptTransfer(tx, ctx.principal.tenantId, {
           id: input.id,
           transferOf: transferOfId,
           repProfileId: ctx.principal.repProfileId,
           occurredAt: new Date(input.occurredAt),
-        }),
-      );
+        });
+        // Accepted, the stock moves from the sender's ERP custody location to the receiver's
+        // (docs/ADR-0009): a linked transfer pair, or a recorded reason it could not be.
+        const lot = await getLot(tx, accepted.lot_id);
+        if (lot === null) return accepted;
+        const mirror = await enqueueErpMirror(tx, ctx.principal.tenantId, accepted, lot);
+        return { ...accepted, erpMirrorEnqueued: mirror.enqueued, erpMirror: mirror };
+      });
       return { status: 201, body: row };
     },
   });
@@ -1948,8 +1962,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       const input = parse(WriteOffBody, ctx.body);
       const p = ctx.principal;
-      const row = await inTenant(deps, p, (tx) =>
-        writeOff(tx, p.tenantId, {
+      const row = await inTenant(deps, p, async (tx) => {
+        const written = await writeOff(tx, p.tenantId, {
           id: input.id,
           lotId: input.lotId,
           repProfileId: p.repProfileId,
@@ -1959,8 +1973,15 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
           reason: input.reason,
           ...(input.serials !== undefined ? { serials: input.serials } : {}),
           ...(input.witnessRepProfileId !== undefined ? { witnessRepProfileId: input.witnessRepProfileId } : {}),
-        }),
-      );
+        });
+        // A witnessed destruction is mirrored at the rep's ERP custody location as a `destruction`
+        // naming both people's ERP employees (docs/ADR-0009). An expiry write-off is not mirrored.
+        if (written.kind !== "destruction") return written;
+        const lot = await getLot(tx, written.lot_id);
+        if (lot === null) return written;
+        const mirror = await enqueueErpMirror(tx, p.tenantId, written, lot);
+        return { ...written, erpMirrorEnqueued: mirror.enqueued, erpMirror: mirror };
+      });
       return { status: 201, body: row };
     },
   });
@@ -1999,9 +2020,7 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
         });
         // A rep with an ERP stock location returns FROM it (ADR-0005): two transfers, so the
         // location's ERP balance falls with the CRM's. Without one, the old depot receipt.
-        const mirror = await enqueueErpMirror(tx, p.tenantId, row, lot, {
-          repLocationId: await stockLocationOf(tx, p.repProfileId),
-        });
+        const mirror = await enqueueErpMirror(tx, p.tenantId, row, lot);
         // `erpMirrorEnqueued` is the old field, unchanged. `erpMirror` is the rest, and the
         // reason it exists: a replayed movement that collapsed onto a DEAD outbox row is not
         // the harmless duplicate `enqueued: false` used to imply — the ERP will never hear

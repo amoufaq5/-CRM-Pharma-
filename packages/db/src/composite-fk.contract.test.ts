@@ -141,6 +141,11 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   sample_count_unit_count_id_fkey: { table: "sample_count_unit", column: "count_id", parent: "sample_count", onDelete: "CASCADE" },
   sample_count_unit_unit_id_fkey: { table: "sample_count_unit", column: "unit_id", parent: "sample_unit", onDelete: "RESTRICT" },
   sample_reconciliation_rep_profile_id_fkey: { table: "sample_reconciliation", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  // 0105 (ADR-0009): the second person at a destruction, and the record that a movement was not
+  // mirrored to the ERP. RESTRICT both: the witness is evidence, and the unmirrored row is the
+  // audit of a movement that is itself RESTRICT.
+  sample_transaction_witness_rep_profile_id_fkey: { table: "sample_transaction", column: "witness_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_movement_unmirrored_transaction_id_fkey: { table: "sample_movement_unmirrored", column: "transaction_id", parent: "sample_transaction", onDelete: "RESTRICT" },
 
   disposal_obligation_rep_profile_id_fkey: { table: "disposal_obligation", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
   disposal_obligation_lot_id_fkey: { table: "disposal_obligation", column: "lot_id", parent: "sample_lot", onDelete: "RESTRICT" },
@@ -555,6 +560,18 @@ const PROBES: Readonly<Record<string, Probe>> = {
     sql: `INSERT INTO crm.sample_transaction (id, tenant_id, lot_id, rep_profile_id, kind, quantity, reason, occurred_at)
           VALUES (gen_random_uuid(), $1, $2, $3, 'adjustment_in', 1, 'probe', now())`,
     params: [TENANT_FK_B, B.lot, A.rep1],
+  },
+  sample_transaction_witness_rep_profile_id_fkey: {
+    what: "a destruction witnessed by another tenant's rep",
+    sql: `INSERT INTO crm.sample_transaction (id, tenant_id, lot_id, rep_profile_id, kind, quantity, reason,
+                                              witness_rep_profile_id, occurred_at)
+          VALUES (gen_random_uuid(), $1, $2, $3, 'destruction', 1, 'probe', $4, now())`,
+    params: [TENANT_FK_B, B.lot, B.rep1, A.rep1],
+  },
+  sample_movement_unmirrored_transaction_id_fkey: {
+    what: "an unmirrored-movement record naming another tenant's movement",
+    sql: `INSERT INTO crm.sample_movement_unmirrored (tenant_id, transaction_id, reason) VALUES ($1, $2, 'no_witness')`,
+    params: [TENANT_FK_B, A.tx],
   },
   sample_transaction_counterparty_rep_profile_id_fkey: {
     what: "a transfer out to another tenant's rep",
@@ -1217,6 +1234,7 @@ describe("a cross-tenant reference is refused by the database", () => {
         "notification_endpoint_probe",
         "notification_delivery", "notification", "notification_endpoint",
         "disposal_obligation", "sample_reconciliation", "rep_stock_location",
+        "sample_movement_unmirrored", "sample_poll_watermark", "hcp_reference",
         "sample_count_unit", "sample_unit_movement", "sample_count_line", "sample_count",
         "sample_holding", "sample_transaction", "sample_issue", "sample_unit", "sample_lot",
         "visit_product", "visit",

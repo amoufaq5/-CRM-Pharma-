@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { erpMirrorFor, erpReturnMirrorsAtLocation, mirrorRecordId } from "./erp-mirror.js";
+import {
+  erpDestructionMirror,
+  erpDisbursementMirror,
+  erpMirrorFor,
+  erpReturnMirrorsAtLocation,
+  erpTransferMirrors,
+  mirrorRecordId,
+  traceFieldsFor,
+} from "./erp-mirror.js";
 import type { SampleLot, SampleTransaction, TransactionKind } from "./store.js";
 
 /**
@@ -40,6 +48,7 @@ function tx(kind: TransactionKind, overrides: Partial<SampleTransaction> = {}): 
     reason: null,
     issue_id: null,
     declared_by: null,
+    witness_rep_profile_id: null,
     occurred_at: new Date("2026-10-05T09:00:00.000Z"),
     recorded_at: new Date("2026-10-05T11:00:00.000Z"),
     ...overrides,
@@ -185,9 +194,87 @@ describe("ADR-0005: the ERP issued it, so the ERP already knows", () => {
     expect(String(halves[0]!.payload["reason"])).toMatch(/lot:\S+ exp:\d{4}-\d{2}-\d{2}/);
   });
 
+  it("links the two halves the ERP's way: the -out names where it goes, the -in names the -out (ADR-0522)", () => {
+    const halves = erpReturnMirrorsAtLocation(tx("return_to_warehouse"), LOT, "REP-LOC-1");
+    expect(halves[0]!.payload["destination_warehouse_id"]).toBe("WH-1");
+    expect(halves[0]!.payload["transfer_out_movement_id"]).toBeUndefined();
+    expect(halves[1]!.payload["transfer_out_movement_id"]).toBe(halves[0]!.targetRecordId);
+    expect(halves[1]!.payload["destination_warehouse_id"]).toBeUndefined();
+  });
+
   it("has nothing to mirror at a location for any kind but a return", () => {
     expect(erpReturnMirrorsAtLocation(tx("disbursement"), LOT, "REP-LOC-1")).toEqual([]);
     expect(erpReturnMirrorsAtLocation(tx("receipt"), LOT, "REP-LOC-1")).toEqual([]);
+  });
+});
+
+describe("ADR-0009: what moved, in the ERP's own fields", () => {
+  const serialLot: SampleLot = { ...LOT, controlled: true };
+
+  it("names nothing when the item's ERP tracking is not known — the ERP refuses a lot on an untracked item", () => {
+    expect(traceFieldsFor(LOT, { tracking: null, expiryTracked: null, serials: null })).toEqual({});
+    expect(traceFieldsFor(LOT, { tracking: "none", expiryTracked: true, serials: null })).toEqual({});
+  });
+
+  it("names the lot for a lot-tracked item, and the expiry only when the ERP tracks it", () => {
+    expect(traceFieldsFor(LOT, { tracking: "lot", expiryTracked: false, serials: null })).toEqual({ lot_number: "LOT-X" });
+    expect(traceFieldsFor(LOT, { tracking: "lot", expiryTracked: true, serials: null })).toEqual({
+      lot_number: "LOT-X",
+      expiry_date: "2027-03-31",
+    });
+  });
+
+  it("names the serials of a serial-tracked item, sorted, when the CRM counted the units", () => {
+    expect(traceFieldsFor(serialLot, { tracking: "serial", expiryTracked: true, serials: ["S-2", "S-1"] })).toEqual({
+      lot_number: "LOT-X",
+      expiry_date: "2027-03-31",
+      serial_numbers: ["S-1", "S-2"],
+    });
+    // A quantity-counted lot cannot say which units moved; the ERP refuses, which is honest.
+    expect(traceFieldsFor(LOT, { tracking: "serial", expiryTracked: false, serials: null })).toEqual({ lot_number: "LOT-X" });
+  });
+
+  it("carries the trace fields on both halves of a transfer, so the ERP finds them equal", () => {
+    const trace = { tracking: "serial", expiryTracked: true, serials: ["S-1"] };
+    const [out, inbound] = erpTransferMirrors(tx("transfer_in", { quantity: "1.000" }), serialLot, "LOC-A", "LOC-B", trace);
+    for (const k of ["lot_number", "expiry_date", "serial_numbers", "item_id", "quantity"]) {
+      expect(inbound!.payload[k]).toEqual(out!.payload[k]);
+    }
+    expect([out!.payload["warehouse_id"], inbound!.payload["warehouse_id"]]).toEqual(["LOC-A", "LOC-B"]);
+  });
+
+  it("mirrors a disbursement at the rep's location under the CRM's pseudonym, never a name", () => {
+    const mirror = erpDisbursementMirror(
+      tx("disbursement", { erp_account_id: "ACC-1", recipient_name: "Dr Example" }),
+      LOT,
+      "REP-LOC-1",
+      "crm:hcp:6f0c1f4e-0000-4000-8000-000000000001",
+      "EMP-1",
+    );
+    expect(mirror.payload).toMatchObject({
+      movement_type: "sample_disbursement",
+      warehouse_id: "REP-LOC-1",
+      recipient_reference: "crm:hcp:6f0c1f4e-0000-4000-8000-000000000001",
+      responsible_employee_id: "EMP-1",
+    });
+    expect(JSON.stringify(mirror.payload)).not.toContain("Dr Example");
+    expect(JSON.stringify(mirror.payload)).not.toContain("ACC-1");
+  });
+
+  it("omits the responsible employee when the rep is not linked to one", () => {
+    const mirror = erpDisbursementMirror(tx("disbursement"), LOT, "REP-LOC-1", "crm:hcp:x", null);
+    expect(mirror.payload["responsible_employee_id"]).toBeUndefined();
+  });
+
+  it("mirrors a destruction with the responsible and witnessing employees", () => {
+    const mirror = erpDestructionMirror(tx("destruction", { reason: "crushed" }), LOT, "REP-LOC-1", "EMP-1", "EMP-2");
+    expect(mirror.payload).toMatchObject({
+      movement_type: "destruction",
+      warehouse_id: "REP-LOC-1",
+      responsible_employee_id: "EMP-1",
+      witness_employee_id: "EMP-2",
+    });
+    expect(String(mirror.payload["reason"])).toContain("crushed");
   });
 });
 

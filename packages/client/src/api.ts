@@ -749,9 +749,40 @@ export const FailedErpWrite = z
     revive_count: z.number().int(),
     dead_at: z.string().nullable(),
     dead_reason: z.string().nullable(),
+    /**
+     * The ERP's structured refusal, when it sent one (docs/ADR-0009). For `stock_insufficient`,
+     * `{shortfall: StockShortfall}`; read with `shortfallOf`. Optional, so a server from before
+     * 0105 still parses.
+     */
+    dead_facts: z.record(z.unknown()).nullish(),
   })
   .passthrough();
 export type FailedErpWrite = z.infer<typeof FailedErpWrite>;
+
+/**
+ * What the ERP said was short when it refused a stock movement (its ADR-0522's
+ * `stock_insufficient.shortfall`): which item, which warehouse, how much was there and how much
+ * the movement took, and the lot when the movement named one. Quantities are decimal text.
+ */
+export const StockShortfall = z
+  .object({
+    itemId: z.string(),
+    sku: z.string().nullable(),
+    warehouseId: z.string(),
+    warehouseCode: z.string().nullable(),
+    available: z.string(),
+    requested: z.string(),
+    lotNumber: z.string().nullable(),
+  })
+  .passthrough();
+export type StockShortfall = z.infer<typeof StockShortfall>;
+
+/** The shortfall in a failed write's facts, or null when there is none or it does not parse. */
+export function shortfallOf(facts: unknown): StockShortfall | null {
+  if (typeof facts !== "object" || facts === null) return null;
+  const parsed = StockShortfall.safeParse((facts as Record<string, unknown>)["shortfall"]);
+  return parsed.success ? parsed.data : null;
+}
 
 export const FailedErpWriteList = z.object({ data: z.array(FailedErpWrite) });
 
@@ -828,7 +859,7 @@ export type MyNotifyAddress = z.infer<typeof MyNotifyAddress>;
 export const ISSUE_STATUSES = ["awaiting_lot", "awaiting_receipt", "received", "disputed", "resolved"] as const;
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
-export const DISCREPANCY_KINDS = ["short", "damaged", "wrong_lot", "wrong_expiry"] as const;
+export const DISCREPANCY_KINDS = ["short", "damaged", "wrong_lot", "wrong_expiry", "wrong_serials"] as const;
 export type DiscrepancyKind = (typeof DISCREPANCY_KINDS)[number];
 
 export const ISSUE_RESOLUTIONS = ["accept_reported", "confirm_issued", "nothing_received"] as const;
@@ -862,6 +893,19 @@ export const SampleIssue = z
     resolved_quantity: z.string().nullable(),
     resolution_note: z.string().nullable(),
     resolved_at: z.string().nullable(),
+    /**
+     * The serials the warehouse issued (the ERP's `serial_numbers`, docs/ADR-0009). When present,
+     * the rep confirms these units rather than typing serials. Optional so an older server parses.
+     */
+    issued_serials: z.array(z.string()).nullish(),
+    /** On a `wrong_serials` report: the serials that arrived instead. */
+    observed_serials: z.array(z.string()).nullish(),
+    /** `movement` (the ERP said), `reason` (the legacy text convention) or `manager`. */
+    lot_source: z.enum(["movement", "reason", "manager"]).nullish(),
+    /** How the depot was found: the ERP's link (`link`) or the legacy reference match. */
+    source_pairing: z.enum(["link", "reference"]).nullish(),
+    /** The item's ERP tracking: `none`, `lot` or `serial`. */
+    erp_tracking: z.string().nullish(),
   })
   .passthrough();
 export type SampleIssue = z.infer<typeof SampleIssue>;
@@ -873,7 +917,9 @@ export const SampleIssueList = z.object({ data: z.array(SampleIssue) });
  *
  * No lot and no quantity — both are the ISSUE's, read by the server, because a confirmation
  * that disagreed with the issue would be a discrepancy and has its own route. `serials` is
- * for a controlled lot, whose units the rep reads off the packs: the ERP carries none.
+ * for a controlled lot whose issue named none, whose units the rep reads off the packs; when the
+ * warehouse issued serials (`issued_serials`) they are omitted and the server confirms those
+ * units — or, if sent, they must be the same set (docs/ADR-0009).
  */
 export const IssueConfirmBody = z.object({
   id: Uuid,
@@ -896,6 +942,8 @@ export const IssueDiscrepancyBody = z
     receivedQuantity: DecimalQuantity,
     observedLotNumber: z.string().regex(SERIAL_PATTERN).nullish(),
     observedExpiryDate: IsoDate.nullish(),
+    /** On `wrong_serials`: every serial that arrived, one per unit received. */
+    observedSerials: Serials.nullish(),
     note: z.string().trim().min(1).max(500),
     occurredAt: z.string().datetime(),
   })
@@ -906,6 +954,10 @@ export const IssueDiscrepancyBody = z
   .refine((b) => b.kind !== "wrong_expiry" || (b.observedExpiryDate ?? null) !== null, {
     message: "say which expiry the packs carry",
     path: ["observedExpiryDate"],
+  })
+  .refine((b) => b.kind !== "wrong_serials" || (b.observedSerials ?? null) !== null, {
+    message: "name the serials that arrived",
+    path: ["observedSerials"],
   });
 export type IssueDiscrepancyBody = z.infer<typeof IssueDiscrepancyBody>;
 
@@ -1131,6 +1183,19 @@ export const ReconciliationFinding = z
     crm_quantity: z.string().optional(),
     pending_quantity: z.string().optional(),
     subject_id: z.string().optional(),
+    /** `erp_refused_stock_insufficient`: what the ERP said was short (docs/ADR-0009). */
+    shortfall: StockShortfall.optional(),
+    /** `erp_refused_stock_movement`: the ERP's refusal code. */
+    refusal_code: z.string().optional(),
+    /** `exit_not_mirrored`: why. */
+    unmirrored_reason: z.string().optional(),
+    /** `location_disagrees`. */
+    override_location_id: z.string().optional(),
+    erp_location_id: z.string().optional(),
+    /** `tracking_disagrees`. */
+    lot_number: z.string().optional(),
+    erp_tracking: z.string().optional(),
+    controlled: z.boolean().optional(),
   })
   .passthrough();
 export type ReconciliationFinding = z.infer<typeof ReconciliationFinding>;

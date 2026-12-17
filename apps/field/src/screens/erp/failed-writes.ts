@@ -7,6 +7,7 @@ import { button, list, listItem, notice, section } from "../../ui/components.js"
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
 import { t, th } from "./i18n.js";
+import { failedWriteReason } from "./stock-refusal.js";
 
 /**
  * Writes the ERP will never hear about unless somebody retries them.
@@ -29,7 +30,7 @@ export function renderFailedErpWrites(now: number): string {
       state.failedErpWrites.map((w) =>
         listItem({
           name: `${escapeHtml(w.entity)} ${escapeHtml(w.operation)}`,
-          meta: `${escapeHtml(w.dead_reason ?? t("noReason"))}${th("attempts", { count: w.attempts })}${
+          meta: `${failedWriteReason(w)}${th("attempts", { count: w.attempts })}${
             w.revive_count > 0 ? th("retried", { count: w.revive_count }) : ""
           }`,
           metaTone: "error",

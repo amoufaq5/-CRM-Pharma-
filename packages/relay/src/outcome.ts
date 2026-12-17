@@ -74,6 +74,13 @@ export type Outcome =
   | {
       readonly kind: "retry_transient" | "retry_ordering" | "retry_period" | "retry_approval" | "dead";
       readonly reason: string;
+      /**
+       * The structured half of a refusal the ERP explained in fields as well as words (0105,
+       * ADR-0009): `{shortfall}` for `stock_insufficient`, `{mismatch}` for a transfer pair that
+       * does not match. Stored beside the reason so a manager screen can show the SKU, the
+       * warehouse and the two quantities without parsing a sentence.
+       */
+      readonly facts?: Readonly<Record<string, unknown>>;
     };
 
 /**
@@ -192,6 +199,63 @@ export interface ClassifyInput {
   readonly error: unknown;
   /** True when this row drives a lifecycle transition rather than a create. */
   readonly isTransition: boolean;
+  /**
+   * The ERP record id this row writes. Read by one refusal only: a transfer-in the ERP refuses as
+   * already received is OUR write having landed only when the receiving movement it names is
+   * this one (`stock_transfer_already_received`).
+   */
+  readonly targetRecordId?: string;
+}
+
+/**
+ * The stock-movement refusals the ERP's ADR-0522 added, and what each means to a manager.
+ *
+ * Every one is a disagreement about a fact — what the item is tracked by, what the lot's expiry is,
+ * who is still employed — and no retry changes a fact, so each dies with a sentence a manager can
+ * act on. The code stays at the front of the reason, as `stock_insufficient` does, because the
+ * sample reconciliation reads it from there (`erp_refused_stock_movement`). Two are 409s and must be
+ * read here, before the generic conflict branch below would call them a delivered write.
+ */
+export const STOCK_REFUSALS: Readonly<Record<string, string>> = {
+  stock_tracking_not_declared:
+    "the ERP does not track this item by lot or serial, so it refused the lot or serials the CRM named — the item's tracking in the ERP and the CRM's copy of it disagree",
+  stock_lot_required: "the ERP tracks this item by lot and the movement named no lot",
+  stock_expiry_required: "the ERP requires an expiry date on this item's movements and the movement had none",
+  stock_serials_required: "the ERP tracks this item by serial number and the movement named no serials",
+  stock_serials_too_many: "the movement named more serial numbers than the ERP accepts in one movement",
+  stock_serials_count_mismatch: "the number of serial numbers is not the quantity moved",
+  stock_serials_duplicated: "a serial number is named twice in the movement",
+  stock_lot_expiry_conflict:
+    "the ERP already records this lot with a different expiry date; correct the lot's expiry on one side",
+  stock_movement_field_not_applicable: "the movement carried a field the ERP does not accept on this movement type",
+  stock_movement_field_required: "the movement lacked a field the ERP requires on this movement type",
+  stock_destruction_witness_is_responsible:
+    "the destruction names the same employee as responsible and as witness; the ERP requires two people",
+  stock_movement_person_not_active:
+    "an employee named on the movement (the rep or the witness) is not active in the ERP",
+  stock_transfer_pair_mismatch:
+    "the two halves of a transfer do not agree in the ERP (item, quantity, lot, expiry, serials or warehouse)",
+  stock_transfer_already_received: "the ERP has already received this transfer with another movement",
+};
+
+/** The fields of a refusal body worth keeping beside the reason, by code. */
+const STOCK_REFUSAL_FACTS: Readonly<Record<string, readonly string[]>> = {
+  stock_insufficient: ["shortfall"],
+  stock_transfer_pair_mismatch: ["mismatch", "transferOutMovementId"],
+  stock_transfer_already_received: ["transferOutMovementId", "transferInMovementId"],
+  stock_movement_field_not_applicable: ["field"],
+  stock_movement_field_required: ["field"],
+  stock_movement_person_not_active: ["field"],
+  stock_destruction_witness_is_responsible: ["field"],
+};
+
+function refusalFacts(err: ErpError): Readonly<Record<string, unknown>> | undefined {
+  const keys = STOCK_REFUSAL_FACTS[err.code];
+  if (keys === undefined || typeof err.raw !== "object" || err.raw === null) return undefined;
+  const body = err.raw as Record<string, unknown>;
+  const facts: Record<string, unknown> = {};
+  for (const k of keys) if (body[k] !== undefined) facts[k] = body[k];
+  return Object.keys(facts).length === 0 ? undefined : facts;
 }
 
 /**
@@ -224,7 +288,7 @@ export function classify(input: ClassifyInput): Outcome {
     // inner failure normally would hand back `already_delivered` for a record the
     // ERP demonstrably does not have. An answer beats a guess; a guess that
     // contradicts an answer is simply wrong.
-    const inner = classifyFailure(input.error.writeError, input.isTransition, true);
+    const inner = classifyFailure(input.error.writeError, input.isTransition, true, input.targetRecordId);
     // The suppression is what makes this narrowing sound rather than hopeful: with
     // `targetConfirmedAbsent` on, the only branch that can return a delivered kind is skipped,
     // because the ERP has just said it does not hold the record. A delivered kind here would
@@ -243,7 +307,7 @@ export function classify(input: ClassifyInput): Outcome {
     };
   }
 
-  return classifyFailure(input.error, input.isTransition, false);
+  return classifyFailure(input.error, input.isTransition, false, input.targetRecordId);
 }
 
 /** The answers `approval.ts` raises, read here so the relay has one place that maps errors to outcomes. */
@@ -273,7 +337,12 @@ function classifyApproval(error: unknown): Outcome | null {
   return null;
 }
 
-function classifyFailure(error: unknown, isTransition: boolean, targetConfirmedAbsent: boolean): Outcome {
+function classifyFailure(
+  error: unknown,
+  isTransition: boolean,
+  targetConfirmedAbsent: boolean,
+  targetRecordId?: string,
+): Outcome {
   const err = error;
 
   if (!(err instanceof ErpError)) {
@@ -297,7 +366,52 @@ function classifyFailure(error: unknown, isTransition: boolean, targetConfirmedA
   // so it dies; the code is kept at the front of the reason because the sample reconciliation
   // (ADR-0005) reads it from there to tell a manager which difference this is.
   if (err.code === STOCK_INSUFFICIENT) {
-    return { kind: "dead", reason: `${STOCK_INSUFFICIENT}: ${err.detail ?? "the ERP warehouse would go below zero"}` };
+    const facts = refusalFacts(err);
+    return {
+      kind: "dead",
+      reason: `${STOCK_INSUFFICIENT}: ${err.detail ?? "the ERP warehouse would go below zero"}`,
+      ...(facts === undefined ? {} : { facts }),
+    };
+  }
+
+  // A transfer-in the ERP says has already been received. Ours, when the receiving movement it
+  // names is the record this row writes: an earlier attempt landed and its answer was lost. Anyone
+  // else's, and the CRM's half is a second receipt of one transfer — a disagreement, so it dies.
+  if (err.code === "stock_transfer_already_received") {
+    const facts = refusalFacts(err);
+    if (targetRecordId !== undefined && facts?.["transferInMovementId"] === targetRecordId) {
+      return { kind: "already_delivered", reason: "the ERP already received this transfer with this movement", settledBy: "conflict_status" };
+    }
+    return {
+      kind: "dead",
+      reason: `stock_transfer_already_received: ${STOCK_REFUSALS["stock_transfer_already_received"]}`,
+      ...(facts === undefined ? {} : { facts }),
+    };
+  }
+
+  const stockRefusal = STOCK_REFUSALS[err.code];
+  if (stockRefusal !== undefined) {
+    const facts = refusalFacts(err);
+    return {
+      kind: "dead",
+      reason: `${err.code}: ${stockRefusal}${err.detail !== undefined ? ` (${err.detail})` : ""}`,
+      ...(facts === undefined ? {} : { facts }),
+    };
+  }
+
+  // A transfer-in names its transfer-out by id (ADR-0522), and the CRM writes the two halves as
+  // two outbox rows. When the ERP answers that the named transfer-out does not exist, the CRM's
+  // own transfer-out has not landed yet: ordering, exactly as a transition waiting on its create.
+  if (
+    err.code === "reference_not_found" &&
+    typeof err.raw === "object" &&
+    err.raw !== null &&
+    (err.raw as Record<string, unknown>)["field"] === "transfer_out_movement_id"
+  ) {
+    return {
+      kind: "retry_ordering",
+      reason: "the transfer-out this transfer-in names has not landed at the ERP yet",
+    };
   }
 
   if (GUARD_FATAL.has(err.code)) {

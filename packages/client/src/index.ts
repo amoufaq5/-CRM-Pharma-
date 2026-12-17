@@ -53,6 +53,8 @@ export {
   HoldingList,
   FailedErpWrite,
   FailedErpWriteList,
+  StockShortfall,
+  shortfallOf,
   DisposalPolicy,
   MyRoles,
   Obligation,

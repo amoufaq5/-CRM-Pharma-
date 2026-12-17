@@ -8,7 +8,7 @@
 // ignored rather than rejected, and a non-sortable sort quietly falls back to the
 // view's default. Each failure is invisible and widens the result set.
 
-export const SCHEMA_SHA256 = "e9fd6ddedd80341872848d4318c11d61ec686d300c228a34fef0aa933dcf91d6";
+export const SCHEMA_SHA256 = "17d48436839fea490c2ea7dc2cb34b33ac10c3401c8ab63b0b19fa49ef88fb26";
 
 /** Account — Sales & CRM. Served at `/v1/accounts`. */
 export interface Account {
@@ -295,6 +295,7 @@ export interface Item {
   readonly category?: string;
   readonly barcode?: string;
   readonly tracking: "none" | "lot" | "serial"; // server-defaulted on create
+  readonly expiry_tracked: boolean; // server-defaulted on create
   readonly standard_cost?: string | number; // classification: commercial_sensitive
   readonly list_price?: string | number;
   readonly currency: string; // server-defaulted on create
@@ -594,11 +595,19 @@ export interface StockMovement {
   readonly id: string;
   readonly item_id: string; // -> Item
   readonly warehouse_id: string; // -> Warehouse
-  readonly movement_type: "receipt" | "issue" | "transfer_in" | "transfer_out" | "adjustment" | "return";
+  readonly movement_type: "receipt" | "issue" | "transfer_in" | "transfer_out" | "adjustment" | "return" | "sample_disbursement" | "destruction";
   readonly quantity: string | number;
   readonly reference?: string;
   readonly reason?: string;
   readonly occurred_at: string;
+  readonly lot_number?: string;
+  readonly expiry_date?: string;
+  readonly serial_numbers?: string;
+  readonly transfer_out_movement_id?: string; // -> StockMovement
+  readonly destination_warehouse_id?: string; // -> Warehouse
+  readonly recipient_reference?: string; // classification: pii
+  readonly responsible_employee_id?: string; // -> Employee
+  readonly witness_employee_id?: string; // -> Employee
 }
 
 /** Tax Code — Pricing & Tax. Served at `/v1/tax-codes`. */
@@ -697,7 +706,8 @@ export interface Warehouse {
   readonly id: string;
   readonly code: string; // unique
   readonly name: string;
-  readonly warehouse_type: "distribution" | "retail" | "transit" | "manufacturing" | "virtual"; // server-defaulted on create
+  readonly warehouse_type: "distribution" | "retail" | "transit" | "manufacturing" | "virtual" | "field_custody"; // server-defaulted on create
+  readonly custodian_employee_id?: string; // -> Employee
   readonly address_line1?: string;
   readonly city?: string;
   readonly country?: string;
@@ -1133,9 +1143,9 @@ export const ERP_ENTITY_META = {
   StockMovement: {
     slug: "stock-movements",
     stateField: null,
-    filterable: ["item_id", "warehouse_id"] as const,
-    sortable: [] as const,
-    searchable: ["reference", "reason"] as const,
+    filterable: ["created_at", "occurred_at", "movement_type", "item_id", "warehouse_id", "quantity", "lot_number", "expiry_date", "reference", "transfer_out_movement_id", "destination_warehouse_id", "responsible_employee_id", "witness_employee_id"] as const,
+    sortable: ["created_at", "occurred_at", "movement_type", "item_id", "warehouse_id", "quantity", "lot_number", "expiry_date", "reference", "transfer_out_movement_id", "destination_warehouse_id"] as const,
+    searchable: ["reference", "lot_number"] as const,
     transitions: [] as const,
     numericFields: ["quantity"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
   },
@@ -1196,8 +1206,8 @@ export const ERP_ENTITY_META = {
   Warehouse: {
     slug: "warehouses",
     stateField: null,
-    filterable: ["code", "name", "warehouse_type", "city", "country", "status"] as const,
-    sortable: ["code", "name", "warehouse_type", "city", "country", "status"] as const,
+    filterable: ["code", "name", "warehouse_type", "custodian_employee_id", "city", "country", "status"] as const,
+    sortable: ["code", "name", "warehouse_type", "custodian_employee_id", "city", "country", "status"] as const,
     searchable: ["code", "name", "city"] as const,
     transitions: [] as const,
     numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)

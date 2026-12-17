@@ -3106,6 +3106,13 @@
           "required": true
         },
         {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Expiry Tracked",
+          "name": "expiry_tracked",
+          "required": true
+        },
+        {
           "classification": "commercial_sensitive",
           "decimal": {
             "precision": 14,
@@ -7011,7 +7018,9 @@
             "transfer_in",
             "transfer_out",
             "adjustment",
-            "return"
+            "return",
+            "sample_disbursement",
+            "destruction"
           ],
           "input": "select",
           "label": "Movement Type",
@@ -7045,16 +7054,85 @@
           "label": "Occurred At",
           "name": "occurred_at",
           "required": true
+        },
+        {
+          "input": "text",
+          "label": "Lot Number",
+          "name": "lot_number",
+          "required": false
+        },
+        {
+          "input": "date",
+          "label": "Expiry Date",
+          "name": "expiry_date",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Serial Numbers",
+          "name": "serial_numbers",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Transfer Out Movement Id",
+          "name": "transfer_out_movement_id",
+          "referenceTarget": "StockMovement",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Destination Warehouse Id",
+          "name": "destination_warehouse_id",
+          "referenceTarget": "Warehouse",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "text",
+          "label": "Recipient Reference",
+          "name": "recipient_reference",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Responsible Employee Id",
+          "name": "responsible_employee_id",
+          "referenceTarget": "Employee",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Witness Employee Id",
+          "name": "witness_employee_id",
+          "referenceTarget": "Employee",
+          "required": false
         }
       ],
       "filterableFields": [
+        "created_at",
+        "occurred_at",
+        "movement_type",
         "item_id",
-        "warehouse_id"
+        "warehouse_id",
+        "quantity",
+        "lot_number",
+        "expiry_date",
+        "reference",
+        "transfer_out_movement_id",
+        "destination_warehouse_id",
+        "responsible_employee_id",
+        "witness_employee_id"
       ],
       "label": "Stock Movements",
       "listColumns": [
+        "created_at",
+        "occurred_at",
+        "movement_type",
         "item_id",
-        "warehouse_id"
+        "warehouse_id",
+        "quantity",
+        "lot_number"
       ],
       "module": "Supply Chain & Inventory",
       "name": "StockMovement",
@@ -7067,11 +7145,23 @@
       },
       "searchableFields": [
         "reference",
-        "reason"
+        "lot_number"
       ],
       "singular": "Stock Movement",
       "slug": "stock-movements",
-      "sortableFields": [],
+      "sortableFields": [
+        "created_at",
+        "occurred_at",
+        "movement_type",
+        "item_id",
+        "warehouse_id",
+        "quantity",
+        "lot_number",
+        "expiry_date",
+        "reference",
+        "transfer_out_movement_id",
+        "destination_warehouse_id"
+      ],
       "stateField": null,
       "transitions": []
     },
@@ -8143,12 +8233,20 @@
             "retail",
             "transit",
             "manufacturing",
-            "virtual"
+            "virtual",
+            "field_custody"
           ],
           "input": "select",
           "label": "Warehouse Type",
           "name": "warehouse_type",
           "required": true
+        },
+        {
+          "input": "reference",
+          "label": "Custodian Employee Id",
+          "name": "custodian_employee_id",
+          "referenceTarget": "Employee",
+          "required": false
         },
         {
           "input": "text",
@@ -8185,6 +8283,7 @@
         "code",
         "name",
         "warehouse_type",
+        "custodian_employee_id",
         "city",
         "country",
         "status"
@@ -8194,6 +8293,7 @@
         "code",
         "name",
         "warehouse_type",
+        "custodian_employee_id",
         "city",
         "country",
         "status"
@@ -8218,6 +8318,7 @@
         "code",
         "name",
         "warehouse_type",
+        "custodian_employee_id",
         "city",
         "country",
         "status"
@@ -8562,7 +8663,7 @@
     }
   ],
   "formatting": {},
-  "generatedAt": "2026-12-16T17:56:54.107Z",
+  "generatedAt": "2026-12-16T23:38:49.226Z",
   "roles": [
     {
       "description": "Creates and sends invoices, marks them paid, reads accounts and contacts.",

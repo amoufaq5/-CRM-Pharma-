@@ -2,38 +2,80 @@ import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 
 import { raiseForSupervisors } from "@crm/notify";
+import { shortfallOf, type StockShortfall } from "@crm/relay";
 
 /**
- * Which ERP warehouse is a rep's stock location (0082, ADR-0005).
+ * Which ERP warehouse is a rep's stock location (0082, ADR-0005; ADR-0009).
  *
- * The ERP has no notion of a rep holding stock; the convention is one warehouse per rep —
- * a `transit` or `virtual` one in the ERP's own vocabulary — that the depot transfers
- * samples into. This is the one row that says which is whose. An administrator sets it,
- * attributed (0061), because pointing a rep at the wrong location hands them another rep's
- * issues.
+ * The ERP now says so itself (its ADR-0522): a `field_custody` warehouse names the employee
+ * whose custody it is, `custodian_employee_id`, and one employee holds at most one active one.
+ * The CRM reads that from its warehouse snapshot and joins it to the rep through the rep's ERP
+ * employee id — the link 0003 already keeps on `crm.rep_profile`, which the rep sync confirms by
+ * employee number. That is the default answer and needs no administrator.
+ *
+ * `crm.rep_stock_location` remains, as an OVERRIDE: an administrator can still point a rep at a
+ * warehouse by hand (attributed, 0061), and the hand-set row wins. It is kept because a
+ * deployment whose ERP models reps' stock as plain `transit` warehouses — the convention before
+ * the ERP had custody locations — has nothing else to go on, and because a rep can be moved
+ * before the ERP's custody record is. When both exist and disagree, the reconciliation says so
+ * every night (`location_disagrees`): the override is a decision, not a silent divergence.
  */
 export interface RepStockLocation {
   readonly rep_profile_id: string;
   readonly display_name: string;
+  /** The location the CRM uses: the override when there is one, else the ERP's. */
   readonly erp_warehouse_id: string;
-  readonly updated_at: Date;
+  readonly source: "override" | "erp";
+  /** The rep's custody location according to the ERP, whatever the override says. */
+  readonly erp_resolved_id: string | null;
+  /** The hand-set override, when there is one. */
+  readonly override_id: string | null;
+  /** When the override was set; null for a location the ERP resolved. */
+  readonly updated_at: Date | null;
 }
 
+/**
+ * Every rep's ERP custody location as the warehouse snapshot says: an active `field_custody`
+ * warehouse whose custodian is the rep's ERP employee. One row per rep at most — the ERP refuses a
+ * second active custody location for one employee, and `DISTINCT ON` keeps the newest should a
+ * snapshot ever hold two.
+ */
+const ERP_CUSTODY = `
+  SELECT DISTINCT ON (rp.id) rp.id AS rep_profile_id, w.erp_warehouse_id::text AS erp_warehouse_id
+    FROM crm.rep_profile rp
+    JOIN crm.warehouse_snapshot w
+      ON w.custodian_employee_id = rp.erp_employee_id
+     AND w.warehouse_type = 'field_custody'
+     AND w.status = 'active'
+   WHERE rp.erp_employee_id IS NOT NULL
+   ORDER BY rp.id, w.erp_updated_at DESC NULLS LAST`;
+
+const LOCATION_SELECT = `
+  WITH erp AS (${ERP_CUSTODY})
+  SELECT rp.id AS rep_profile_id, rp.display_name,
+         COALESCE(o.erp_warehouse_id::text, erp.erp_warehouse_id) AS erp_warehouse_id,
+         CASE WHEN o.rep_profile_id IS NOT NULL THEN 'override' ELSE 'erp' END AS source,
+         erp.erp_warehouse_id AS erp_resolved_id,
+         o.erp_warehouse_id::text AS override_id,
+         o.updated_at
+    FROM crm.rep_profile rp
+    LEFT JOIN crm.rep_stock_location o ON o.rep_profile_id = rp.id
+    LEFT JOIN erp ON erp.rep_profile_id = rp.id
+   WHERE (o.rep_profile_id IS NOT NULL OR erp.erp_warehouse_id IS NOT NULL)`;
+
 export async function stockLocations(tx: PoolClient): Promise<readonly RepStockLocation[]> {
-  const { rows } = await tx.query<RepStockLocation>(
-    `SELECT s.rep_profile_id, rp.display_name, s.erp_warehouse_id::text AS erp_warehouse_id, s.updated_at
-       FROM crm.rep_stock_location s JOIN crm.rep_profile rp ON rp.id = s.rep_profile_id
-      ORDER BY rp.display_name`,
-  );
+  const { rows } = await tx.query<RepStockLocation>(`${LOCATION_SELECT} ORDER BY rp.display_name`);
   return rows;
 }
 
+/** One rep's location, or null when neither the ERP nor an override names one. */
+export async function stockLocationFor(tx: PoolClient, repProfileId: string): Promise<RepStockLocation | null> {
+  const { rows } = await tx.query<RepStockLocation>(`${LOCATION_SELECT} AND rp.id = $1`, [repProfileId]);
+  return rows[0] ?? null;
+}
+
 export async function stockLocationOf(tx: PoolClient, repProfileId: string): Promise<string | null> {
-  const { rows } = await tx.query<{ erp_warehouse_id: string }>(
-    "SELECT erp_warehouse_id::text AS erp_warehouse_id FROM crm.rep_stock_location WHERE rep_profile_id = $1",
-    [repProfileId],
-  );
-  return rows[0]?.erp_warehouse_id ?? null;
+  return (await stockLocationFor(tx, repProfileId))?.erp_warehouse_id ?? null;
 }
 
 /** Sets a rep's location. The caller wraps it in `withAttribution` — the table refuses otherwise. */
@@ -67,8 +109,23 @@ export type FindingKind =
   | "issue_unpaired"
   /** The ERP refused a mirror of this rep's movement because a warehouse would go negative. */
   | "erp_refused_stock_insufficient"
+  /** The ERP refused a mirror of this rep's movement for another stock reason (ADR-0522's refusals). */
+  | "erp_refused_stock_movement"
   /** Stock entered the bag by a manager's declaration rather than an ERP issue (recent). */
-  | "declared_receipt";
+  | "declared_receipt"
+  /** What the ERP records disbursed at the location differs from what the CRM mirrored there. */
+  | "disbursement_differs"
+  /** What the ERP records destroyed at the location differs from what the CRM mirrored there. */
+  | "destruction_differs"
+  /** A disbursement, destruction or accepted transfer the CRM could not tell the ERP about. */
+  | "exit_not_mirrored"
+  /** An administrator's override names one location and the ERP's custody record another. */
+  | "location_disagrees"
+  /** A lot's CRM `controlled` flag and its item's ERP tracking disagree. */
+  | "tracking_disagrees";
+
+/** The ERP's account of a stock shortfall (its ADR-0522), as the reconciliation carries it. */
+export type FindingShortfall = StockShortfall;
 
 export interface Finding {
   readonly kind: FindingKind;
@@ -78,6 +135,19 @@ export interface Finding {
   readonly crm_quantity?: string;
   readonly pending_quantity?: string;
   readonly subject_id?: string;
+  /** `erp_refused_stock_insufficient`: what the ERP said was short, when it said so in fields. */
+  readonly shortfall?: FindingShortfall;
+  /** `erp_refused_stock_movement`: the ERP's refusal code. */
+  readonly refusal_code?: string;
+  /** `exit_not_mirrored`: why. */
+  readonly unmirrored_reason?: string;
+  /** `location_disagrees`: the two locations. */
+  readonly override_location_id?: string;
+  readonly erp_location_id?: string;
+  /** `tracking_disagrees`: the lot and what each side says. */
+  readonly lot_number?: string;
+  readonly erp_tracking?: string;
+  readonly controlled?: boolean;
 }
 
 export interface ReconciliationRun {
@@ -92,24 +162,39 @@ export interface ReconciliationRun {
 
 const UNCONFIRMED_AFTER_DAYS = 3;
 const DECLARED_WINDOW_DAYS = 30;
+/** How long a mirrored exit may be on its way to the ERP before the reconciliation stops waiting. */
+const MIRROR_GRACE_DAYS = 3;
+const UNMIRRORED_WINDOW_DAYS = 30;
 
 const ERP_IN = ["transfer_in", "receipt", "return"];
 const ERP_OUT = ["transfer_out", "issue"];
+const MIRROR_PREFIX = "crm-sm-";
+
+/** The custody exits the CRM mirrors at a rep's location since the ERP's ADR-0522 (F5). */
+const EXITS = [
+  { crmKind: "disbursement", erpType: "sample_disbursement", finding: "disbursement_differs", word: "disbursed" },
+  { crmKind: "destruction", erpType: "destruction", finding: "destruction_differs", word: "destroyed" },
+] as const;
 
 /**
  * Compares one rep's ledger with their ERP location. Pure read; `reconcileRep` records it.
  *
- * Per item: the ERP balance at the location is every arrival minus every departure the CRM
- * has seen there (an `adjustment` counts by its own sign). The CRM's side is what was
- * received against an issue minus what went back to a warehouse. Pending issues — not yet
- * confirmed, disputed, or awaiting a lot — are in the ERP's figure and not yet in the CRM's,
- * so they are subtracted before calling anything a difference: an issue in the rep's queue
- * is the system working, not a discrepancy.
+ * THE BALANCE compares what the ERP put at the location with what the rep received. The ERP side is
+ * every arrival minus every departure the CRM has seen there that the ERP made itself — the CRM's
+ * own mirrors (ids starting `crm-sm-`) are left out, because they are the CRM's ledger written back
+ * and would make the comparison circular. The CRM side is what was received against an issue.
+ * Pending issues are subtracted first: an issue in the rep's queue is the system working.
  *
- * What it does NOT compare: disbursements, destructions and write-offs. The ERP never hears
- * of them (only receipts and returns cross the boundary, 0005), so a rep's ERP location keeps
- * counting stock already handed to prescribers. That is ERP follow-up F5 in ADR-0005, and
- * the reason this compares what was received and returned rather than what is held.
+ * THE EXITS (ADR-0005 F5, closed by the ERP's ADR-0522): disbursements and destructions are now
+ * mirrored at the rep's location, so each is compared on its own — what the ERP records at the
+ * location against what the CRM mirrored there, with mirrors still on their way (enqueued within
+ * three days, not yet read back) held aside. A difference is an exit the ERP has that the CRM did
+ * not make, or one the CRM made whose mirror never arrived.
+ *
+ * And the things that explain a difference before anyone goes looking: what the ERP refused and
+ * why (with its shortfall when it said one), what the CRM could not mirror at all, a location an
+ * administrator set by hand that the ERP's custody record contradicts, and a lot whose CRM
+ * `controlled` flag disagrees with its item's ERP tracking.
  */
 export async function compareRep(
   tx: PoolClient,
@@ -133,15 +218,12 @@ export async function compareRep(
                        WHEN movement_type = 'adjustment' THEN quantity
                        ELSE 0 END) AS qty
          FROM crm.sample_erp_movement
-        WHERE erp_warehouse_id = $2
+        WHERE erp_warehouse_id = $2 AND erp_movement_id NOT LIKE $5 || '%'
         GROUP BY erp_item_id),
      crm AS (
-       SELECT l.erp_item_id::text AS item,
-              SUM(CASE WHEN t.kind = 'receipt' AND t.issue_id IS NOT NULL THEN t.quantity
-                       WHEN t.kind = 'return_to_warehouse' THEN -t.quantity
-                       ELSE 0 END) AS qty
+       SELECT l.erp_item_id::text AS item, SUM(t.quantity) AS qty
          FROM crm.sample_transaction t JOIN crm.sample_lot l ON l.id = t.lot_id
-        WHERE t.rep_profile_id = $1 AND t.kind IN ('receipt', 'return_to_warehouse')
+        WHERE t.rep_profile_id = $1 AND t.kind = 'receipt' AND t.issue_id IS NOT NULL
         GROUP BY l.erp_item_id),
      pending AS (
        SELECT erp_item_id::text AS item, SUM(quantity) AS qty
@@ -161,11 +243,11 @@ export async function compareRep(
        LEFT JOIN pending ON pending.item = i.item
       WHERE COALESCE(erp.qty, 0) - COALESCE(pending.qty, 0) <> COALESCE(crm.qty, 0)
       ORDER BY i.item`,
-    [repProfileId, erpLocationId, ERP_IN, ERP_OUT],
+    [repProfileId, erpLocationId, ERP_IN, ERP_OUT, MIRROR_PREFIX],
   );
   for (const b of balances) {
-    // Positive: the ERP location holds stock the CRM has neither received nor has pending.
-    // Negative: the CRM accounts for (received plus pending) more than the ERP location holds.
+    // Positive: the ERP put stock at the location the CRM has neither received nor has pending.
+    // Negative: the CRM received (plus pending) more than the ERP put there.
     const erpAhead = !b.gap_qty.startsWith("-");
     const gap = erpAhead ? b.gap_qty : b.gap_qty.slice(1);
     findings.push({
@@ -175,12 +257,53 @@ export async function compareRep(
       crm_quantity: b.crm_qty,
       pending_quantity: b.pending_qty,
       detail:
-        `the ERP location holds ${b.erp_qty} of item ${b.erp_item_id}; the CRM received ${b.crm_qty} net of returns` +
+        `the ERP put ${b.erp_qty} of item ${b.erp_item_id} at the location; the CRM received ${b.crm_qty}` +
         (Number(b.pending_qty) > 0 ? ` and ${b.pending_qty} is still pending` : "") +
         (erpAhead
           ? `, so the ERP location holds ${gap} the CRM does not account for`
-          : `, so the CRM accounts for ${gap} more than the ERP location holds`),
+          : `, so the CRM accounts for ${gap} more than the ERP put there`),
     });
+  }
+
+  for (const exit of EXITS) {
+    const { rows } = await tx.query<{ erp_item_id: string; erp_qty: string; crm_qty: string; pending_qty: string }>(
+      `WITH erp AS (
+         SELECT erp_item_id::text AS item, SUM(quantity) AS qty
+           FROM crm.sample_erp_movement
+          WHERE erp_warehouse_id = $2 AND movement_type = $3
+          GROUP BY erp_item_id),
+       crm AS (
+         SELECT l.erp_item_id::text AS item, SUM(t.quantity) AS qty,
+                COALESCE(SUM(t.quantity) FILTER (
+                  WHERE m.erp_movement_id IS NULL AND o.created_at > $5::timestamptz - make_interval(days => $6)), 0) AS pending
+           FROM crm.sample_transaction t
+           JOIN crm.sample_lot l ON l.id = t.lot_id
+           JOIN crm.outbox o ON o.source_table = 'crm.sample_transaction' AND o.source_id = t.id
+                            AND o.target_record_id = $7 || t.id::text AND o.state <> 'dead'
+           LEFT JOIN crm.sample_erp_movement m ON m.erp_movement_id = o.target_record_id
+          WHERE t.rep_profile_id = $1 AND t.kind = $4
+          GROUP BY l.erp_item_id),
+       items AS (SELECT item FROM erp UNION SELECT item FROM crm)
+       SELECT i.item AS erp_item_id, COALESCE(erp.qty, 0)::text AS erp_qty, COALESCE(crm.qty, 0)::text AS crm_qty,
+              COALESCE(crm.pending, 0)::text AS pending_qty
+         FROM items i LEFT JOIN erp ON erp.item = i.item LEFT JOIN crm ON crm.item = i.item
+        WHERE COALESCE(erp.qty, 0) <> COALESCE(crm.qty, 0) - COALESCE(crm.pending, 0)
+        ORDER BY i.item`,
+      [repProfileId, erpLocationId, exit.erpType, exit.crmKind, now, MIRROR_GRACE_DAYS, MIRROR_PREFIX],
+    );
+    for (const r of rows) {
+      findings.push({
+        kind: exit.finding,
+        erp_item_id: r.erp_item_id,
+        erp_quantity: r.erp_qty,
+        crm_quantity: r.crm_qty,
+        pending_quantity: r.pending_qty,
+        detail:
+          `the ERP records ${r.erp_qty} of item ${r.erp_item_id} ${exit.word} at the location; ` +
+          `the CRM mirrored ${r.crm_qty}` +
+          (Number(r.pending_qty) > 0 ? `, ${r.pending_qty} of it still on its way` : ""),
+      });
+    }
   }
 
   const { rows: issues } = await tx.query<{
@@ -228,26 +351,71 @@ export async function compareRep(
         kind: "issue_unpaired",
         erp_item_id: i.erp_item_id,
         subject_id: i.id,
-        detail: "no depot transfer_out carries this issue's reference in the ERP",
+        detail: "the depot's transfer_out for this issue was not found in the ERP, by its link or by its reference",
       });
     }
   }
 
-  const { rows: refused } = await tx.query<{ id: string; source_id: string; dead_reason: string }>(
-    `SELECT b.id, b.source_id, b.dead_reason
+  const { rows: refused } = await tx.query<{
+    id: string;
+    source_id: string;
+    dead_reason: string;
+    dead_facts: unknown;
+    erp_item_id: string;
+  }>(
+    `SELECT b.id, b.source_id, b.dead_reason, b.dead_facts, l.erp_item_id::text AS erp_item_id
        FROM crm.outbox b
        JOIN crm.sample_transaction t ON t.id = b.source_id
+       JOIN crm.sample_lot l ON l.id = t.lot_id
       WHERE b.source_table = 'crm.sample_transaction' AND b.state = 'dead'
-        AND t.rep_profile_id = $1 AND b.dead_reason LIKE 'stock_insufficient:%'
-      ORDER BY b.dead_at`,
+        AND t.rep_profile_id = $1 AND b.dead_reason ~ '^stock_[a-z_]+:'
+      ORDER BY b.dead_at, b.id`,
     [repProfileId],
   );
   for (const r of refused) {
+    const code = r.dead_reason.slice(0, r.dead_reason.indexOf(":"));
+    if (code === "stock_insufficient") {
+      const shortfall = shortfallOf(r.dead_facts);
+      findings.push({
+        kind: "erp_refused_stock_insufficient",
+        erp_item_id: shortfall?.itemId ?? r.erp_item_id,
+        subject_id: r.id,
+        ...(shortfall === null ? {} : { shortfall }),
+        detail:
+          shortfall === null
+            ? `the ERP refused to record movement ${r.source_id}: a warehouse would go below zero`
+            : `the ERP refused to record movement ${r.source_id}: ${shortfall.warehouseCode ?? shortfall.warehouseId} ` +
+              `holds ${shortfall.available} of ${shortfall.sku ?? shortfall.itemId}` +
+              (shortfall.lotNumber !== null ? ` (lot ${shortfall.lotNumber})` : "") +
+              ` and the movement takes ${shortfall.requested}`,
+      });
+    } else {
+      findings.push({
+        kind: "erp_refused_stock_movement",
+        erp_item_id: r.erp_item_id,
+        subject_id: r.id,
+        refusal_code: code,
+        detail: `the ERP refused to record movement ${r.source_id}: ${r.dead_reason.slice(code.length + 1).trim()}`.slice(0, 500),
+      });
+    }
+  }
+
+  const { rows: unmirrored } = await tx.query<{ transaction_id: string; reason: string; erp_item_id: string; kind: string; quantity: string }>(
+    `SELECT u.transaction_id, u.reason, l.erp_item_id::text AS erp_item_id, t.kind, t.quantity::text AS quantity
+       FROM crm.sample_movement_unmirrored u
+       JOIN crm.sample_transaction t ON t.id = u.transaction_id
+       JOIN crm.sample_lot l ON l.id = t.lot_id
+      WHERE t.rep_profile_id = $1 AND u.recorded_at > $2::timestamptz - make_interval(days => $3)
+      ORDER BY u.recorded_at, u.transaction_id`,
+    [repProfileId, now, UNMIRRORED_WINDOW_DAYS],
+  );
+  for (const u of unmirrored) {
     findings.push({
-      kind: "erp_refused_stock_insufficient",
-      erp_item_id: null,
-      subject_id: r.id,
-      detail: `the ERP refused to record movement ${r.source_id}: a warehouse would go below zero`,
+      kind: "exit_not_mirrored",
+      erp_item_id: u.erp_item_id,
+      subject_id: u.transaction_id,
+      unmirrored_reason: u.reason,
+      detail: `a ${u.kind} of ${u.quantity} was not sent to the ERP: ${UNMIRRORED_SENTENCE[u.reason] ?? u.reason}`,
     });
   }
 
@@ -267,8 +435,69 @@ export async function compareRep(
       detail: `${d.quantity} declared into the bag without an ERP issue: ${d.reason}`,
     });
   }
+
+  const location = await stockLocationFor(tx, repProfileId);
+  if (
+    location !== null &&
+    location.override_id !== null &&
+    location.erp_resolved_id !== null &&
+    location.override_id !== location.erp_resolved_id
+  ) {
+    findings.push({
+      kind: "location_disagrees",
+      erp_item_id: null,
+      override_location_id: location.override_id,
+      erp_location_id: location.erp_resolved_id,
+      detail:
+        `an administrator set this rep's stock location to ${location.override_id}, and the ERP's custody record ` +
+        `says ${location.erp_resolved_id}; the CRM is using the administrator's`,
+    });
+  }
+
+  const { rows: tracking } = await tx.query<{
+    lot_id: string;
+    lot_number: string;
+    erp_item_id: string;
+    controlled: boolean;
+    tracking: string;
+  }>(
+    `SELECT DISTINCT l.id AS lot_id, l.lot_number, l.erp_item_id::text AS erp_item_id, l.controlled, ps.tracking
+       FROM crm.sample_lot l
+       JOIN crm.product_snapshot ps ON ps.erp_item_id = l.erp_item_id
+      WHERE l.id IN (SELECT lot_id FROM crm.sample_holding
+                      WHERE rep_profile_id = $1 AND (quantity_on_hand > 0 OR quantity_in_transit > 0)
+                     UNION
+                     SELECT lot_id FROM crm.sample_issue
+                      WHERE rep_profile_id = $1 AND lot_id IS NOT NULL
+                        AND status IN ('awaiting_receipt', 'disputed'))
+        AND ((l.controlled AND ps.tracking IN ('none', 'lot'))
+             OR (NOT l.controlled AND ps.tracking = 'serial'))
+      ORDER BY l.lot_number, l.id`,
+    [repProfileId],
+  );
+  for (const t of tracking) {
+    findings.push({
+      kind: "tracking_disagrees",
+      erp_item_id: t.erp_item_id,
+      subject_id: t.lot_id,
+      lot_number: t.lot_number,
+      erp_tracking: t.tracking,
+      controlled: t.controlled,
+      detail: t.controlled
+        ? `lot ${t.lot_number} is controlled in the CRM, but the ERP tracks its item by ${t.tracking}, so the ERP holds no serials for it`
+        : `the ERP tracks lot ${t.lot_number}'s item by serial, but the CRM counts the lot by quantity, not unit by unit`,
+    });
+  }
   return findings;
 }
+
+const UNMIRRORED_SENTENCE: Readonly<Record<string, string>> = {
+  no_custody_location: "the rep has no stock location in the ERP",
+  counterparty_no_custody_location: "the other rep has no stock location in the ERP",
+  no_witness: "the destruction had no witness, and the ERP records a destruction only with one",
+  rep_not_linked: "the rep is not linked to an ERP employee",
+  witness_not_linked: "the witness is not linked to an ERP employee",
+};
 
 export function findingsFingerprint(findings: readonly Finding[]): string {
   // Detail text names dates and counts, which is what makes a repeat run "the same" or not.

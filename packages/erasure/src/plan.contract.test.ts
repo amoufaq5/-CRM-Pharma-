@@ -346,11 +346,15 @@ describe("retention dispositions and the erasure plan (0051)", () => {
     // can find. Thirty since 0082-0084 added ADR-0005's seven custody tables — the ERP issue,
     // the controlled unit and its movements, a count's seen units, the reconciliation runs, the
     // movement mirror and the stock-location map — each still a question for the controlled-
-    // substance and pharmacovigilance retention rules to answer.
+    // substance and pharmacovigilance retention rules to answer. Thirty-two since 0105 (ADR-0009):
+    // the prescriber pseudonym the ERP holds (`hcp_reference`, whose erasure is exactly what severs
+    // the ERP's disbursement rows from a person) and the record of a custody exit the CRM could not
+    // mirror (`sample_movement_unmirrored`, which answers to the same retention rule as the
+    // movement it explains) are questions for the same people.
     const { rows } = await client.query<{ n: string }>(
       "SELECT count(*)::text AS n FROM crm.data_disposition WHERE disposition = 'undecided'",
     );
-    expect(rows[0]!.n).toBe("30");
+    expect(rows[0]!.n).toBe("32");
   });
 
   it("counts real rows, in one snapshot", async () => {

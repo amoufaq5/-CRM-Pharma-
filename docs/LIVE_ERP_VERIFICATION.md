@@ -4647,3 +4647,43 @@ deletion-request route, so the gate cannot put the tenant there; those answers a
 holds real queued writes during the suspension (the outbox was empty by then; the hold is
 proved in `standing.contract.test.ts`). The older service-token gate (not re-run). More than one
 tenant or scheduler.
+
+## 2026-12-17: a movement says what moved, and a sample leaves custody by name (docs/ADR-0009)
+
+Run against CrossEngin **`29f4d76`** (ADR-0522), built from a clone of that commit in its own
+scratch directory, the clone fingerprinted unchanged before and after. The ERP was booted with the
+shipped compose's flags as **`crossengin_app`** (LOGIN, NOSUPERUSER, NOBYPASSRLS, owning nothing;
+the ERP's own boot line says it is confined on all 120 policied tables). The CRM's Postgres was a
+throwaway PostgreSQL 16 cluster.
+
+| | default | `LIVE_SEGREGATION_OF_DUTIES=1` |
+|---|---|---|
+| driver checks (`drive-agent.mjs`) | **64, 0 failures** | **69, 0 failures** |
+| shell checks | all passed | all passed |
+| `packages/acl/schema/baseline.json` vs what the ERP serves the agent | byte-identical (54 entities), recaptured from this ERP | same |
+
+New in this run, section S of the driver, all through the shipped dist (snapshot sweep, issue poll
+over the scheduler's reader, the rep's confirmations, the mirrors, the relay, the reconciliation):
+
+| step | result |
+|---|---|
+| ERP person creates a lot-tracked and a serial-tracked item, a `field_custody` warehouse for the rep's employee, stock at the depot and three issue pairs | each `transfer_in` names its `transfer_out` |
+| snapshot sweep as the agent | `product_snapshot.tracking` = `lot`/`serial`, `expiry_tracked`; the custody warehouse with its custodian |
+| the rep's location | resolved from the ERP (`source: erp`), no hand-set map |
+| first poll, at two movements a page | full read, **two list requests through the cursor**, 3 issues, all paired by link |
+| the lot-tracked issue | lot and expiry from the movement's fields (`lot_source: movement`) |
+| the serial-tracked issue | `issued_serials` = the three the warehouse issued |
+| one more issue pair, second poll | incremental: the request carries `created_at[gte]` = watermark − 10 min; 1 new issue |
+| the same reader from just past the watermark | **0 rows** — the ERP applies the filter |
+| confirming with a serial that was not issued | refused, pointing to `wrong_serials` |
+| confirming with no serials | the rep holds exactly the three issued units |
+| a return of 2 | `transfer_out` at the custody location (destination: the depot) + `transfer_in` at the depot naming it, with lot and expiry; both delivered |
+| a disbursement | `sample_disbursement` at the custody location, `recipient_reference` = `crm:hcp:<uuid>`, `responsible_employee_id` = the rep's employee; the agent reads the reference back; the prescriber's name is nowhere in the ERP's record |
+| a destruction witnessed by a colleague | `destruction` naming both employees |
+| ERP-side issue of 11 at the location, then a return of 3 | dead-lettered `stock_insufficient` with `dead_facts.shortfall` = `{available: 1.000, requested: 3.000, lotNumber, warehouseId, …}` |
+| ERP-side `sample_disbursement` of 1, poll, reconciliation | `erp_refused_stock_insufficient` with the same shortfall; `disbursement_differs` ERP 2.000 against CRM 1.000; no `destruction_differs` |
+
+**Not proven here.** An ERP that predates ADR-0522 (the reader's full-read fallback and the legacy
+`reason` convention are covered by unit and contract tests only). A transfer between two reps'
+custody locations (contract test only). The CRM's `GET /v1/admin/samples/stock-locations` against
+the live ERP.

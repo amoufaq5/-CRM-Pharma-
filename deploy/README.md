@@ -269,7 +269,8 @@ do alone:
 |---|---|---|
 | read the schema | `GET /v1/meta/schema` | automatic |
 | sync items, warehouses, accounts, employees; read back a record | list / read | automatic |
-| mirror a sample receipt or return | `StockMovement.create` | needs the grant `StockMovement.create`, otherwise a person approves |
+| mirror a sample receipt or return (a linked `transfer_out`/`transfer_in` pair from the rep's custody location), a disbursement (`sample_disbursement`), a witnessed destruction (`destruction`), or a transfer between reps (docs/ADR-0009) | `StockMovement.create` | needs the grant `StockMovement.create`, otherwise a person approves |
+| read a disbursement's `recipient_reference` back | read | automatic **only** with `warehouse_clerk` or `inventory_manager` (the field is classified and read by the roles that move stock) |
 | post an approved expense claim | `Expense.create` | needs the grant `Expense.create`, otherwise a person approves — **and see the known defect below** |
 | mark a posted claim reimbursed | `Expense` transition `reimburse` | **always** a person |
 | watch for tenant deletion | `GET /v1/platform/tenants/{id}/tombstones` | never (`agent_person_only`); the shipped ERP does not mount the route either |
@@ -292,6 +293,24 @@ Who holds what:
 | `scheduler` | yes — the only process with them | only on the older path | yes |
 | `api` | **no** | **no** | **no** |
 
+### Sample custody in the ERP (docs/ADR-0009)
+
+For a rep's stock to be followed in the ERP, each rep needs **a custody location in the ERP**,
+and the CRM needs to know which ERP employee the rep is:
+
+1. In the ERP, a `Warehouse` with `warehouse_type: "field_custody"`, `status: "active"` and
+   `custodian_employee_id` = the rep's ERP `Employee` id — one per rep. The ERP allows at most
+   one active custody location per employee.
+2. In the CRM, the rep's profile carries that employee id (`rep_profile.erp_employee_id`, filled
+   by the employee sync or by an administrator). The CRM then resolves the rep's location from
+   the ERP on every poll. `PUT /v1/admin/samples/stock-locations/:repId` is an **override**: it
+   wins while it is set, and the daily reconciliation reports `location_disagrees` whenever it
+   names a different warehouse from the ERP's. Clear it once the ERP's location is right.
+3. Items the ERP tracks by lot or serial (`Item.tracking`) are issued with `lot_number`,
+   `expiry_date` and, for a serial item, `serial_numbers` on the movement. The CRM takes them
+   from there; the old `reason` convention (`lot:<lot> exp:<date>`) is read only when a movement
+   names no lot.
+
 ### Setting it up (per company)
 
 In the ERP, as a person holding `erp_admin` **and every role you will give the agent** (an
@@ -312,6 +331,12 @@ agent may only hold roles its creator holds — `agent_role_escalation`):
    ```
    `automaticWrites` is the company's choice. Empty means every CRM write waits for a
    person; `StockMovement.create` and `Expense.create` are the two creates the CRM makes.
+   `warehouse_clerk` is what lets the agent create a `StockMovement` at all — including a
+   `sample_disbursement` and a `destruction` — and read a disbursement's `recipient_reference`
+   back; `erp_viewer` reads the `Item.tracking`, `Warehouse.custodian_employee_id` and employees
+   the CRM needs to decide where a rep's custody is (docs/ADR-0009). Granting
+   `StockMovement.create` is strongly advised: without it every disbursement and destruction a
+   rep records waits for a person in the ERP.
    Transitions are never automatic. The response carries the token **once**.
 3. Note the agent's id from the response.
 4. Decide who approves the CRM's requests. Each person needs a role that may perform the act

@@ -24,6 +24,7 @@ import { teamIssueStanding } from "./issues.js";
 import { ledgerLot, ledgerWhat } from "./ledger.js";
 import { facts, linkButton, parseSerials, serialsField, signedQuantity } from "./parts.js";
 import { forget } from "./remote.js";
+import { shortfallLine, stockRefusalText } from "../../erp/stock-refusal.js";
 
 /**
  * A manager's view of the team's sample custody: whose bag has gone longest without a count,
@@ -145,7 +146,13 @@ const KNOWN_FINDINGS: ReadonlySet<string> = new Set([
   "issue_disputed",
   "issue_unpaired",
   "erp_refused_stock_insufficient",
+  "erp_refused_stock_movement",
   "declared_receipt",
+  "disbursement_differs",
+  "destruction_differs",
+  "exit_not_mirrored",
+  "location_disagrees",
+  "tracking_disagrees",
 ]);
 
 export function findingLine(f: Reconciliation["findings"][number]): string {
@@ -157,6 +164,31 @@ export function findingLine(f: Reconciliation["findings"][number]): string {
       erp: formatDecimal(f.erp_quantity),
       crm: formatDecimal(f.crm_quantity),
       pending: formatDecimal(f.pending_quantity ?? "0"),
+    })}`;
+  }
+  if ((f.kind === "disbursement_differs" || f.kind === "destruction_differs") && f.erp_quantity !== undefined) {
+    return `${label} — ${th("findingExit", {
+      erp: formatDecimal(f.erp_quantity),
+      crm: formatDecimal(f.crm_quantity ?? "0"),
+      pending: formatDecimal(f.pending_quantity ?? "0"),
+    })}`;
+  }
+  if (f.kind === "erp_refused_stock_insufficient" && f.shortfall !== undefined) {
+    return `${label} — ${shortfallLine(f.shortfall)}`;
+  }
+  if (f.kind === "erp_refused_stock_movement" && f.refusal_code !== undefined) {
+    return `${label} — ${escapeHtml(stockRefusalText(f.refusal_code) ?? f.detail)}`;
+  }
+  if (f.kind === "exit_not_mirrored" && f.unmirrored_reason !== undefined) {
+    return `${label} — ${escapeHtml(tk(`unmirrored_${f.unmirrored_reason}`))}`;
+  }
+  if (f.kind === "location_disagrees" && f.override_location_id !== undefined && f.erp_location_id !== undefined) {
+    return `${label} — ${th("findingLocation", { override: f.override_location_id, erp: f.erp_location_id })}`;
+  }
+  if (f.kind === "tracking_disagrees" && f.lot_number !== undefined) {
+    return `${label} — ${th(f.controlled === true ? "findingTrackingControlled" : "findingTrackingSerial", {
+      lot: f.lot_number,
+      tracking: tk(`tracking_${f.erp_tracking ?? "unknown"}`),
     })}`;
   }
   return label;
@@ -219,6 +251,8 @@ export function renderTeamIssue(issue: SampleIssue | undefined): string {
     rows.push([th("receivedQuantity"), escapeHtml(formatDecimal(issue.discrepancy_received_quantity ?? "0"))]);
     if (issue.observed_lot_number !== null) rows.push([th("observedLot"), `<bdi>${escapeHtml(issue.observed_lot_number)}</bdi>`]);
     if (issue.observed_expiry_date !== null) rows.push([th("observedExpiry"), escapeHtml(formatDate(issue.observed_expiry_date))]);
+    const observed = issue.observed_serials ?? [];
+    if (observed.length > 0) rows.push([th("serialsReported"), escapeHtml(observed.join(", "))]);
     if (issue.discrepancy_note !== null) rows.push([th("repNote"), escapeHtml(issue.discrepancy_note)]);
   }
   const parts = [section({ heading: th("issueHeading"), body: facts(rows) })];

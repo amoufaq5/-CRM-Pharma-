@@ -1,4 +1,5 @@
 import {
+  coerceBoolean,
   coerceCountry,
   coerceDate,
   coerceDecimal,
@@ -50,6 +51,8 @@ export const PRODUCT_PROJECTION: SnapshotProjection = {
     "currency",
     "reorder_point",
     "status",
+    "tracking",
+    "expiry_tracked",
     "erp_updated_at",
   ],
   project(r) {
@@ -67,6 +70,12 @@ export const PRODUCT_PROJECTION: SnapshotProjection = {
       currency: coerceText("currency", r["currency"]),
       reorder_point: coerceDecimal("reorder_point", r["reorder_point"]),
       status: coerceText("status", r["status"]),
+      // 0105 (ADR-0009): what the ERP records about each unit of this item — `none`, `lot` or
+      // `serial` — and whether an expiry date is required. Text and not a CHECK, because the
+      // ERP's vocabulary is the ERP's: an item synced before the ERP declared the fields reads
+      // back null, which the custody code treats as "not known" and never as `none`.
+      tracking: coerceText("tracking", r["tracking"]),
+      expiry_tracked: coerceBoolean("expiry_tracked", r["expiry_tracked"]),
       erp_updated_at: coerceTimestamp("updated_at", r["updated_at"]),
     };
   },
@@ -171,6 +180,7 @@ export const WAREHOUSE_PROJECTION: SnapshotProjection = {
     "city",
     "country",
     "status",
+    "custodian_employee_id",
     "erp_updated_at",
   ],
   project(r) {
@@ -188,6 +198,10 @@ export const WAREHOUSE_PROJECTION: SnapshotProjection = {
       city: coerceText("city", r["city"]),
       country: coerceCountry("country", r["country"]),
       status: coerceText("status", r["status"]),
+      // 0105 (ADR-0009): the employee whose custody a `field_custody` location is. This is what
+      // lets the CRM resolve a rep's custody location from the ERP rather than from a hand-set
+      // map: the rep's `erp_employee_id` against this column.
+      custodian_employee_id: coerceRecordId("custodian_employee_id", r["custodian_employee_id"]),
       erp_updated_at: coerceTimestamp("updated_at", r["updated_at"]),
     };
   },

@@ -20,7 +20,7 @@ import {
   teamIssues,
   type ErpStockMovementRow,
 } from "./issues.js";
-import { compareRep, reconcileRep, setStockLocation, teamReconciliation } from "./reconcile.js";
+import { compareRep, reconcileRep, setStockLocation, stockLocationFor, stockLocations, teamReconciliation } from "./reconcile.js";
 import {
   acceptTransfer,
   commitCount,
@@ -95,6 +95,11 @@ describe("custody that starts in the ERP", () => {
           "crm.notification_delivery",
           "crm.notification",
           "crm.outbox",
+          "crm.sample_movement_unmirrored",
+          "crm.sample_poll_watermark",
+          "crm.hcp_reference",
+          "crm.product_snapshot",
+          "crm.warehouse_snapshot",
           "crm.sample_reconciliation",
           "crm.sample_count_unit",
           "crm.sample_unit_movement",
@@ -113,6 +118,7 @@ describe("custody that starts in the ERP", () => {
       } finally {
         for (const t of GUARDED) await tx.query(`ALTER TABLE ${t} ENABLE TRIGGER USER`);
       }
+      await tx.query("UPDATE crm.rep_profile SET erp_employee_id = NULL WHERE tenant_id = $1", [TENANT]);
     });
   };
 
@@ -212,6 +218,564 @@ describe("custody that starts in the ERP", () => {
     return (await getIssue(tx, issue!.id))!;
   };
 
+  // ---- docs/ADR-0009: the ERP's movement says what moved ------------------------------------
+
+  /** The ERP's item tracking, as the product snapshot carries it once the sync has run. */
+  const track = (tx: PoolClient, tracking: string | null, expiryTracked: boolean | null, item = ITEM): Promise<unknown> =>
+    tx.query(
+      `INSERT INTO crm.product_snapshot (tenant_id, erp_item_id, sku, name, tracking, expiry_tracked)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (tenant_id, erp_item_id) DO UPDATE SET tracking = EXCLUDED.tracking, expiry_tracked = EXCLUDED.expiry_tracked`,
+      [TENANT, item, `SKU-${item}`, `SKU-${item}`, tracking, expiryTracked],
+    );
+
+  const custodyLocation = (tx: PoolClient, warehouse: string, employee: string): Promise<unknown> =>
+    tx.query(
+      `INSERT INTO crm.warehouse_snapshot (tenant_id, erp_warehouse_id, code, name, warehouse_type, status, custodian_employee_id)
+       VALUES ($1, $2, $3, $4, 'field_custody', 'active', $5)`,
+      [TENANT, warehouse, warehouse, warehouse, employee],
+    );
+
+  const linkEmployee = (tx: PoolClient, rep: string, employee: string): Promise<unknown> =>
+    tx.query("UPDATE crm.rep_profile SET erp_employee_id = $2 WHERE id = $1", [rep, employee]);
+
+  describe("ADR-0009: an issue takes what the ERP movement says", () => {
+    it("takes the lot and expiry from the movement's own fields, and ignores the reason convention then", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        await track(tx, "lot", true);
+        const m = issued({ lot_number: "L-STRUCT", expiry_date: "2027-09-30", reason: "lot:L-OTHER exp:2028-01-01" });
+        await ingest(tx, [m], new Map([[m.reference!, DEPOT]]));
+        const [issue] = await issuesFor(tx, REP);
+        expect(issue).toMatchObject({
+          status: "awaiting_receipt",
+          lot_number: "L-STRUCT",
+          expiry_date: "2027-09-30",
+          lot_source: "movement",
+          erp_tracking: "lot",
+        });
+      });
+    });
+
+    it("falls back to the legacy reason only for a movement that names no lot, and says so", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        const m = issued();
+        await ingest(tx, [m]);
+        const [issue] = await issuesFor(tx, REP);
+        expect(issue).toMatchObject({ lot_number: "L-4411", lot_source: "reason" });
+      });
+    });
+
+    it("waits for a manager when a drug sample's new lot has no expiry because the ERP does not track one", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        await track(tx, "lot", false);
+        await ingest(tx, [issued({ lot_number: "L-NOEXP", reason: null })]);
+        const [issue] = await issuesFor(tx, REP);
+        expect(issue!.status).toBe("awaiting_lot");
+      });
+    });
+
+    it("breaks a tie between disagreeing lots with the ERP's tracking", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx, false);
+        await knownItemLot(tx, true);
+        await track(tx, "serial", true);
+        const m = issued({
+          quantity: "2",
+          lot_number: "L-TIE",
+          expiry_date: "2027-09-30",
+          serial_numbers: ["T-1", "T-2"],
+        });
+        await ingest(tx, [m]);
+        const [issue] = await issuesFor(tx, REP);
+        expect(issue).toMatchObject({ status: "awaiting_receipt", controlled: true });
+      });
+    });
+
+    it("pairs an arrival with the depot by the transfer_out it names, and counts it", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        const m = issued({ transfer_out_movement_id: "sm-depot-out-1", reference: "shared-ref" });
+        const result = await ingestLocationMovements(tx, TENANT, {
+          repProfileId: REP,
+          erpLocationId: LOCATION,
+          movements: [m],
+          // A reference match that would point at a DIFFERENT depot: the link must win.
+          sources: new Map([["shared-ref", "WRONG-DEPOT"]]),
+          linkedSources: new Map([["sm-depot-out-1", DEPOT]]),
+          now: NOW,
+        });
+        expect(result).toMatchObject({ recorded: 1, pairedByLink: 1, pairedByReference: 0 });
+        const [issue] = await issuesFor(tx, REP);
+        expect(issue).toMatchObject({ source_erp_warehouse_id: DEPOT, source_pairing: "link" });
+      });
+    });
+
+    it("never makes an issue of the CRM's own mirror arriving at the location", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx);
+        const result = await ingest(tx, [issued({ id: `crm-sm-${randomUUID()}-in` })]);
+        expect(result.recorded).toBe(0);
+        expect(result.newMovements).toBe(1);
+        expect(await issuesFor(tx, REP)).toHaveLength(0);
+      });
+    });
+  });
+
+  describe("ADR-0009: serials the warehouse issued", () => {
+    const serialIssue = async (tx: PoolClient): Promise<string> => {
+      await knownItemLot(tx, true);
+      await track(tx, "serial", true);
+      const m = issued({
+        quantity: "3",
+        lot_number: "L-SER",
+        expiry_date: "2027-09-30",
+        serial_numbers: ["S-3", "S-1", "S-2"],
+      });
+      await ingest(tx, [m], new Map([[m.reference!, DEPOT]]));
+      const [issue] = await issuesFor(tx, REP, { openOnly: true });
+      expect(issue).toMatchObject({ controlled: true, issued_serials: ["S-3", "S-1", "S-2"] });
+      return issue!.id;
+    };
+
+    it("confirms the issued units without the rep typing a serial", async () => {
+      await inTenant(async (tx) => {
+        const issueId = await serialIssue(tx);
+        const { receipt } = await confirmIssue(tx, TENANT, {
+          issueId,
+          repProfileId: REP,
+          transactionId: randomUUID(),
+          occurredAt: DAY("2026-11-01"),
+        });
+        const units = await unitsFor(tx, { repProfileId: REP });
+        expect(units.map((u) => u.serial).sort()).toEqual(["S-1", "S-2", "S-3"]);
+        expect(receipt.quantity).toBe("3.000");
+      });
+    });
+
+    it("refuses a confirmation naming other serials, and points to wrong_serials", async () => {
+      await inTenant(async (tx) => {
+        const issueId = await serialIssue(tx);
+        const err = await refuses(tx, () =>
+          confirmIssue(tx, TENANT, {
+            issueId,
+            repProfileId: REP,
+            transactionId: randomUUID(),
+            occurredAt: DAY("2026-11-01"),
+            serials: ["S-1", "S-2", "S-9"],
+          }),
+        );
+        expect(err).toBeInstanceOf(ControlledUnitsError);
+        expect(err.message).toContain("wrong_serials");
+      });
+    });
+
+    it("lets the rep report the serials that came, and a manager's acceptance receives those units", async () => {
+      await inTenant(async (tx) => {
+        const issueId = await serialIssue(tx);
+        await disputeIssue(tx, TENANT, {
+          issueId,
+          repProfileId: REP,
+          discrepancyId: randomUUID(),
+          kind: "wrong_serials",
+          receivedQuantity: 3,
+          observedSerials: ["S-1", "S-2", "S-7"],
+          note: "S-3 is missing and S-7 is in the box",
+          occurredAt: DAY("2026-11-01"),
+        });
+        expect(await getIssue(tx, issueId)).toMatchObject({ status: "disputed", observed_serials: ["S-1", "S-2", "S-7"] });
+        await resolveIssue(tx, TENANT, {
+          issueId,
+          resolverRepProfileId: MANAGER,
+          resolution: "accept_reported",
+          note: "the box held S-7",
+          transactionId: randomUUID(),
+          occurredAt: DAY("2026-11-02"),
+        });
+        const units = await unitsFor(tx, { repProfileId: REP });
+        expect(units.map((u) => u.serial).sort()).toEqual(["S-1", "S-2", "S-7"]);
+      });
+    });
+
+    it("refuses a wrong_serials report whose serials do not match the count received", async () => {
+      await inTenant(async (tx) => {
+        const issueId = await serialIssue(tx);
+        const err = await refuses(tx, () =>
+          disputeIssue(tx, TENANT, {
+            issueId,
+            repProfileId: REP,
+            discrepancyId: randomUUID(),
+            kind: "wrong_serials",
+            receivedQuantity: 3,
+            observedSerials: ["S-1"],
+            note: "short list",
+            occurredAt: DAY("2026-11-01"),
+          }),
+        );
+        expect(err).toBeInstanceOf(ControlledUnitsError);
+      });
+    });
+
+    it("keeps the issued serials frozen", async () => {
+      await inTenant(async (tx) => {
+        const issueId = await serialIssue(tx);
+        const err = await refuses(tx, () =>
+          tx.query("UPDATE crm.sample_issue SET issued_serials = ARRAY['X','Y','Z'] WHERE id = $1", [issueId]),
+        );
+        expect(err.message).toContain("cannot be edited");
+      });
+    });
+  });
+
+  describe("ADR-0009: the poll reads only what is new", () => {
+    const reader = (rows: ErpStockMovementRow[], seen: (Date | null | undefined)[]): StockMovementReader => ({
+      async movementsAt(_t, _w, since) {
+        seen.push(since);
+        const from = since ?? null;
+        return {
+          rows: rows.filter((r) => from === null || new Date(String(r.created_at)) >= from),
+          incremental: from !== null,
+        };
+      },
+      async movement(_t, id) {
+        return id === "sm-out-1"
+          ? { id, warehouse_id: DEPOT, item_id: ITEM, movement_type: "transfer_out", quantity: "12", reference: null, reason: null, occurred_at: "2026-11-01T08:00:00Z" }
+          : null;
+      },
+      async movementsByReference() {
+        return [];
+      },
+    });
+
+    it("keeps a watermark per location and asks from it, less the overlap, the next time", async () => {
+      await inTenant(async (tx) => {
+        await locate(tx);
+        await knownItemLot(tx);
+        const seen: (Date | null | undefined)[] = [];
+        const first = issued({ created_at: "2026-11-01T08:00:00.000Z", transfer_out_movement_id: "sm-out-1" });
+        const rows = [first];
+        const r1 = await pollIssues(tx, TENANT, reader(rows, seen), NOW);
+        expect(r1).toMatchObject({ locations: 1, fullReads: 1, incrementalReads: 0, issuesCreated: 1, pairedByLink: 1 });
+        expect(seen[0]).toBeNull();
+        const { rows: wm } = await tx.query<{ created_at_watermark: Date; last_mode: string }>(
+          "SELECT created_at_watermark, last_mode FROM crm.sample_poll_watermark",
+        );
+        expect(wm[0]!.created_at_watermark.toISOString()).toBe("2026-11-01T08:00:00.000Z");
+
+        rows.push(issued({ created_at: "2026-11-01T09:30:00.000Z" }));
+        const r2 = await pollIssues(tx, TENANT, reader(rows, seen), NOW);
+        expect(seen[1]!.toISOString()).toBe("2026-11-01T07:50:00.000Z");
+        expect(r2).toMatchObject({ incrementalReads: 1, fullReads: 0, movementsRead: 2, newMovements: 1, issuesCreated: 1 });
+        const { rows: wm2 } = await tx.query<{ created_at_watermark: Date; last_mode: string }>(
+          "SELECT created_at_watermark, last_mode FROM crm.sample_poll_watermark",
+        );
+        expect(wm2[0]).toMatchObject({ last_mode: "incremental" });
+        expect(wm2[0]!.created_at_watermark.toISOString()).toBe("2026-11-01T09:30:00.000Z");
+      });
+    });
+  });
+
+  describe("ADR-0009: a rep's custody location comes from the ERP", () => {
+    it("resolves the location from the rep's ERP employee, and lets an override win but reports the disagreement", async () => {
+      await inTenant(async (tx) => {
+        await linkEmployee(tx, REP, "EMP-ADA");
+        await custodyLocation(tx, "CUST-ADA", "EMP-ADA");
+        expect(await stockLocationFor(tx, REP)).toMatchObject({
+          erp_warehouse_id: "CUST-ADA",
+          source: "erp",
+          override_id: null,
+        });
+        await locate(tx, REP, "HAND-SET");
+        expect(await stockLocationFor(tx, REP)).toMatchObject({
+          erp_warehouse_id: "HAND-SET",
+          source: "override",
+          erp_resolved_id: "CUST-ADA",
+        });
+        expect((await stockLocations(tx)).map((l) => l.rep_profile_id)).toEqual([REP]);
+        const findings = await compareRep(tx, REP, "HAND-SET", NOW);
+        expect(findings.find((f) => f.kind === "location_disagrees")).toMatchObject({
+          override_location_id: "HAND-SET",
+          erp_location_id: "CUST-ADA",
+        });
+      });
+    });
+  });
+
+  describe("ADR-0009: custody exits are mirrored at the rep's location", () => {
+    it("mirrors a disbursement under a stable pseudonym, never the prescriber's name", async () => {
+      await inTenant(async (tx) => {
+        await linkEmployee(tx, REP, "EMP-ADA");
+        await custodyLocation(tx, LOCATION, "EMP-ADA");
+        await track(tx, "lot", true);
+        await knownItemLot(tx);
+        const issue = await confirmedIssue(tx);
+        const lot = (await getLot(tx, issue.lot_id!))!;
+        const give = async () => {
+          const row = await disburseSamples(tx, TENANT, {
+            id: randomUUID(),
+            lotId: lot.id,
+            repProfileId: REP,
+            quantity: 2,
+            occurredAt: DAY("2026-11-01"),
+            erpAccountId: "CI-ACC-1",
+            erpContactId: "CONTACT-7",
+            recipientName: "Dr Ada Example",
+            signatureSha256: SIG,
+          });
+          return { row, mirror: await enqueueErpMirror(tx, TENANT, row, lot) };
+        };
+        const a = await give();
+        const b = await give();
+        expect(a.mirror).toMatchObject({ applicable: true, enqueued: true });
+        const { rows } = await tx.query<{ payload: Record<string, unknown> }>(
+          "SELECT payload FROM crm.outbox WHERE source_id = ANY($1::uuid[]) ORDER BY created_at",
+          [[a.row.id, b.row.id]],
+        );
+        expect(rows).toHaveLength(2);
+        const [p1, p2] = rows.map((r) => r.payload);
+        expect(p1).toMatchObject({
+          movement_type: "sample_disbursement",
+          warehouse_id: LOCATION,
+          responsible_employee_id: "EMP-ADA",
+          lot_number: lot.lot_number,
+          expiry_date: lot.expiry_date,
+        });
+        expect(String(p1!["recipient_reference"])).toMatch(/^crm:hcp:[0-9a-f-]{36}$/);
+        expect(p2!["recipient_reference"]).toBe(p1!["recipient_reference"]);
+        expect(JSON.stringify(p1)).not.toContain("Ada");
+        expect(JSON.stringify(p1)).not.toContain("CONTACT-7");
+      });
+    });
+
+    it("does not mirror a replayed disbursement recorded before mirroring existed", async () => {
+      await inTenant(async (tx) => {
+        await linkEmployee(tx, REP, "EMP-ADA");
+        await custodyLocation(tx, LOCATION, "EMP-ADA");
+        await knownItemLot(tx);
+        const issue = await confirmedIssue(tx);
+        const lot = (await getLot(tx, issue.lot_id!))!;
+        const row = await disburseSamples(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 1,
+          occurredAt: DAY("2026-11-01"),
+          erpAccountId: "CI-ACC-1",
+          recipientName: "Dr Old",
+          signatureSha256: SIG,
+        });
+        await tx.query("SET CONSTRAINTS ALL IMMEDIATE");
+        await tx.query("ALTER TABLE crm.sample_transaction DISABLE TRIGGER USER");
+        await tx.query("UPDATE crm.sample_transaction SET recorded_at = now() - interval '1 day' WHERE id = $1", [row.id]);
+        await tx.query("ALTER TABLE crm.sample_transaction ENABLE TRIGGER USER");
+        expect((await enqueueErpMirror(tx, TENANT, row, lot)).applicable).toBe(false);
+      });
+    });
+
+    it("records an unwitnessed destruction as not mirrored, and the reconciliation says so", async () => {
+      await inTenant(async (tx) => {
+        await linkEmployee(tx, REP, "EMP-ADA");
+        await custodyLocation(tx, LOCATION, "EMP-ADA");
+        await knownItemLot(tx);
+        const issue = await confirmedIssue(tx);
+        const lot = (await getLot(tx, issue.lot_id!))!;
+        const row = await writeOff(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 1,
+          occurredAt: DAY("2026-11-01"),
+          kind: "destruction",
+          reason: "crushed in the car",
+        });
+        expect(await enqueueErpMirror(tx, TENANT, row, lot)).toMatchObject({ unmirroredReason: "no_witness" });
+        const findings = await compareRep(tx, REP, LOCATION, NOW);
+        expect(findings.find((f) => f.kind === "exit_not_mirrored")).toMatchObject({
+          subject_id: row.id,
+          unmirrored_reason: "no_witness",
+        });
+      });
+    });
+
+    it("mirrors a witnessed destruction with both people's ERP employees", async () => {
+      await inTenant(async (tx) => {
+        await linkEmployee(tx, REP, "EMP-ADA");
+        await linkEmployee(tx, COLLEAGUE, "EMP-COL");
+        await custodyLocation(tx, LOCATION, "EMP-ADA");
+        await knownItemLot(tx);
+        const issue = await confirmedIssue(tx);
+        const lot = (await getLot(tx, issue.lot_id!))!;
+        const row = await writeOff(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 1,
+          occurredAt: DAY("2026-11-01"),
+          kind: "destruction",
+          reason: "damaged",
+          witnessRepProfileId: COLLEAGUE,
+        });
+        expect(row.witness_rep_profile_id).toBe(COLLEAGUE);
+        expect((await enqueueErpMirror(tx, TENANT, row, lot)).enqueued).toBe(true);
+        const { rows } = await tx.query<{ payload: Record<string, unknown> }>(
+          "SELECT payload FROM crm.outbox WHERE source_id = $1",
+          [row.id],
+        );
+        expect(rows[0]!.payload).toMatchObject({
+          movement_type: "destruction",
+          responsible_employee_id: "EMP-ADA",
+          witness_employee_id: "EMP-COL",
+        });
+      });
+    });
+
+    it("mirrors an accepted transfer between two reps' locations as a linked pair", async () => {
+      await inTenant(async (tx) => {
+        await linkEmployee(tx, REP, "EMP-ADA");
+        await linkEmployee(tx, COLLEAGUE, "EMP-COL");
+        await custodyLocation(tx, LOCATION, "EMP-ADA");
+        await custodyLocation(tx, "CUST-COL", "EMP-COL");
+        await knownItemLot(tx);
+        const issue = await confirmedIssue(tx);
+        const lot = (await getLot(tx, issue.lot_id!))!;
+        const out = await transferOut(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 3,
+          occurredAt: DAY("2026-11-01"),
+          toRepProfileId: COLLEAGUE,
+        });
+        const accepted = await acceptTransfer(tx, TENANT, {
+          id: randomUUID(),
+          transferOf: out.id,
+          repProfileId: COLLEAGUE,
+          occurredAt: DAY("2026-11-02"),
+        });
+        expect((await enqueueErpMirror(tx, TENANT, accepted, lot)).applicable).toBe(true);
+        const { rows } = await tx.query<{ target_record_id: string; payload: Record<string, unknown> }>(
+          "SELECT target_record_id, payload FROM crm.outbox WHERE source_id = $1 ORDER BY target_record_id DESC",
+          [accepted.id],
+        );
+        expect(rows.map((r) => [r.payload["warehouse_id"], r.payload["movement_type"]])).toEqual([
+          [LOCATION, "transfer_out"],
+          ["CUST-COL", "transfer_in"],
+        ]);
+        expect(rows[1]!.payload["transfer_out_movement_id"]).toBe(rows[0]!.target_record_id);
+        expect(rows[0]!.payload["destination_warehouse_id"]).toBe("CUST-COL");
+      });
+    });
+  });
+
+  describe("ADR-0009: the reconciliation explains a difference", () => {
+    it("carries the ERP's shortfall in fields on a stock_insufficient refusal", async () => {
+      await inTenant(async (tx) => {
+        await locate(tx);
+        const lot = (await knownItemLot(tx)) as { id: string };
+        const row = await receiveSamples(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 4,
+          occurredAt: DAY("2026-11-01"),
+          erpWarehouseId: DEPOT,
+          declaredBy: MANAGER,
+          reason: "probe",
+        });
+        await enqueueErpMirror(tx, TENANT, row, (await getLot(tx, lot.id))!);
+        const shortfall = {
+          itemId: ITEM,
+          sku: "SKU-PAIN",
+          warehouseId: DEPOT,
+          warehouseCode: "D1",
+          available: "1.000",
+          requested: "4.000",
+          lotNumber: "L-9",
+        };
+        await tx.query(
+          `UPDATE crm.outbox SET state = 'dead', dead_at = now(), dead_reason = 'stock_insufficient: short',
+                  dead_facts = $2::jsonb WHERE source_id = $1`,
+          [row.id, JSON.stringify({ shortfall })],
+        );
+        const f = (await compareRep(tx, REP, LOCATION, NOW)).find((x) => x.kind === "erp_refused_stock_insufficient");
+        expect(f).toMatchObject({ shortfall, erp_item_id: ITEM });
+        expect(f!.detail).toContain("D1 holds 1.000 of SKU-PAIN (lot L-9)");
+      });
+    });
+
+    it("names any other stock refusal by its code", async () => {
+      await inTenant(async (tx) => {
+        await locate(tx);
+        const lot = (await knownItemLot(tx)) as { id: string };
+        const row = await receiveSamples(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 4,
+          occurredAt: DAY("2026-11-01"),
+          erpWarehouseId: DEPOT,
+          declaredBy: MANAGER,
+          reason: "probe",
+        });
+        await enqueueErpMirror(tx, TENANT, row, (await getLot(tx, lot.id))!);
+        await tx.query(
+          `UPDATE crm.outbox SET state = 'dead', dead_at = now(),
+                  dead_reason = 'stock_lot_required: the ERP tracks this item by lot and the movement named no lot'
+            WHERE source_id = $1`,
+          [row.id],
+        );
+        const f = (await compareRep(tx, REP, LOCATION, NOW)).find((x) => x.kind === "erp_refused_stock_movement");
+        expect(f).toMatchObject({ refusal_code: "stock_lot_required" });
+      });
+    });
+
+    it("compares the ERP's disbursements at the location with what the CRM mirrored there", async () => {
+      await inTenant(async (tx) => {
+        await linkEmployee(tx, REP, "EMP-ADA");
+        await custodyLocation(tx, LOCATION, "EMP-ADA");
+        await knownItemLot(tx);
+        const issue = await confirmedIssue(tx);
+        const lot = (await getLot(tx, issue.lot_id!))!;
+        const row = await disburseSamples(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 2,
+          occurredAt: DAY("2026-11-01"),
+          erpAccountId: "CI-ACC-1",
+          recipientName: "Dr Example",
+          signatureSha256: SIG,
+        });
+        await enqueueErpMirror(tx, TENANT, row, lot);
+        // On its way: no finding yet.
+        expect((await compareRep(tx, REP, LOCATION, NOW)).map((f) => f.kind)).not.toContain("disbursement_differs");
+        // The ERP records it, and also a disbursement the CRM never made.
+        await ingest(tx, [
+          { ...issued(), id: `crm-sm-${row.id}`, movement_type: "sample_disbursement", quantity: "2", item_id: ITEM },
+          { ...issued(), id: "sm-erp-disb", movement_type: "sample_disbursement", quantity: "5", item_id: ITEM },
+        ]);
+        const f = (await compareRep(tx, REP, LOCATION, NOW)).find((x) => x.kind === "disbursement_differs");
+        expect(f).toMatchObject({ erp_quantity: "7.000", crm_quantity: "2.000", pending_quantity: "0" });
+      });
+    });
+
+    it("reports a lot whose controlled flag disagrees with its item's ERP tracking", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx, true);
+        await track(tx, "lot", true);
+        const issue = await confirmedIssue(tx, "2", ["U-1", "U-2"]);
+        const findings = await compareRep(tx, REP, LOCATION, NOW);
+        expect(findings.find((f) => f.kind === "tracking_disagrees")).toMatchObject({
+          subject_id: issue.lot_id,
+          erp_tracking: "lot",
+          controlled: true,
+        });
+      });
+    });
+  });
+
   describe("the reason convention", () => {
     it("reads the lot and expiry a warehouse writes into StockMovement.reason", () => {
       expect(parseIssueReason("issue to rep lot:L-4411 exp:2027-06-30")).toEqual({
@@ -235,7 +799,14 @@ describe("custody that starts in the ERP", () => {
         await knownItemLot(tx);
         const m = issued();
         const result = await ingest(tx, [m], new Map([[m.reference!, DEPOT]]));
-        expect(result).toEqual({ recorded: 1, awaitingReceipt: 1, awaitingLot: 0 });
+        expect(result).toEqual({
+          recorded: 1,
+          newMovements: 1,
+          awaitingReceipt: 1,
+          awaitingLot: 0,
+          pairedByLink: 0,
+          pairedByReference: 1,
+        });
         const [issue] = await issuesFor(tx, REP);
         expect(issue).toMatchObject({
           status: "awaiting_receipt",
@@ -259,7 +830,14 @@ describe("custody that starts in the ERP", () => {
         await knownItemLot(tx);
         const m = issued();
         await ingest(tx, [m]);
-        expect(await ingest(tx, [m])).toEqual({ recorded: 0, awaitingReceipt: 0, awaitingLot: 0 });
+        expect(await ingest(tx, [m])).toEqual({
+          recorded: 0,
+          newMovements: 0,
+          awaitingReceipt: 0,
+          awaitingLot: 0,
+          pairedByLink: 0,
+          pairedByReference: 0,
+        });
         expect(await issuesFor(tx, REP)).toHaveLength(1);
       });
     });
@@ -314,6 +892,7 @@ describe("custody that starts in the ERP", () => {
     it("puts exactly what was issued in the bag, and does not write it back to the ERP", async () => {
       await inTenant(async (tx) => {
         await knownItemLot(tx);
+        await knownItemLot(tx);
         const issue = await confirmedIssue(tx);
         expect(issue.status).toBe("received");
         expect(await onHand(tx, issue.lot_id!)).toBe("12.000");
@@ -329,6 +908,7 @@ describe("custody that starts in the ERP", () => {
 
     it("answers a replayed confirmation with the receipt already there", async () => {
       await inTenant(async (tx) => {
+        await knownItemLot(tx);
         await knownItemLot(tx);
         const issue = await confirmedIssue(tx);
         const again = await confirmIssue(tx, TENANT, {
@@ -793,9 +1373,10 @@ describe("custody that starts in the ERP", () => {
           [`crm-sm-${ret.id}-out`],
         );
         const kinds = (await compareRep(tx, REP, LOCATION, NOW)).map((f) => f.kind).sort();
-        // And the balance: the declared stock left the depot in the ERP, never reached the location,
-        // and the return took it out of the location — exactly the disagreement the refusal is.
-        expect(kinds).toEqual(["balance_differs", "declared_receipt", "erp_refused_stock_insufficient"]);
+        // No `balance_differs` (0105, docs/ADR-0009): the balance compares only what the ERP itself
+        // put at the location with what the rep received against it, and the return's mirror is the
+        // CRM's own write — its refusal is the finding, and it says exactly what is wrong.
+        expect(kinds).toEqual(["declared_receipt", "erp_refused_stock_insufficient"]);
       });
     });
 

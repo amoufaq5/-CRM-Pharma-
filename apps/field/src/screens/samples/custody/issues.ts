@@ -128,8 +128,13 @@ export function renderIssuePage(issue: SampleIssue | undefined, outbox: readonly
     [th("standing"), escapeHtml(issueStanding(issue, queued))],
   ];
   if (issue.controlled) rows.push([th("controlled"), th("controlledYes")]);
+  const issued = issuedSerials(issue);
+  if (issued.length > 0) rows.push([th("issuedSerials"), serialList(issued)]);
+  if (issue.lot_source === "reason") rows.push([th("lotSource"), th("lotFromNote")]);
   if (issue.status === "disputed" && issue.discrepancy_kind !== null) {
     rows.push([th("youReported"), escapeHtml(tk(`kind_${issue.discrepancy_kind}`))]);
+    const observed = issue.observed_serials ?? [];
+    if (observed.length > 0) rows.push([th("serialsReported"), serialList(observed)]);
     if (issue.discrepancy_note !== null) rows.push([th("yourNote"), escapeHtml(issue.discrepancy_note)]);
   }
 
@@ -145,12 +150,35 @@ export function renderIssuePage(issue: SampleIssue | undefined, outbox: readonly
   return parts.join("");
 }
 
+/**
+ * The serials the warehouse issued, when the ERP named them (docs/ADR-0009).
+ *
+ * For a controlled lot those are the units the rep confirms: the screen lists them to check off
+ * the packs instead of asking for them to be typed, and a different serial is a report, not a
+ * confirmation.
+ */
+export function issuedSerials(issue: SampleIssue): readonly string[] {
+  return issue.issued_serials ?? [];
+}
+
+function serialList(serials: readonly string[]): string {
+  return `<ul class="serials">${serials.map((x) => `<li><bdi dir="ltr">${escapeHtml(x)}</bdi></li>`).join("")}</ul>`;
+}
+
 function renderConfirmForm(issue: SampleIssue): string {
+  const issued = issuedSerials(issue);
+  const byIssue = issue.controlled && issued.length > 0;
   return section({
     heading: th("confirmHeading"),
     body: `<form id="issue-confirm-form" data-issue="${escapeHtml(issue.id)}">
       ${notice("note", th("confirmNote", { quantity: formatDecimal(issue.quantity) }))}
-      ${issue.controlled ? serialsField("serials", th("serialsLabel", { count: Number(issue.quantity) })) : ""}
+      ${
+        byIssue
+          ? notice("note", th("confirmIssuedSerials", { count: issued.length }))
+          : issue.controlled
+            ? serialsField("serials", th("serialsLabel", { count: Number(issue.quantity) }))
+            : ""
+      }
       ${actions(button({ id: "confirm-issue", type: "submit", label: th("confirmAll") }))}
     </form>`,
   });
@@ -162,7 +190,9 @@ function renderDiscrepancyForm(issue: SampleIssue): string {
     body: `<form id="issue-discrepancy-form" data-issue="${escapeHtml(issue.id)}">
       <label>${th("whatWentWrong")}
         <select name="kind">
-          ${DISCREPANCY_KINDS.map((k) => `<option value="${k}">${thk(`kind_${k}`)}</option>`).join("")}
+          ${DISCREPANCY_KINDS.filter((k) => k !== "wrong_serials" || issuedSerials(issue).length > 0)
+            .map((k) => `<option value="${k}">${thk(`kind_${k}`)}</option>`)
+            .join("")}
         </select>
       </label>
       <label>${th("receivedQuantity")}
@@ -176,6 +206,7 @@ function renderDiscrepancyForm(issue: SampleIssue): string {
           <input name="observedExpiryDate" type="date" dir="ltr" />
         </label>
       </div>
+      ${issuedSerials(issue).length > 0 ? serialsField("observedSerials", th("observedSerials")) : ""}
       <label>${th("reportNote")}
         <textarea name="note" maxlength="500"></textarea>
       </label>
@@ -247,8 +278,17 @@ async function confirmIssue(form: HTMLFormElement): Promise<void> {
     render();
     return;
   }
-  const serials = issue.controlled ? parseSerials(String(new FormData(form).get("serials") ?? "")) : [];
-  if (issue.controlled && serials.length !== Number(issue.quantity)) {
+  // When the warehouse named the serials, the confirmation IS those units and nothing is typed:
+  // the server receives the issued serials (docs/ADR-0009). Otherwise a controlled lot's serials
+  // are read off the packs, as before.
+  const issued = issuedSerials(issue);
+  const byIssue = issue.controlled && issued.length > 0;
+  const serials = byIssue
+    ? issued
+    : issue.controlled
+      ? parseSerials(String(new FormData(form).get("serials") ?? ""))
+      : [];
+  if (issue.controlled && !byIssue && serials.length !== Number(issue.quantity)) {
     say("error", t("serialsCount", { count: Number(issue.quantity), given: serials.length }));
     render();
     return;
@@ -256,7 +296,7 @@ async function confirmIssue(form: HTMLFormElement): Promise<void> {
   const parsed = IssueConfirmBody.safeParse({
     id: mintId(),
     occurredAt: new Date().toISOString(),
-    ...(issue.controlled ? { serials } : {}),
+    ...(issue.controlled && !byIssue ? { serials } : {}),
   });
   if (!parsed.success) {
     say("error", t("cannotSave", { issues: parsed.error.issues.map((i) => i.message).join("; ") }));
@@ -309,9 +349,17 @@ async function reportIssue(form: HTMLFormElement): Promise<void> {
   }
   const data = new FormData(form);
   const text = (name: string): string => String(data.get(name) ?? "").trim();
+  const kind = text("kind") as DiscrepancyKind;
+  const observedSerials = kind === "wrong_serials" ? parseSerials(text("observedSerials")) : [];
+  if (kind === "wrong_serials" && observedSerials.length !== Number(text("receivedQuantity"))) {
+    say("error", t("serialsCount", { count: Number(text("receivedQuantity")), given: observedSerials.length }));
+    render();
+    return;
+  }
   const parsed = IssueDiscrepancyBody.safeParse({
     id: mintId(),
-    kind: text("kind") as DiscrepancyKind,
+    kind,
+    ...(kind === "wrong_serials" ? { observedSerials } : {}),
     receivedQuantity: text("receivedQuantity"),
     observedLotNumber: text("observedLotNumber") === "" ? null : text("observedLotNumber"),
     observedExpiryDate: text("observedExpiryDate") === "" ? null : text("observedExpiryDate"),

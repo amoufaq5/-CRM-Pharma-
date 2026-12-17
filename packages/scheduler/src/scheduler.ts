@@ -639,7 +639,9 @@ export class Scheduler {
         return (
           `${r.failed.length > 0 ? `FAILED=${String(r.failed.length)} ` : ""}` +
           `${r.awaitingLot > 0 ? `AWAITING_LOT=${String(r.awaitingLot)} ` : ""}` +
-          `locations=${String(r.locations)} movements=${String(r.movementsRead)} issues=${String(r.issuesCreated)}`
+          `locations=${String(r.locations)} movements=${String(r.movementsRead)} new=${String(r.newMovements)} ` +
+          `incremental=${String(r.incrementalReads)} full=${String(r.fullReads)} issues=${String(r.issuesCreated)} ` +
+          `paired_link=${String(r.pairedByLink)} paired_reference=${String(r.pairedByReference)}`
         );
       }
       case "sample_reconcile": {

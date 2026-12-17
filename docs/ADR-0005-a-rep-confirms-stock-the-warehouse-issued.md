@@ -158,6 +158,10 @@ hand-over forms before anything is queued:
 
 ## ERP follow-ups (recorded, not worked around)
 
+**All five were answered by the ERP's ADR-0522 and taken up by docs/ADR-0009**, which says what
+the CRM does with each and what is still open. The text below is the record of why they were
+asked for.
+
 - **F1 — lot and expiry on `StockMovement`.** The ERP has neither. The CRM reads them from a
   fixed `reason` convention, which a warehouse can break by typing anything else; the issue
   then waits for a manager. The fix is two columns on the ERP's `StockMovement` (or a
@@ -192,8 +196,11 @@ hand-over forms before anything is queued:
   until somebody acts, and the variance is recorded beside the server's and the device's
   expectation for review. Routing a count's adjustment through a manager's approval is open.
 - **Reps' custody locations are configured by hand** (`PUT /v1/admin/samples/stock-locations/:repId`).
+  *Since ADR-0009 the location is resolved from the ERP by the rep's employee; the hand-set map
+  is an override.*
   A rep with no location receives nothing by poll; the reconciliation does not run for them.
-- **The issue poll trusts the ERP's `reference`** to pair the halves of a transfer. Two
+- **The issue poll trusts the ERP's `reference`** to pair the halves of a transfer. *Since
+  ADR-0009, only for a movement that names no `transfer_out_movement_id`.* Two
   transfers sharing a reference would be paired wrongly; the first one found wins.
 
 ## Verified

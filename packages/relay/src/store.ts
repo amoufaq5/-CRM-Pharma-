@@ -250,13 +250,20 @@ export async function markDead(
   id: string,
   now: Date,
   reason: string,
+  /**
+   * The structured half of the refusal, when the ERP sent one (0105, ADR-0009): a
+   * `stock_insufficient` refusal's `shortfall`, a pair mismatch's `mismatch`. Written on every
+   * death, null included, so a row that died again for another reason does not keep the facts of
+   * its first death.
+   */
+  facts: Readonly<Record<string, unknown>> | null = null,
 ): Promise<boolean> {
   const { rowCount } = await tx.query(
     `UPDATE crm.outbox
         SET state = 'dead', dead_at = $2, dead_reason = $3, last_error = $3,
-            claimed_at = NULL, claimed_by = NULL
+            dead_facts = $4::jsonb, claimed_at = NULL, claimed_by = NULL
       WHERE id = $1 AND state <> 'delivered'`,
-    [id, now, reason.slice(0, 2000)],
+    [id, now, reason.slice(0, 2000), facts === null ? null : JSON.stringify(facts)],
   );
   return (rowCount ?? 0) > 0;
 }
