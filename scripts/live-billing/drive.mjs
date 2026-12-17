@@ -24,6 +24,11 @@ const ACME_SUB = env("BILLING_ACME_SUB");
 const OUT = env("BILLING_OUT");
 const TOKEN_ADA = env("BILLING_TOKEN_ADA");
 const TOKEN_REP = env("BILLING_TOKEN_REP");
+const DELTA = env("BILLING_DELTA");
+const DELTA_SUB = env("BILLING_DELTA_SUB");
+const EPSILON = env("BILLING_EPSILON");
+const EPSILON_SUB = env("BILLING_EPSILON_SUB");
+const TOKEN_DARA = env("BILLING_TOKEN_DARA");
 env("PGDATABASE");
 
 let failures = 0;
@@ -123,6 +128,26 @@ function companyIn(state, tenant) {
 }
 
 const lineKeys = (sub) => sub.items.data.map((i) => i.price.lookup_key).sort();
+const crmItemOf = (sub) => sub.items.data.find((i) => i.price.lookup_key?.startsWith("crossengin_crm_pharma_"));
+/** A company's invoices that carry a CRM line, oldest first. */
+function crmInvoicesOf(state, customer) {
+  return state.invoices
+    .filter((i) => i.customer === customer && i.lines.data.some((l) => l.description.includes("Pharma CRM")))
+    .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+}
+const crmNet = (inv) =>
+  inv.lines.data.filter((l) => l.description.includes("Pharma CRM")).reduce((a, l) => a + l.amount - l.discount_amounts.reduce((x, d) => x + d.amount, 0), 0);
+
+function freeMonthRow(tenant) {
+  const [row] = sqlRows(
+    `SELECT status, floor(extract(epoch FROM granted_at))::bigint, floor(extract(epoch FROM free_until))::bigint,
+            coalesce(receipt_invoice_id,''), coalesce(charge_invoice_id,''), coalesce(charged_cents::text,'')
+       FROM crm.billing_free_month WHERE tenant_id = '${tenant}'`,
+  );
+  return row === undefined
+    ? null
+    : { status: row[0], grantedAt: Number(row[1]), freeUntil: Number(row[2]), receipt: row[3], chargeInvoice: row[4], chargedCents: row[5] === "" ? null : Number(row[5]) };
+}
 
 async function main() {
   // ---- 1. Acme: the ERP's subscription with a CRM line is adopted; the webhook records the CRM line only
@@ -230,6 +255,150 @@ async function main() {
   st = await control("state");
   const g = companyIn(st, GAMMA);
   is([g.customers.length, g.subs.length, g.subs[0]?.status], [1, 1, "trialing"], "exactly one customer and one trialing subscription for Gamma");
+
+  // ---- 4b. Delta pays for the ERP annually and gets the CRM's first month free (0121, ADR-0011)
+  console.log("--- Delta: an annual customer adds the CRM, and its first month is free ---");
+  await until(() => trialRow(DELTA)?.status === "started", { timeoutMs: 60_000, label: "the CRM line added to Delta's subscription" });
+  is(trialRow(DELTA).outcome, "added_to_subscription", "the trial step ADDED the CRM to Delta's existing annual subscription");
+  await until(() => (freeMonthRow(DELTA)?.receipt ?? "") !== "", { timeoutMs: 60_000, label: "Delta's free-month receipt" });
+  let fm = freeMonthRow(DELTA);
+  check(fm.status === "granted" && Math.abs(fm.freeUntil - fm.grantedAt - 30 * 86400) <= 1, "a free month of thirty days is recorded, granted", fm);
+  st = await control("state");
+  const delta = companyIn(st, DELTA);
+  is([delta.customers.length, delta.subs.length], [1, 1], "still one customer and one subscription for Delta");
+  const dSub = delta.subs[0];
+  is(lineKeys(dSub), ["crossengin_crm_pharma_u10_year", "crossengin_erp_core_u25_year"], "the CRM line joined at the 10-user band, annual like the ERP's");
+  const dItem = crmItemOf(dSub);
+  is(dItem.discounts.map((d) => d.coupon.id), ["crossengin_crm_pharma_first_month_free"], "the CRM item carries the free month's coupon as its OWN discount");
+  const addCall = st.calls.find((c) => c.method === "POST" && c.path === "/v1/subscription_items" && c.params.subscription === DELTA_SUB);
+  is([addCall?.params.proration_behavior, addCall?.params.discounts?.["0"]?.coupon], ["none", "crossengin_crm_pharma_first_month_free"],
+    "added unprorated, with the coupon — nothing is charged for it now");
+  const coupon = st.coupons.find((c) => c.id === "crossengin_crm_pharma_first_month_free");
+  is([coupon?.percent_off, coupon?.duration, coupon?.applies_to?.products], [100, "forever", ["crossengin_crm_pharma"]],
+    "the coupon is 100% off, ended by the CRM rather than a clock, and restricted to the CRM's product");
+  let dInvoices = crmInvoicesOf(st, delta.customers[0].id);
+  is(dInvoices.map((i) => [i.total, i.status]), [[0, "paid"]], "Delta's FIRST CRM invoice is $0, for the free month");
+  check(/first month free, \d{4}-\d\d-\d\d to \d{4}-\d\d-\d\d$/.test(dInvoices[0]?.lines.data[0]?.description ?? ""), "and its line names the thirty days",
+    dInvoices[0]?.lines.data[0]?.description);
+
+  // A band move inside the free month: Dara enables an eleventh login.
+  const dIds = Object.fromEntries(sqlRows(`SELECT subject, id FROM crm.rep_profile WHERE tenant_id = '${DELTA}'`));
+  const callsBeforeMove = st.calls.length;
+  const en = await fetch(`${API}/v1/admin/sign-in/reps/${dIds["delta-u11"]}/enable`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${TOKEN_DARA}`, "content-type": "application/json" },
+    body: "{}",
+  });
+  is(en.status, 200, "Dara enables Delta's 11th login");
+  await until(() => accountRow(DELTA)?.band === "u25", { timeoutMs: 20_000, stepMs: 500, label: "Delta's band to move to u25" });
+  st = await control("state");
+  const dMoves = st.calls.slice(callsBeforeMove).filter((c) => c.method === "POST" && c.path.startsWith("/v1/subscription_items/"));
+  is(dMoves.map((c) => [c.params.price, c.params.proration_behavior]), [["price_crossengin_crm_pharma_u25_year", "none"]],
+    "the move to u25 inside the free month is UNPRORATED: the free time is not charged at either band");
+  dInvoices = crmInvoicesOf(st, companyIn(st, DELTA).customers[0].id);
+  is(dInvoices.length, 1, "and no invoice was made for it");
+  is(crmItemOf(companyIn(st, DELTA).subs[0]).discounts.length, 1, "the free month's discount is still on the item: the move did not end it");
+  is(freeMonthRow(DELTA).status, "granted", "and the free month is still open");
+  const dNotice = sqlRows(`SELECT subject, body FROM crm.notification WHERE tenant_id = '${DELTA}' AND kind = 'billing_band_changed'`);
+  check(dNotice.length === 1 && /first CRM month is free until/.test(dNotice[0][1]) && /nothing is charged for the move now/.test(dNotice[0][1]),
+    "Dara is told the plan moved, that the month is free, and that nothing is charged for the move now", dNotice);
+
+  // The administrator's screen while the month is free, at 390px, English and Arabic.
+  const dSummary = await api("GET", "/v1/admin/billing", TOKEN_DARA);
+  is([dSummary.body.freeMonth?.open, dSummary.body.plan?.band, dSummary.body.plan?.interval], [true, "u25", "year"], "Dara's summary: the free month is open, on u25 annual");
+  {
+    const browser = await launchBrowser();
+    try {
+      const page = await newPage(browser);
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await page.goto(APP);
+      await page.waitFor(`document.querySelector("#dev-token") !== null`, { label: "the sign-in" });
+      await page.fill("#dev-token", TOKEN_DARA);
+      await page.fill("#dev-tenant", DELTA);
+      await page.click("#dev-login");
+      await page.waitFor(`document.querySelector("#dev-token") === null`, { label: "Dara signed in", timeoutMs: 20_000 });
+      // The billing screen loads its summary only for an administrator, and Dara's roles arrive
+      // with the first reference refresh after sign-in. Delta has no accounts to wait on, so
+      // reopen the screen in a fresh document until the roles are in and the meter is drawn.
+      const showBilling = async () => {
+        const deadline = Date.now() + 30_000;
+        for (;;) {
+          await page.goto("about:blank");
+          await page.goto(`${APP}#/admin/billing`);
+          try {
+            await page.waitFor(`document.querySelector("progress.billing-meter") !== null`, { label: "Delta's billing screen", timeoutMs: 5_000 });
+            return;
+          } catch (err) {
+            if (Date.now() > deadline) throw err;
+          }
+        }
+      };
+      await showBilling();
+      const text = await page.evaluate(`return document.querySelector("main")?.textContent ?? document.body.textContent;`);
+      check(/First month free, until \d{4}-\d\d-\d\d\./.test(text) && /invoiced at \$3,990\.00 per year/.test(text),
+        "the billing screen says the first month is free, until when, and what the rest of the year is invoiced at", text.slice(0, 400));
+      await page.evaluate(`document.querySelector("p.good strong")?.scrollIntoView({ block: "center" }); return true;`);
+      await page.screenshot(join(OUT, "billing-free-month-en.png"));
+      await page.evaluate(`localStorage.setItem("crm.field.locale", "ar"); return true;`);
+      await page.goto("about:blank");
+      await page.goto(`${APP}#/admin/billing`);
+      await page.waitFor(`document.querySelector("progress.billing-meter") !== null && document.documentElement.dir === "rtl"`, { label: "the Arabic billing screen", timeoutMs: 15_000 });
+      const arText = await page.evaluate(`return document.querySelector("main")?.textContent ?? document.body.textContent;`);
+      check(/الشهر الأول مجاني حتى/.test(arText), "and in Arabic, right-to-left", arText.slice(0, 300));
+      await page.evaluate(`document.querySelector("p.good strong")?.scrollIntoView({ block: "center" }); return true;`);
+      await page.screenshot(join(OUT, "billing-free-month-ar.png"));
+      await page.evaluate(`localStorage.setItem("crm.field.locale", "en"); return true;`);
+      if (page.pageErrors.length > 0) {
+        failures += 1;
+        console.log(`FAIL: the page threw: ${page.pageErrors.join(" | ")}`);
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+
+  // Thirty days on (the free month moved back in the row): the rest of the year is invoiced.
+  sql(`UPDATE crm.billing_free_month SET granted_at = now() - interval '30 days' - interval '1 minute', free_until = now() - interval '1 minute' WHERE tenant_id = '${DELTA}'`);
+  sql(`UPDATE crm.scheduled_job SET next_run_at = now() WHERE tenant_id = '${DELTA}' AND job = 'billing_trial'`);
+  await until(() => freeMonthRow(DELTA)?.status === "settled", { timeoutMs: 60_000, label: "Delta's free month to be settled" });
+  fm = freeMonthRow(DELTA);
+  st = await control("state");
+  const dSubNow = companyIn(st, DELTA).subs[0];
+  const dItemNow = crmItemOf(dSubNow);
+  is(dItemNow.discounts.length, 0, "the free month's discount is removed from the CRM item");
+  const ps = dItemNow.current_period_start;
+  const pe = dItemNow.current_period_end;
+  const expected = Math.round((399_000 * (pe - fm.freeUntil)) / (pe - ps));
+  dInvoices = crmInvoicesOf(st, companyIn(st, DELTA).customers[0].id);
+  is(dInvoices.map((i) => [i.total, i.status]), [[0, "paid"], [expected, "paid"]],
+    `then ONE invoice for the rest of the year at u25: ${(expected / 100).toFixed(2)} = 3,990.00 × ${((pe - fm.freeUntil) / 86400).toFixed(2)} of ${((pe - ps) / 86400).toFixed(0)} days`);
+  check(/^Pharma CRM, up to 25 users — \d{4}-\d\d-\d\d to \d{4}-\d\d-\d\d, after the first month free$/.test(dInvoices[1]?.lines.data[0]?.description ?? ""),
+    "its line says what it is for", dInvoices[1]?.lines.data[0]?.description);
+  is([fm.chargedCents, fm.chargeInvoice], [expected, dInvoices[1]?.id], "the CRM wrote down what it charged and where");
+  const renewalD = await control("renew", { subscription: DELTA_SUB });
+  const renewalCrm = renewalD.lines.data.filter((l) => l.description.includes("Pharma CRM"));
+  is(renewalCrm.map((l) => [l.amount, l.discount_amounts.length]), [[399_000, 0]], "and the renewal bills a full, undiscounted year of u25, beside the ERP's line");
+
+  // ---- 4c. Epsilon pays monthly: the renewal inside the thirty days bills the CRM $0
+  console.log("--- Epsilon: a monthly customer adds the CRM ---");
+  await until(() => (freeMonthRow(EPSILON)?.receipt ?? "") !== "", { timeoutMs: 60_000, label: "Epsilon's free-month receipt" });
+  is(trialRow(EPSILON).outcome, "added_to_subscription", "the CRM is added to Epsilon's monthly subscription");
+  let eFm = freeMonthRow(EPSILON);
+  check(Math.abs(eFm.freeUntil - eFm.grantedAt - 30 * 86400) <= 1, "with a free month of thirty days — not the nine left before its renewal", eFm);
+  const eRenewal = await control("renew", { subscription: EPSILON_SUB });
+  const eLines = eRenewal.lines.data.map((l) => [l.description.split(" (")[0], l.amount, l.amount - l.discount_amounts.reduce((a, d) => a + d.amount, 0)]);
+  is(eLines, [["1 × ERP Core", 19_900, 19_900], ["1 × Pharma CRM", 19_900, 0]], "the renewal inside the thirty days bills the ERP in full and the CRM $0");
+  sql(`UPDATE crm.billing_free_month SET granted_at = now() - interval '30 days' - interval '1 minute', free_until = now() - interval '1 minute' WHERE tenant_id = '${EPSILON}'`);
+  sql(`UPDATE crm.scheduled_job SET next_run_at = now() WHERE tenant_id = '${EPSILON}' AND job = 'billing_trial'`);
+  await until(() => freeMonthRow(EPSILON)?.status === "settled", { timeoutMs: 60_000, label: "Epsilon's free month to be settled" });
+  eFm = freeMonthRow(EPSILON);
+  st = await control("state");
+  const eItem = crmItemOf(companyIn(st, EPSILON).subs[0]);
+  const eExpected = Math.round((19_900 * (eItem.current_period_end - eFm.freeUntil)) / (eItem.current_period_end - eItem.current_period_start));
+  const eInvoices = crmInvoicesOf(st, companyIn(st, EPSILON).customers[0].id);
+  is(eInvoices.map(crmNet), [0, 0, eExpected], `the receipt, the $0 renewal, then the rest of the month: ${(eExpected / 100).toFixed(2)}`);
+  const eNext = await control("renew", { subscription: EPSILON_SUB });
+  is(eNext.lines.data.map((l) => l.amount - l.discount_amounts.reduce((a, d) => a + d.amount, 0)), [19_900, 19_900], "and the month after is billed in full for both");
 
   // ---- 5. the billing screen, EN and AR, at 390px
   console.log("--- the field app ---");

@@ -674,7 +674,7 @@ no webhook route, and both processes say so at boot (`"type":"billing"`). To tur
 |---|---|
 | `CRM_BILLING=on` | the switch. Anything but `on`/`off` refuses the boot. |
 | `CRM_STRIPE_WEBHOOK_SECRET` | the signing secret (`whsec_…`) of **the CRM's own webhook endpoint** in Stripe. Required when on; without it the api and the scheduler refuse to start. |
-| `CRM_STRIPE_API_KEY` | a Stripe key for the CRM. A **restricted** key is the recommendation, with write access to Customers, Subscriptions and Billing portal and read access to Prices. |
+| `CRM_STRIPE_API_KEY` | a Stripe key for the CRM. A **restricted** key is the recommendation, with write access to Customers, Subscriptions, Billing portal, Coupons, Invoices and Invoice items, and read access to Prices. |
 | `STRIPE_API_KEY` | the deployment's shared key, used only when `CRM_STRIPE_API_KEY` is unset. |
 | `CRM_BILLING_PORTAL_RETURN_URL` | where Stripe's billing portal sends an administrator back to, e.g. `https://$DOMAIN/#/admin/billing`. Without it the portal link is not offered. |
 | `STRIPE_API_BASE_URL` | development only: a Stripe stand-in, https or http on loopback. |
@@ -694,7 +694,12 @@ is rejected — and sends them the moment the subscription is active again.
 
 **New companies.** The scheduler's `billing_trial` job gives each company a `crm_pharma` line the
 first time it sees it: a 30-day trial at the 10-user band on a new customer and subscription, or the
-item added to the company's existing (ERP) subscription. Provisioning (`INSERT INTO crm.tenant`)
+item added to the company's existing (ERP) subscription. On an existing paid subscription, monthly or
+annual, the CRM's first 30 days are free: the item carries the coupon
+`crossengin_crm_pharma_first_month_free` (100% off, restricted to the CRM product; the CRM creates it
+if the catalog has not), a $0 invoice names the month, and when it ends the scheduler removes the
+discount and invoices the rest of the current period at the band the company is then on. A band move
+during the month charges nothing (docs/ADR-0011). Provisioning (`INSERT INTO crm.tenant`)
 never waits on Stripe: if Stripe is unreachable the job retries every minute, backing off to
 hourly, and the company keeps full access meanwhile. `GET /v1/admin/billing` shows the step and its
 last error.
@@ -708,8 +713,11 @@ situation is logged and notified instead. `billing_reconcile` repeats the count 
 
 **Upgrading an existing deployment**: migration 0120 adds the tables; nothing changes until
 `CRM_BILLING=on`. On the first scheduler tick after turning it on, every active company gets its
-trial step — a company whose ERP subscription is active has the CRM line added to it (see
-docs/ADR-0010 for how that line is billed).
+trial step — a company whose ERP subscription is active has the CRM line added to it, its first
+30 days free (see docs/ADR-0010 and docs/ADR-0011 for how that line is billed). Migration 0121 adds
+`crm.billing_free_month`; a CRM line added before it keeps the billing it had. Give the restricted
+key its three new permissions (Coupons, Invoices, Invoice items) before turning billing on, or the
+step records the refusal and retries.
 
 ## Operating it
 

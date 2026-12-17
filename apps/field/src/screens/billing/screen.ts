@@ -52,7 +52,40 @@ function renderPlan(s: Configured): string {
         : th("priceMonth", { amount: formatCurrency(p.monthlyUsd, "USD") });
   const meta = [price];
   if (p.renewsAt !== null) meta.push(th("renews", { date: formatDate(p.renewsAt) }));
-  return section({ heading: th("planHeading"), body: list([listItem({ name: `${th("planName")} · ${band}`, meta })]) });
+  return section({ heading: th("planHeading"), body: `${list([listItem({ name: `${th("planName")} · ${band}`, meta })])}${renderFreeMonth(s)}` });
+}
+
+/**
+ * The free first month of a company that added the CRM to a subscription it already pays for
+ * (docs/ADR-0011): while it lasts, its end and what happens then; once it is over, what was invoiced
+ * for the rest of that period. A new company's trial is the status section's, not this.
+ */
+function renderFreeMonth(s: Configured): string {
+  const fm = s.freeMonth ?? null;
+  if (fm === null) return "";
+  const until = formatDate(fm.freeUntil);
+  if (fm.open) {
+    const p = s.plan;
+    const then =
+      p === null || p.monthlyUsd === null
+        ? th("freeMonthThen")
+        : th(p.interval === "year" ? "freeMonthThenYear" : "freeMonthThenMonth", {
+            amount: formatCurrency(p.interval === "year" ? p.monthlyUsd * 10 : p.monthlyUsd, "USD"),
+          });
+    return notice("good", `<strong>${th("freeMonthHeading", { date: until })}</strong> ${then}`);
+  }
+  if (fm.status === "settled" && fm.chargedCents !== null && fm.chargedCents > 0 && fm.chargedFrom !== null && fm.chargedUntil !== null) {
+    return notice(
+      "note",
+      th("freeMonthEnded", {
+        date: until,
+        amount: formatCurrency(fm.chargedCents / 100, "USD"),
+        from: formatDate(fm.chargedFrom),
+        to: formatDate(fm.chargedUntil),
+      }),
+    );
+  }
+  return notice("note", th("freeMonthOver", { date: until }));
 }
 
 function renderUsers(s: Configured): string {

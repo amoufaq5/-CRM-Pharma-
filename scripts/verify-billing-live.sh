@@ -16,7 +16,13 @@
 #   5. past_due makes the company read-only: reads 200, writes 402 subscription-read-only, the
 #      app shows the banner and HOLDS a visit recorded on the phone; 14 days later (the lapse
 #      moved back in the row) it is blocked; paid again, the held visit is sent;
-#   6. screenshots at 390px, English and Arabic, of the billing screen and the lapsed banner.
+#   6. screenshots at 390px, English and Arabic, of the billing screen and the lapsed banner;
+#   7. a company already paying for the ERP ANNUALLY gets the CRM's first month free (0121,
+#      docs/ADR-0011): its first CRM invoice is a $0 receipt, a band move inside the month charges
+#      nothing, and when the month ends the rest of the year is invoiced at the band reached —
+#      with screenshots of the billing screen showing the free month, English and Arabic;
+#   8. a company paying MONTHLY gets the same thirty days: the renewal inside them bills the CRM
+#      $0, and the rest of that month is invoiced when they end.
 #
 # Usage: scripts/verify-billing-live.sh [screenshot-dir]
 # Needs: psql + a Postgres it can create a database in (PGHOST/PGUSER), Node >= 22, Chromium.
@@ -69,7 +75,9 @@ export PGDATABASE="$DB"
 ACME="$(psql -At -c "SELECT gen_random_uuid()")"   # buys the ERP and the CRM already
 BETA="$(psql -At -c "SELECT gen_random_uuid()")"   # new: gets the trial
 GAMMA="$(psql -At -c "SELECT gen_random_uuid()")"  # provisioned while Stripe is down
-ok "$DB built; Acme $ACME, Beta $BETA, Gamma $GAMMA"
+DELTA="$(psql -At -c "SELECT gen_random_uuid()")"  # pays for the ERP annually, then adds the CRM
+EPSILON="$(psql -At -c "SELECT gen_random_uuid()")" # pays for the ERP monthly, then adds the CRM
+ok "$DB built; Acme $ACME, Beta $BETA, Gamma $GAMMA, Delta $DELTA, Epsilon $EPSILON"
 
 echo "--- 3. the Stripe stand-in and an identity provider ---"
 SECRET="whsec_livebilling$(openssl rand -hex 8)"
@@ -93,9 +101,21 @@ ACME_SUB="$(curl -s -X POST "$STRIPE/__control/subscribe" -H 'content-type: appl
 [ -n "$ACME_SUB" ] || fail "the stand-in made no subscription for Acme"
 ok "Acme's ERP subscription $ACME_SUB carries erp_core u25 and crm_pharma u10"
 
+# Delta and Epsilon have paid for ERP Core for a while — Delta annually, 200 days into its year;
+# Epsilon monthly, 21 days into its month — and have not bought the CRM.
+sub_for() {
+  curl -s -X POST "$STRIPE/__control/subscribe" -H 'content-type: application/json' -d "$1" \
+    | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).subscription))'
+}
+DELTA_SUB="$(sub_for "{\"tenant\":\"$DELTA\",\"name\":\"Delta Pharma\",\"lookupKeys\":[\"crossengin_erp_core_u25_year\"],\"periodStartedDaysAgo\":200}")"
+EPSILON_SUB="$(sub_for "{\"tenant\":\"$EPSILON\",\"name\":\"Epsilon Pharma\",\"lookupKeys\":[\"crossengin_erp_core_u10_month\"],\"periodStartedDaysAgo\":21}")"
+[ -n "$DELTA_SUB" ] && [ -n "$EPSILON_SUB" ] || fail "the stand-in made no subscription for Delta or Epsilon"
+ok "Delta pays annually ($DELTA_SUB), Epsilon monthly ($EPSILON_SUB); neither has the CRM"
+
 echo "--- 4. Acme and Beta are provisioned (Gamma comes later) ---"
 psql -v ON_ERROR_STOP=1 -q -o /dev/null <<SQL || fail "seed"
-INSERT INTO crm.tenant (tenant_id, display_name, status) VALUES ('$ACME', 'Acme Pharma', 'active'), ('$BETA', 'Beta Pharma', 'active');
+INSERT INTO crm.tenant (tenant_id, display_name, status) VALUES ('$ACME', 'Acme Pharma', 'active'), ('$BETA', 'Beta Pharma', 'active'),
+  ('$DELTA', 'Delta Pharma', 'active'), ('$EPSILON', 'Epsilon Pharma', 'active');
 BEGIN;
 SET ROLE crm_app;
 SELECT set_config('app.current_tenant_id', '$ACME', true);
@@ -118,8 +138,22 @@ SELECT '$ACME', 'acc-acme-1', t.id, CURRENT_DATE - 1 FROM crm.territory t;
 INSERT INTO crm.account_snapshot (tenant_id, erp_account_id, name, status, country, erp_updated_at, synced_at)
 VALUES ('$ACME', 'acc-acme-1', 'St Mary''s Hospital', 'active', 'GB', now(), now());
 COMMIT;
+BEGIN;
+SET ROLE crm_app;
+SELECT set_config('app.current_tenant_id', '$DELTA', true);
+-- Delta: ten people who can sign in (Dara administers) and one suspended she will enable.
+INSERT INTO crm.rep_profile (tenant_id, subject, employee_number, display_name, status)
+SELECT '$DELTA', s, upper(s), initcap(replace(s, '-', ' ')), 'active'
+  FROM unnest(ARRAY['delta-dara','delta-u02','delta-u03','delta-u04','delta-u05','delta-u06','delta-u07','delta-u08','delta-u09','delta-u10']) s;
+INSERT INTO crm.rep_profile (tenant_id, subject, employee_number, display_name, status)
+VALUES ('$DELTA', 'delta-u11', 'DELTA-U11', 'Delta Eleven', 'suspended');
+UPDATE crm.rep_profile SET display_name = 'Dara Haddad' WHERE subject = 'delta-dara';
+INSERT INTO crm.rep_role (tenant_id, rep_profile_id, role, granted_by, valid_from, grant_reason)
+SELECT '$DELTA', a.id, 'administrator', g.id, CURRENT_DATE - 1, 'the live billing run needs an administrator'
+  FROM crm.rep_profile a, crm.rep_profile g WHERE a.subject = 'delta-dara' AND g.subject = 'delta-u02';
+COMMIT;
 SQL
-ok "Acme has 10 people who can sign in (Ada administers) and 2 suspended; Beta has nobody yet"
+ok "Acme has 10 people who can sign in (Ada administers) and 2 suspended; Delta 10 (Dara administers) and 1 suspended; Beta and Epsilon nobody yet"
 
 echo "--- 5. the API and the scheduler, billing ON ---"
 COMMON_ENV=(
@@ -152,9 +186,11 @@ WEB_PORT="$(sed -n 's/^serving on \([0-9]*\)$/\1/p' "$WORK/web.log" | head -1)"
 export LIVE_IDP_PEM="$WORK/idp.pem" LIVE_OIDC_ISSUER="https://idp.test" LIVE_OIDC_AUDIENCE="https://crm.test/api" LIVE_TENANT_ID="$ACME"
 export BILLING_API="http://127.0.0.1:$API_PORT" BILLING_APP="http://127.0.0.1:$WEB_PORT/" BILLING_STRIPE="$STRIPE"
 export BILLING_ACME="$ACME" BILLING_BETA="$BETA" BILLING_GAMMA="$GAMMA" BILLING_ACME_SUB="$ACME_SUB"
+export BILLING_DELTA="$DELTA" BILLING_DELTA_SUB="$DELTA_SUB" BILLING_EPSILON="$EPSILON" BILLING_EPSILON_SUB="$EPSILON_SUB"
 export BILLING_SCHED_LOG="$WORK/scheduler.out" BILLING_API_LOG="$WORK/api.out" BILLING_OUT="$OUT"
 export BILLING_TOKEN_ADA="$(node "$ROOT/scripts/live-erp/human-token.mjs" rep-ada)"
 export BILLING_TOKEN_REP="$(node "$ROOT/scripts/live-erp/human-token.mjs" rep-u03)"
+export BILLING_TOKEN_DARA="$(LIVE_TENANT_ID="$DELTA" node "$ROOT/scripts/live-erp/human-token.mjs" delta-dara)"
 
 echo "--- 6. the scenarios ---"
 node "$ROOT/scripts/live-billing/drive.mjs" | tee "$WORK/drive.log" || fail "the live run reported failures"

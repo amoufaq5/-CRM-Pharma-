@@ -13,7 +13,11 @@ export {
   signStripePayload,
   verifyStripeSignature,
   type StripeApi,
+  type StripeCoupon,
   type StripeCustomer,
+  type StripeInvoice,
+  type StripeInvoiceLine,
+  type StripeItemDiscount,
   type StripePriceSummary,
   type StripeSignatureVerdict,
   type StripeSubscription,
@@ -23,6 +27,7 @@ export * from "./store.js";
 export * from "./notices.js";
 export * from "./reconcile.js";
 export * from "./trial.js";
+export * from "./free-month.js";
 export * from "./webhook.js";
 export * from "./config.js";
 export * from "./service.js";

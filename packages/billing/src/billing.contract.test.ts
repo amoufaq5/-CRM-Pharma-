@@ -14,11 +14,12 @@ import {
 import { snapshotOf, type BillingSnapshot } from "./access.js";
 import type { BillingConfig } from "./config.js";
 import { FakeStripe, FakeStripeModel } from "./fake-stripe.js";
+import { FreeMonthKeeper } from "./free-month.js";
 import { BandReconciler } from "./reconcile.js";
 import { BillingPortalUnavailableError, BillingService } from "./service.js";
-import { countBillableUsers, readBillingAccount, readTrialStep, recordSnapshot } from "./store.js";
+import { countBillableUsers, readBillingAccount, readFreeMonth, readTrialStep, recordSnapshot } from "./store.js";
 import { mapSubscription, signStripePayload, StripePriceDirectory } from "./stripe.js";
-import { itemProration, TrialStarter, TRIAL_RETRY_BASE_MS } from "./trial.js";
+import { freeMonthApplies, TrialStarter, TRIAL_RETRY_BASE_MS } from "./trial.js";
 
 /**
  * The CRM's billing against a real Postgres (0120), as `crm_app`, with Stripe replaced by the
@@ -73,19 +74,21 @@ describe("CRM billing", () => {
     await inTenant(tenant, async (tx) => {
       await tx.query("DELETE FROM crm.billing_account WHERE tenant_id = $1", [tenant]);
       await tx.query("DELETE FROM crm.billing_trial_start WHERE tenant_id = $1", [tenant]);
+      await tx.query("DELETE FROM crm.billing_free_month WHERE tenant_id = $1", [tenant]);
       await tx.query("DELETE FROM crm.notification WHERE tenant_id = $1 AND kind = 'billing_band_changed'", [tenant]);
       await tx.query("UPDATE crm.rep_profile SET status = 'suspended' WHERE tenant_id = $1 AND subject LIKE 'billing-user-%'", [tenant]);
     });
   }
 
   /** A company's subscription as Stripe would hold it, with the given lines, recorded as the CRM saw it. */
-  function subscribe(tenant: string, lines: readonly string[], opts: { trialDays?: number | null; metadataKey?: string } = {}): string {
+  function subscribe(tenant: string, lines: readonly string[], opts: { trialDays?: number | null; metadataKey?: string; periodStartedDaysAgo?: number } = {}): string {
     const customer = model.createCustomer({ name: tenant, email: null, metadata: { erp_tenant_id: tenant } });
     const s = model.createSubscription({
       customer: customer["id"] as string,
       prices: lines.map((k) => `price_${k}`),
       trialDays: opts.trialDays ?? null,
       metadata: { [opts.metadataKey ?? "erp_tenant_id"]: tenant },
+      ...(opts.periodStartedDaysAgo !== undefined ? { periodStartSeconds: Math.floor(now.getTime() / 1000) - opts.periodStartedDaysAgo * 86_400 } : {}),
     });
     return s["id"] as string;
   }
@@ -133,17 +136,20 @@ describe("CRM billing", () => {
     it("puts both tables under forced row-level security, with a disposition each", async () => {
       const { rows } = await client.query<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>(
         `SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
-          WHERE relnamespace = 'crm'::regnamespace AND relname IN ('billing_account', 'billing_trial_start') ORDER BY relname`,
+          WHERE relnamespace = 'crm'::regnamespace AND relname IN ('billing_account', 'billing_free_month', 'billing_trial_start') ORDER BY relname`,
       );
       expect(rows).toEqual([
         { relname: "billing_account", relrowsecurity: true, relforcerowsecurity: true },
+        { relname: "billing_free_month", relrowsecurity: true, relforcerowsecurity: true },
         { relname: "billing_trial_start", relrowsecurity: true, relforcerowsecurity: true },
       ]);
       const { rows: dispo } = await client.query<{ table_name: string; disposition: string }>(
-        `SELECT table_name, disposition FROM crm.data_disposition WHERE table_name IN ('billing_account', 'billing_trial_start') ORDER BY table_name`,
+        `SELECT table_name, disposition FROM crm.data_disposition
+          WHERE table_name IN ('billing_account', 'billing_free_month', 'billing_trial_start') ORDER BY table_name`,
       );
       expect(dispo).toEqual([
         { table_name: "billing_account", disposition: "erase" },
+        { table_name: "billing_free_month", disposition: "erase" },
         { table_name: "billing_trial_start", disposition: "erase" },
       ]);
     });
@@ -319,25 +325,21 @@ describe("CRM billing", () => {
       const lookupKeys = mapSubscription(model.view(sub)).items.map((i) => i.lookupKey);
       // The ERP's interval decides the CRM's: one invoice per period for the company.
       expect(lookupKeys).toEqual(["crossengin_erp_core_u25_year", "crossengin_crm_pharma_u10_year"]);
-      const add = model.calls.find((c) => c.path === "/v1/subscription_items");
-      expect(add?.params).toMatchObject({ prorationBehavior: "create_prorations" });
       expect([...model.customers.values()][0]!["metadata"]).toMatchObject({ erp_tenant_id: ERP, crm_tenant_id: ERP });
       expect((await readTrialStepOf(ERP))?.outcome).toBe("added_to_subscription");
     });
 
-    it("adds the line to an active monthly subscription unprorated, so it is free until the renewal", async () => {
-      // Stripe trials a subscription, never one item: on a monthly subscription the CRM's free
-      // time is the rest of the period — never more than one month — and it is billed from then.
-      const sub = subscribe(ERP, ["crossengin_erp_core_u10_month"]);
+    it("adds the line to a TRIALING subscription unprorated and without a free month: the trial covers it", async () => {
+      const sub = subscribe(ERP, ["crossengin_erp_core_u10_month"], { trialDays: 20 });
       const a = await starter().run(ERP);
-      expect(a).toMatchObject({ outcome: "started", how: "added_to_subscription", subscriptionId: sub });
+      expect(a).toMatchObject({ outcome: "started", how: "added_to_subscription", subscriptionId: sub, trialEnd: new Date(T0.getTime() + 20 * 86_400_000).toISOString() });
       const add = model.calls.find((c) => c.path === "/v1/subscription_items");
       expect(add?.params).toMatchObject({ prorationBehavior: "none" });
-      const end = mapSubscription(model.view(sub)).currentPeriodEnd;
-      expect(a.outcome === "started" ? a.trialEnd : null).toBe(end === null ? null : new Date(end * 1000).toISOString());
-      expect(itemProration("trialing", "year")).toBe("none");
-      expect(itemProration("active", "month")).toBe("none");
-      expect(itemProration("active", "year")).toBe("create_prorations");
+      expect((add?.params as { couponIds?: unknown }).couponIds).toBeUndefined();
+      expect(await inTenant(ERP, (tx) => readFreeMonth(tx, ERP))).toBeNull();
+      expect(model.coupons.size).toBe(0);
+      expect(freeMonthApplies("trialing")).toBe(false);
+      expect(freeMonthApplies("active")).toBe(true);
     });
 
     it("adopts a subscription that already carries the CRM line", async () => {
@@ -450,6 +452,204 @@ describe("CRM billing", () => {
       now = new Date(T0.getTime() + 1000);
       await record(BAND, snapshotFromModel(BAND, sub));
       expect(await reconciler().reconcile(BAND)).toMatchObject({ outcome: "lapsed_not_moved" });
+    });
+  });
+
+  describe("the free first month for a company that already pays (0121, docs/ADR-0011)", () => {
+    const DAY_MS = 86_400_000;
+    const prices = () => new StripePriceDirectory(stripe, [], clock);
+    const starter = () => new TrialStarter({ pool, stripe, prices: prices(), now: clock });
+    const keeper = () => new FreeMonthKeeper({ pool, stripe, now: clock });
+    const reconciler = () => new BandReconciler({ pool, stripe, prices: prices(), now: clock });
+    const freeMonth = (tenant: string) => inTenant(tenant, (tx) => readFreeMonth(tx, tenant));
+    const sec = (d: Date): number => Math.floor(d.getTime() / 1000);
+    const invoicesOf = (sub: string) => [...model.invoices.values()].filter((i) => i["subscription"] === sub);
+    type Line = { amount: number; description: string; discount_amounts: { amount: number }[]; metadata: Record<string, string> };
+    const lines = (inv: Record<string, unknown>): Line[] => (inv["lines"] as { data: Line[] }).data;
+    const net = (l: Line): number => l.amount - l.discount_amounts.reduce((a, d) => a + d.amount, 0);
+    const crmItem = (sub: string) => mapSubscription(model.view(sub)).items.find((i) => i.lookupKey?.startsWith("crossengin_crm_pharma_"))!;
+
+    /** The ERP sold the company ERP Core long ago; its period started `daysAgo` days before T0. */
+    async function payingCompany(interval: "month" | "year", daysAgo: number): Promise<string> {
+      const sub = subscribe(ERP, [`crossengin_erp_core_u25_${interval}`], { periodStartedDaysAgo: daysAgo });
+      await setUsers(ERP, 0);
+      return sub;
+    }
+
+    it("ANNUAL: nothing invoiced for 30 days but a $0 receipt; then the rest of the year at the band's price", async () => {
+      const sub = await payingCompany("year", 200);
+      const a = await starter().run(ERP);
+      expect(a).toMatchObject({ outcome: "started", how: "added_to_subscription", subscriptionId: sub, trialEnd: new Date(T0.getTime() + 30 * DAY_MS).toISOString() });
+
+      // The item is added unprorated, carrying the restricted coupon as its own discount.
+      const add = model.calls.find((c) => c.path === "/v1/subscription_items");
+      expect(add?.params).toMatchObject({ prorationBehavior: "none", couponIds: ["crossengin_crm_pharma_first_month_free"], metadata: { crossengin_free_month: "item" } });
+      expect(model.coupons.get("crossengin_crm_pharma_first_month_free")).toMatchObject({
+        percent_off: 100,
+        duration: "forever",
+        applies_to: { products: ["crossengin_crm_pharma"] },
+        name: "First month of the Pharma CRM free",
+      });
+      const item = crmItem(sub);
+      expect(item.lookupKey).toBe("crossengin_crm_pharma_u10_year");
+      expect(item.discounts.map((d) => d.couponId)).toEqual(["crossengin_crm_pharma_first_month_free"]);
+      expect(invoicesOf(sub)).toEqual([]);
+      expect(await freeMonth(ERP)).toMatchObject({ status: "granted", itemId: item.id, interval: "year", freeUntil: new Date(T0.getTime() + 30 * DAY_MS).toISOString() });
+      expect((await account(ERP))?.crmLine).toMatchObject({ band: "u10", interval: "year" });
+      expect(await service().access(ERP)).toMatchObject({ access: "full", reason: "subscribed" });
+
+      // The receipt: the company's first CRM invoice, $0, naming the thirty days.
+      expect(await keeper().run(ERP)).toMatchObject({ outcome: "receipt_issued" });
+      const [receipt] = invoicesOf(sub);
+      expect(receipt).toMatchObject({ status: "paid", total: 0, metadata: { crossengin_module: "crm_pharma", crossengin_free_month: "receipt" } });
+      expect(lines(receipt!).map((l) => [l.amount, l.description])).toEqual([[0, "Pharma CRM, up to 10 users — first month free, 2026-12-16 to 2027-01-15"]]);
+      expect(await keeper().run(ERP)).toMatchObject({ outcome: "not_due" });
+      now = new Date(T0.getTime() + 29 * DAY_MS);
+      expect(await keeper().run(ERP)).toMatchObject({ outcome: "not_due" });
+      expect(invoicesOf(sub)).toHaveLength(1);
+
+      // Thirty days on: the discount goes, and the rest of the year is invoiced at u10's annual price.
+      now = new Date(T0.getTime() + 30 * DAY_MS);
+      const settled = await keeper().run(ERP);
+      const s = model.subscriptions.get(sub)!;
+      const ps = s["current_period_start"] as number;
+      const pe = s["current_period_end"] as number;
+      const expected = Math.round((199_000 * (pe - sec(now))) / (pe - ps));
+      expect(settled).toMatchObject({ outcome: "settled", cents: expected });
+      expect(expected).toBeGreaterThan(0);
+      expect(crmItem(sub).discounts).toEqual([]);
+      const charge = invoicesOf(sub)[1]!;
+      expect(charge).toMatchObject({ status: "paid", total: expected, metadata: { crossengin_free_month: "charge" } });
+      expect(lines(charge)[0]!.description).toBe(`Pharma CRM, up to 10 users — 2027-01-15 to ${new Date(pe * 1000).toISOString().slice(0, 10)}, after the first month free`);
+      expect(await freeMonth(ERP)).toMatchObject({ status: "settled", chargedCents: expected, chargeInvoiceId: charge["id"] });
+      expect(await keeper().run(ERP)).toEqual({ outcome: "none" });
+      expect(invoicesOf(sub)).toHaveLength(2);
+
+      // The renewal is ordinary: a full year of the CRM, undiscounted, beside the ERP's line.
+      now = new Date(pe * 1000);
+      const [renewal] = model.renewDue();
+      expect(lines(renewal!).map((l) => [l.description.split(" (")[0], net(l)])).toEqual([
+        ["1 × ERP Core", 399_000],
+        ["1 × Pharma CRM", 199_000],
+      ]);
+    });
+
+    it("a band move INSIDE the free month charges nothing and does not end it; the month's end charges the band reached", async () => {
+      const sub = await payingCompany("year", 200);
+      await starter().run(ERP);
+      await keeper().run(ERP);
+      now = new Date(T0.getTime() + 10 * DAY_MS);
+      await setUsers(ERP, 0);
+      const fixed = await users(ERP);
+      await setUsers(ERP, 11 - fixed);
+      const r = await reconciler().reconcile(ERP);
+      expect(r).toMatchObject({ outcome: "moved_up", band: "u10", target: "u25", notified: 2 });
+      expect(r.detail).toMatch(/free month/);
+      const move = model.calls.find((c) => c.path.startsWith("/v1/subscription_items/"));
+      expect(move?.params).toMatchObject({ priceId: "price_crossengin_crm_pharma_u25_year", prorationBehavior: "none" });
+      expect(move?.idempotencyKey).toMatch(/-free-month$/);
+      expect(invoicesOf(sub)).toHaveLength(1); // still only the $0 receipt
+      expect(crmItem(sub).discounts.map((d) => d.couponId)).toEqual(["crossengin_crm_pharma_first_month_free"]);
+      expect(await freeMonth(ERP)).toMatchObject({ status: "granted", chargedCents: null });
+      const [notice] = await notices(ERP);
+      expect(notice!.subject).toBe("The CRM plan moved up to the 25-user band");
+
+      now = new Date(T0.getTime() + 30 * DAY_MS);
+      const s = model.subscriptions.get(sub)!;
+      const ps = s["current_period_start"] as number;
+      const pe = s["current_period_end"] as number;
+      const expected = Math.round((399_000 * (pe - sec(now))) / (pe - ps));
+      expect(await keeper().run(ERP)).toMatchObject({ outcome: "settled", cents: expected });
+      expect(lines(invoicesOf(sub)[1]!)[0]!.description).toMatch(/^Pharma CRM, up to 25 users — 2027-01-15 to /);
+
+      // After it, a move is prorated and invoiced at once like every other.
+      await setUsers(ERP, 0);
+      await setUsers(ERP, 26 - (await users(ERP)));
+      now = new Date(T0.getTime() + 40 * DAY_MS);
+      const after = await reconciler().reconcile(ERP);
+      expect(after).toMatchObject({ outcome: "moved_up", target: "u50", detail: null });
+      expect(model.calls.filter((c) => c.path.startsWith("/v1/subscription_items/")).at(-1)?.params).toMatchObject({ prorationBehavior: "always_invoice" });
+    });
+
+    it("MONTHLY too: the renewal inside the thirty days bills the CRM $0, then the rest of that month is invoiced", async () => {
+      // Renews on 2026-12-25, nine days in: under the old rule the CRM would have been free nine days.
+      const sub = await payingCompany("month", 21);
+      expect(await starter().run(ERP)).toMatchObject({ outcome: "started", trialEnd: new Date(T0.getTime() + 30 * DAY_MS).toISOString() });
+      expect(await freeMonth(ERP)).toMatchObject({ status: "granted", interval: "month" });
+      await keeper().run(ERP);
+      now = new Date(Number(model.subscriptions.get(sub)!["current_period_end"]) * 1000);
+      const [renewal] = model.renewDue();
+      expect(lines(renewal!).map((l) => [l.description.split(" (")[0], l.amount, net(l)])).toEqual([
+        ["1 × ERP Core", 39_900, 39_900],
+        ["1 × Pharma CRM", 19_900, 0],
+      ]);
+      now = new Date(T0.getTime() + 30 * DAY_MS);
+      const s = model.subscriptions.get(sub)!;
+      const ps = s["current_period_start"] as number;
+      const pe = s["current_period_end"] as number;
+      const expected = Math.round((19_900 * (pe - sec(now))) / (pe - ps));
+      expect(await keeper().run(ERP)).toMatchObject({ outcome: "settled", cents: expected });
+      // 25 Dec to 25 Jan is 31 days, of which the ten after 15 Jan are charged.
+      expect(expected).toBe(Math.round((19_900 * 10) / 31));
+      now = new Date(pe * 1000);
+      const [next] = model.renewDue();
+      expect(lines(next!).map((l) => net(l))).toEqual([39_900, 19_900]);
+    });
+
+    it("ends with nothing invoiced when the subscription is canceled during the month", async () => {
+      const sub = await payingCompany("year", 100);
+      await starter().run(ERP);
+      await keeper().run(ERP);
+      model.setStatus(sub, "canceled");
+      now = new Date(T0.getTime() + 30 * DAY_MS);
+      expect(await keeper().run(ERP)).toMatchObject({ outcome: "ended", reason: "the subscription is canceled" });
+      expect(invoicesOf(sub)).toHaveLength(1);
+      expect(await freeMonth(ERP)).toMatchObject({ status: "ended", settlementNote: "the subscription is canceled" });
+    });
+
+    it("refuses a coupon under its id that is not 100% off the CRM alone, and adds nothing", async () => {
+      await payingCompany("year", 200);
+      model.createCoupon({ id: "crossengin_crm_pharma_first_month_free", name: "x", percent_off: 100, duration: "forever" });
+      const a = await starter().run(ERP);
+      expect(a).toMatchObject({ outcome: "failed" });
+      expect(a.outcome === "failed" ? a.reason : "").toMatch(/not restricted to the product crossengin_crm_pharma/);
+      expect(model.calls.some((c) => c.path === "/v1/subscription_items")).toBe(false);
+      expect(await freeMonth(ERP)).toMatchObject({ status: "promised" });
+      expect((await service().summary(ERP)).freeMonth).toBeNull();
+    });
+
+    it("finishes an attempt that added the item and stopped before writing it down, dating the month from the item", async () => {
+      const sub = await payingCompany("year", 200);
+      const flaky = new FakeStripe(model);
+      let fail = true;
+      const original = flaky.retrieveSubscription.bind(flaky);
+      flaky.retrieveSubscription = (id: string) => {
+        if (fail) {
+          fail = false;
+          return Promise.reject(new Error("the connection dropped after Stripe added the item"));
+        }
+        return original(id);
+      };
+      const s1 = new TrialStarter({ pool, stripe: flaky, prices: prices(), now: clock });
+      expect(await s1.run(ERP)).toMatchObject({ outcome: "failed" });
+      expect(await freeMonth(ERP)).toMatchObject({ status: "promised" });
+      expect(crmItem(sub)).toBeDefined();
+      now = new Date(T0.getTime() + 2 * TRIAL_RETRY_BASE_MS);
+      expect(await s1.run(ERP)).toMatchObject({ outcome: "started", how: "added_to_subscription", trialEnd: new Date(T0.getTime() + 30 * DAY_MS).toISOString() });
+      expect(await freeMonth(ERP)).toMatchObject({ status: "granted", itemId: crmItem(sub).id, grantedAt: T0.toISOString() });
+      expect(model.calls.filter((c) => c.path === "/v1/subscription_items")).toHaveLength(1);
+    });
+
+    it("tells the administrator the month and its end, then what was invoiced after it", async () => {
+      await payingCompany("year", 200);
+      await starter().run(ERP);
+      let s = await service().summary(ERP);
+      expect(s.freeMonth).toMatchObject({ open: true, status: "granted", freeUntil: new Date(T0.getTime() + 30 * DAY_MS).toISOString(), chargedCents: null });
+      now = new Date(T0.getTime() + 30 * DAY_MS);
+      await keeper().run(ERP);
+      s = await service().summary(ERP);
+      expect(s.freeMonth).toMatchObject({ open: false, status: "settled" });
+      expect(s.freeMonth?.chargedCents).toBeGreaterThan(0);
     });
   });
 

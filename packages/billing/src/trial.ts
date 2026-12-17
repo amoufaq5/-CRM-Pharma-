@@ -3,19 +3,25 @@ import type { Pool, PoolClient } from "pg";
 
 import { crmLineOf, snapshotOf } from "./access.js";
 import {
+  CRM_FIRST_MONTH_FREE,
   CRM_TENANT_METADATA_KEY,
   CRM_TRIAL,
   ERP_TENANT_METADATA_KEY,
+  FREE_MONTH_METADATA,
   TENANT_METADATA_KEY,
   lookupKey,
   type BillingInterval,
 } from "./catalog.js";
+import { ensureFirstMonthCoupon, FREE_MONTH_MS } from "./free-month.js";
 import {
   administratorEmail,
   ensureTrialStep,
+  markFreeMonthGranted,
   markTrialCustomer,
   markTrialDone,
   markTrialFailed,
+  promiseFreeMonth,
+  readFreeMonth,
   recordSnapshot,
   tenantDisplayName,
   type TrialStep,
@@ -37,8 +43,9 @@ import type { StripeApi, StripeCustomer, StripePriceDirectory, StripeSubscriptio
  *    10-user monthly CRM line, no card, canceled at the trial's end if none is added — which starts
  *    the read-only grace rather than leaving an unpaid invoice.
  *  - A LIVE SUBSCRIPTION WITHOUT A CRM LINE (the company buys the ERP): the CRM line is ADDED to it,
- *    rather than a second customer or subscription. How it is billed from there is `itemProration`:
- *    Stripe trials a subscription and not an item.
+ *    rather than a second customer or subscription. On a TRIALING subscription the subscription's
+ *    own trial covers it; on an ACTIVE one — monthly or annual, the company already pays — it gets
+ *    the free first month (`free-month.ts`, docs/ADR-0011): Stripe trials a subscription, not an item.
  *  - A LIVE SUBSCRIPTION WITH A CRM LINE: adopted; nothing is created.
  *
  * The company's metadata gets `crm_tenant_id` beside the ERP's `erp_tenant_id`, both naming the
@@ -150,7 +157,19 @@ export class TrialStarter {
 
     if (existing !== undefined) {
       await this.ensureSubscriptionMetadata(stripe, existing, tenantId);
-      if (crmLineOf(existing) !== null) {
+      const existingLine = crmLineOf(existing);
+      if (existingLine !== null) {
+        // An earlier attempt of OURS may have added the line and stopped before writing it down:
+        // the promised free month says so, and the attempt is finished rather than called adoption.
+        const promised = await withTenantContext(client, tenantId, (tx) => readFreeMonth(tx, tenantId));
+        if (promised !== null && promised.status === "promised" && promised.subscriptionId === existing.id) {
+          const granted = await this.grant(client, tenantId, existing, existingLine.itemId, now);
+          await this.record(client, tenantId, existing, now);
+          await withTenantContext(client, tenantId, (tx) =>
+            markTrialDone(tx, tenantId, { status: "started", outcome: "added_to_subscription", customerId: customer.id, subscriptionId: existing.id, at: now }),
+          );
+          return { outcome: "started", how: "added_to_subscription", subscriptionId: existing.id, trialEnd: granted };
+        }
         await this.record(client, tenantId, existing, now);
         await withTenantContext(client, tenantId, (tx) =>
           markTrialDone(tx, tenantId, { status: "adopted", outcome: "adopted_existing", customerId: customer.id, subscriptionId: existing.id, at: now }),
@@ -164,29 +183,46 @@ export class TrialStarter {
       }
       // The ERP's interval decides the CRM's: one invoice per period for the company.
       const interval = intervalOf(existing);
-      const priceId = await prices.priceIdFor(lookupKey("crm_pharma", CRM_TRIAL.band, interval));
+      const key = lookupKey("crm_pharma", CRM_TRIAL.band, interval);
+      const priceId = await prices.priceIdFor(key);
       if (priceId === null) {
-        throw new Error(`no active Stripe price carries ${lookupKey("crm_pharma", CRM_TRIAL.band, interval)}; run the ERP's 'operate-server stripe-catalog'`);
+        throw new Error(`no active Stripe price carries ${key}; run the ERP's 'operate-server stripe-catalog'`);
       }
+      if (!freeMonthApplies(existing.status)) {
+        // Trialing: the subscription's own trial covers the line; nothing is prorated or invoiced.
+        await stripe.addSubscriptionItem({ subscriptionId: existing.id, priceId, prorationBehavior: "none", idempotencyKey: `crm-trial-item-${tenantId}` });
+        const after = await stripe.retrieveSubscription(existing.id);
+        await this.record(client, tenantId, after, now);
+        await withTenantContext(client, tenantId, (tx) =>
+          markTrialDone(tx, tenantId, { status: "started", outcome: "added_to_subscription", customerId: customer.id, subscriptionId: existing.id, at: now }),
+        );
+        return { outcome: "started", how: "added_to_subscription", subscriptionId: existing.id, trialEnd: after.trialEnd === null ? null : new Date(after.trialEnd * 1000).toISOString() };
+      }
+      // Active: the company already pays. Its free month is promised BEFORE the item is added, so
+      // an attempt that adds the item and stops before writing it down is recognised by the next.
+      await withTenantContext(client, tenantId, (tx) =>
+        promiseFreeMonth(tx, { tenantId, subscriptionId: existing.id, interval, grantedAt: now, freeUntil: new Date(now.getTime() + FREE_MONTH_MS) }),
+      );
+      await ensureFirstMonthCoupon(stripe);
       await stripe.addSubscriptionItem({
         subscriptionId: existing.id,
         priceId,
-        prorationBehavior: itemProration(existing.status, interval),
-        idempotencyKey: `crm-trial-item-${tenantId}`,
+        // Nothing for the free month now; the rest of the period is invoiced when it ends.
+        prorationBehavior: "none",
+        couponIds: [CRM_FIRST_MONTH_FREE.couponId],
+        // Nothing time-dependent in the request: a retry must send Stripe the very same one.
+        metadata: { [FREE_MONTH_METADATA.kind]: "item" },
+        idempotencyKey: `crm-trial-item-${tenantId}-free-month`,
       });
       const after = await stripe.retrieveSubscription(existing.id);
+      const line = crmLineOf(after);
+      if (line === null) throw new Error(`Stripe answered the CRM item added to ${existing.id}, and the subscription read back without it`);
+      const granted = await this.grant(client, tenantId, after, line.itemId, now);
       await this.record(client, tenantId, after, now);
       await withTenantContext(client, tenantId, (tx) =>
         markTrialDone(tx, tenantId, { status: "started", outcome: "added_to_subscription", customerId: customer.id, subscriptionId: existing.id, at: now }),
       );
-      // The free time the line got: the subscription's own trial, else (unprorated) its renewal.
-      const freeUntil = itemProration(existing.status, interval) === "none" ? (after.trialEnd ?? after.currentPeriodEnd) : null;
-      return {
-        outcome: "started",
-        how: "added_to_subscription",
-        subscriptionId: existing.id,
-        trialEnd: freeUntil === null ? null : new Date(freeUntil * 1000).toISOString(),
-      };
+      return { outcome: "started", how: "added_to_subscription", subscriptionId: existing.id, trialEnd: granted };
     }
 
     const priceId = await prices.priceIdFor(lookupKey("crm_pharma", CRM_TRIAL.band, "month"));
@@ -243,6 +279,18 @@ export class TrialStarter {
     await stripe.updateSubscriptionMetadata(sub.id, { [CRM_TENANT_METADATA_KEY]: tenantId });
   }
 
+  /**
+   * The free month starts when Stripe created the item — not when the first attempt began, which
+   * an outage can put days earlier — and lasts thirty days. Returns its end.
+   */
+  private async grant(client: PoolClient, tenantId: string, sub: StripeSubscription, itemId: string, now: Date): Promise<string> {
+    const created = sub.items.find((i) => i.id === itemId)?.created ?? null;
+    const grantedAt = created === null ? now : new Date(created * 1000);
+    const freeUntil = new Date(grantedAt.getTime() + FREE_MONTH_MS);
+    await withTenantContext(client, tenantId, (tx) => markFreeMonthGranted(tx, tenantId, { subscriptionId: sub.id, itemId, grantedAt, freeUntil, at: now }));
+    return freeUntil.toISOString();
+  }
+
   /** The subscription as the CRM now knows it, without waiting for the webhook. */
   private async record(client: PoolClient, tenantId: string, sub: StripeSubscription, now: Date): Promise<void> {
     await withTenantContext(client, tenantId, (tx) => recordSnapshot(tx, snapshotOf(tenantId, sub, now)));
@@ -250,22 +298,15 @@ export class TrialStarter {
 }
 
 /**
- * How the CRM line is billed when it joins the company's existing subscription.
- *
- * Stripe trials a SUBSCRIPTION, never one item, and the model is one subscription per company, so
- * the CRM's 30 days cannot be a Stripe trial of its own once the company already pays for the ERP:
- *
- *  - `trialing`: the subscription's own trial covers the line; no proration, nothing invoiced.
- *  - `active`, monthly: added WITHOUT proration, so the line costs nothing until the subscription's
- *    next renewal — at most one monthly period, which is the trial's thirty days or less — and is
- *    billed in advance from then on, like every other line.
- *  - `active`, annual: a free remainder of an annual period would be up to a year, so the line is
- *    prorated from today instead. That company gets no CRM trial; docs/ADR-0010 records it as the
- *    open pricing question (a 30-day item coupon would answer it).
+ * Whether the CRM line joining a company's existing subscription gets the free first month
+ * (docs/ADR-0011). On a `trialing` subscription it does not need one — the subscription's own trial
+ * covers the line, unprorated and uninvoiced. On an `active` one, monthly or annual alike, the
+ * company already pays, and the CRM's first thirty days are free by the same rule for both: before
+ * ADR-0011 a monthly line was free only until the subscription's renewal (a day to a month) and an
+ * annual one was prorated at once, with no free time at all.
  */
-export function itemProration(status: string, interval: BillingInterval): "none" | "create_prorations" {
-  if (status === "trialing") return "none";
-  return interval === "month" ? "none" : "create_prorations";
+export function freeMonthApplies(status: string): boolean {
+  return status === "active";
 }
 
 /** The interval of a subscription's catalogued lines; month when none says. */

@@ -4,7 +4,8 @@ import type { Pool, PoolClient } from "pg";
 import { snapshotOf, type BillingSnapshot, type CrmLine } from "./access.js";
 import { bandForUsers, bandIsAbove, lookupKey, type UserBandId } from "./catalog.js";
 import { notifyBandAdministrators, type BandNoticeEvent } from "./notices.js";
-import { countBillableUsers, readBillingAccount, recordSnapshot } from "./store.js";
+import { isFreeMonthOpen } from "./free-month.js";
+import { countBillableUsers, lockFreeMonth, readBillingAccount, readFreeMonth, recordSnapshot } from "./store.js";
 import type { StripeApi, StripePriceDirectory } from "./stripe.js";
 
 /**
@@ -142,9 +143,9 @@ export class BandReconciler {
       // A quoted line is the quote's: nothing here moves a company onto or off one.
       if (line.band === "quoted") return result("within_band", line, target);
 
-      const notify = async (event: BandNoticeEvent, toBand: UserBandId): Promise<number> =>
+      const notify = async (event: BandNoticeEvent, toBand: UserBandId, freeUntil: string | null = null): Promise<number> =>
         withTenantContext(client, tenantId, (tx) =>
-          notifyBandAdministrators(tx, tenantId, { event, itemId: line.itemId, fromBand: line.band, toBand, users }),
+          notifyBandAdministrators(tx, tenantId, { event, itemId: line.itemId, fromBand: line.band, toBand, users, freeUntil }),
         );
 
       const over = line.maxUsers !== null && users > line.maxUsers;
@@ -167,20 +168,35 @@ export class BandReconciler {
           return result("move_up_failed", line, target, errText(err));
         }
         if (priceId === null) return result("price_missing", line, target, key);
+        const stripe = this.opts.stripe;
+        const toPrice = priceId;
+        let freeUntil: string | null;
         try {
-          // `always_invoice`: the move takes effect now and the prorated difference is invoiced now
-          // — on an annual line `create_prorations` would leave it a year.
-          await this.opts.stripe.updateSubscriptionItemPrice({
-            itemId: line.itemId,
-            priceId,
-            prorationBehavior: "always_invoice",
-            idempotencyKey: `crm-band-up-${line.itemId}-${target}`,
+          freeUntil = await withTenantContext(client, tenantId, async (tx) => {
+            // Under the free month's lock: the settlement either ran before this (and the move is
+            // prorated like any other) or runs after it (and charges the band reached).
+            await lockFreeMonth(tx, tenantId);
+            const fm = await readFreeMonth(tx, tenantId);
+            const free = fm !== null && isFreeMonthOpen(fm) && fm.itemId === line.itemId;
+            // `always_invoice`: the move takes effect now and the prorated difference is invoiced
+            // now — on an annual line `create_prorations` would leave it a year. Inside the free
+            // month (docs/ADR-0011) it is `none`: the free time is not charged at either band, and
+            // the month's end invoices the rest of the period at the band reached.
+            await stripe.updateSubscriptionItemPrice({
+              itemId: line.itemId,
+              priceId: toPrice,
+              prorationBehavior: free ? "none" : "always_invoice",
+              idempotencyKey: `crm-band-up-${line.itemId}-${target}${free ? "-free-month" : ""}`,
+            });
+            return free ? fm.freeUntil : null;
           });
         } catch (err) {
           return result("move_up_failed", line, target, errText(err));
         }
         await this.refresh(client, snapshot);
-        return result("moved_up", line, target, null, await notify("moved_up", target));
+        return freeUntil === null
+          ? result("moved_up", line, target, null, await notify("moved_up", target))
+          : result("moved_up", line, target, `in the free month, until ${freeUntil}: nothing charged now`, await notify("moved_up_in_free_month", target, freeUntil));
       }
 
       if (bandIsAbove(line.band, target)) {

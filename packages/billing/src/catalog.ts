@@ -51,6 +51,39 @@ export const ANNUAL_PRICE_MONTHS = 10;
 /** The trial a company gets when it first gets the CRM: 30 days, no card, the 10-user band. */
 export const CRM_TRIAL = Object.freeze({ days: 30, band: "u10" as UserBandId });
 
+/**
+ * The free first month a company gets when the CRM joins a subscription it ALREADY PAYS FOR — an
+ * active ERP subscription, monthly or annual (docs/ADR-0011). Stripe trials a subscription and never
+ * one item, so this is not a Stripe trial: the item carries this coupon as an item-level discount
+ * (so any renewal inside the thirty days bills the CRM nothing), is added unprorated, and the CRM
+ * invoices the rest of the period at the band's price the moment the thirty days end.
+ *
+ * The coupon is part of the shared catalog, spelled the ERP's way (`crossengin_*`): the CRM creates
+ * it when it is missing, and the ERP's `stripe-catalog` should create the same one. It is RESTRICTED
+ * to the CRM's product, so it can never discount an ERP line even if someone attaches it to a whole
+ * subscription in the dashboard, and `forever` because the free month is ended by the CRM — which
+ * removes the discount and invoices the rest in one act — and not by a coupon clock counting
+ * calendar months.
+ */
+export const CRM_FIRST_MONTH_FREE = Object.freeze({
+  days: 30,
+  couponId: "crossengin_crm_pharma_first_month_free",
+  couponName: "First month of the Pharma CRM free",
+  percentOff: 100,
+  duration: "forever" as const,
+});
+
+/** Metadata the CRM writes on the CRM item, its free-month invoices and their lines. */
+export const FREE_MONTH_METADATA = Object.freeze({
+  /**
+   * What a thing is to the free month: `item` on the CRM item that got one, `receipt` on the $0
+   * invoice and its line, `charge` on the invoice for the rest of the period and its line.
+   */
+  kind: "crossengin_free_month",
+  /** On an invoice line: the subscription item it bills, so a retry finds a line it already added. */
+  item: "crossengin_subscription_item",
+});
+
 /** A lapsed subscription keeps read access this long, counted from `lapsed_at`; then it is blocked. */
 export const LAPSED_READ_ONLY_GRACE_DAYS = 14;
 

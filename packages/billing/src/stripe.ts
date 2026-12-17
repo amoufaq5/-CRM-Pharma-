@@ -6,7 +6,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  * `StripeApi` is the seam: the band mover, the trial starter and the portal route take it, so a
  * test hands them an object and the live verification hands them an `HttpStripeClient` pointed at a
  * local stand-in (`STRIPE_API_BASE_URL`, the same variable and the same rule as the ERP's: https,
- * or http on loopback only). No Stripe SDK: the API is form-encoded HTTP, nine calls, and a
+ * or http on loopback only). No Stripe SDK: the API is form-encoded HTTP, eighteen calls, and a
  * dependency would be one more thing holding the secret key.
  */
 
@@ -18,8 +18,23 @@ export interface StripeSubscriptionItem {
   readonly recurringInterval: string | null;
   readonly priceMetadata: Readonly<Record<string, string>>;
   readonly quantity: number | null;
+  /** The price's own amount in its currency's smallest unit; null for a tiered or custom price. */
+  readonly unitAmount: number | null;
+  readonly currency: string | null;
   /** Unix seconds, when Stripe gave it (newer API versions carry the period on the item). */
+  readonly currentPeriodStart: number | null;
   readonly currentPeriodEnd: number | null;
+  readonly metadata: Readonly<Record<string, string>>;
+  /** Unix seconds: when the item was added to the subscription. */
+  readonly created: number | null;
+  /** The item's own discounts (not the subscription's), with the coupon each redeems when expanded. */
+  readonly discounts: readonly StripeItemDiscount[];
+}
+
+export interface StripeItemDiscount {
+  readonly id: string;
+  /** Null when Stripe answered the discount's id without expanding it. */
+  readonly couponId: string | null;
 }
 
 /** A subscription, as the CRM reads it. */
@@ -29,6 +44,7 @@ export interface StripeSubscription {
   readonly status: string;
   readonly metadata: Readonly<Record<string, string>>;
   readonly items: readonly StripeSubscriptionItem[];
+  readonly currentPeriodStart: number | null;
   readonly currentPeriodEnd: number | null;
   readonly trialEnd: number | null;
   readonly canceledAt: number | null;
@@ -38,6 +54,33 @@ export interface StripeSubscription {
 export interface StripeCustomer {
   readonly id: string;
   readonly metadata: Readonly<Record<string, string>>;
+}
+
+export interface StripeCoupon {
+  readonly id: string;
+  readonly percentOff: number | null;
+  readonly amountOff: number | null;
+  readonly duration: string | null;
+  readonly valid: boolean;
+  /** The products it is restricted to; null when it applies to anything (or Stripe did not say). */
+  readonly appliesToProducts: readonly string[] | null;
+}
+
+export interface StripeInvoiceLine {
+  readonly amount: number;
+  readonly description: string | null;
+  readonly periodStart: number | null;
+  readonly periodEnd: number | null;
+  readonly metadata: Readonly<Record<string, string>>;
+}
+
+export interface StripeInvoice {
+  readonly id: string;
+  /** draft, open, paid, uncollectible, void. */
+  readonly status: string;
+  readonly total: number;
+  readonly currency: string | null;
+  readonly lines: readonly StripeInvoiceLine[];
 }
 
 export interface StripePriceSummary {
@@ -71,8 +114,51 @@ export interface StripeApi {
     readonly subscriptionId: string;
     readonly priceId: string;
     readonly prorationBehavior: "none" | "create_prorations" | "always_invoice";
+    /** Coupons redeemed as discounts on THIS item only. */
+    readonly couponIds?: readonly string[];
+    readonly metadata?: Readonly<Record<string, string>>;
     readonly idempotencyKey: string;
   }): Promise<void>;
+  /**
+   * Sets an item's own discounts to exactly the ones named (by discount id), dropping the rest,
+   * without proration — a discount is not a price change.
+   */
+  setSubscriptionItemDiscounts(input: { readonly itemId: string; readonly keepDiscountIds: readonly string[] }): Promise<void>;
+  retrieveCoupon(id: string): Promise<StripeCoupon | null>;
+  createCoupon(input: {
+    readonly id: string;
+    readonly name: string;
+    readonly percentOff: number;
+    readonly duration: "forever";
+    readonly appliesToProducts: readonly string[];
+    readonly metadata: Readonly<Record<string, string>>;
+    readonly idempotencyKey: string;
+  }): Promise<StripeCoupon>;
+  /**
+   * A one-off invoice on the company's subscription that takes NO pending invoice items: whatever
+   * the ERP left pending on the subscription stays where Stripe would have billed it.
+   */
+  createInvoice(input: {
+    readonly customerId: string;
+    readonly subscriptionId: string;
+    readonly description: string;
+    readonly metadata: Readonly<Record<string, string>>;
+    readonly idempotencyKey: string;
+  }): Promise<StripeInvoice>;
+  addInvoiceLine(input: {
+    readonly customerId: string;
+    readonly invoiceId: string;
+    readonly amount: number;
+    readonly currency: string;
+    readonly description: string;
+    readonly periodStart: number;
+    readonly periodEnd: number;
+    readonly metadata: Readonly<Record<string, string>>;
+    readonly idempotencyKey: string;
+  }): Promise<void>;
+  retrieveInvoice(id: string): Promise<StripeInvoice>;
+  /** Finalizes a draft; with `auto_advance` Stripe then collects it (a $0 invoice is paid at once). */
+  finalizeInvoice(id: string): Promise<StripeInvoice>;
   updateSubscriptionItemPrice(input: {
     readonly itemId: string;
     readonly priceId: string;
@@ -120,14 +206,28 @@ export function mapSubscription(raw: unknown): StripeSubscription {
   const items = itemsRaw.filter(isRecord).map((item): StripeSubscriptionItem => {
     const price = isRecord(item["price"]) ? item["price"] : {};
     const recurring = isRecord(price["recurring"]) ? price["recurring"] : {};
+    const discounts = Array.isArray(item["discounts"]) ? (item["discounts"] as unknown[]) : [];
     return {
       id: str(item["id"]) ?? "",
-      priceId: str(price["id"]),
+      priceId: str(price["id"]) ?? str(item["price"]),
       lookupKey: str(price["lookup_key"]),
       recurringInterval: str(recurring["interval"]),
       priceMetadata: stringMap(price["metadata"]),
       quantity: num(item["quantity"]),
+      unitAmount: num(price["unit_amount"]),
+      currency: str(price["currency"]),
+      currentPeriodStart: num(item["current_period_start"]),
       currentPeriodEnd: num(item["current_period_end"]),
+      metadata: stringMap(item["metadata"]),
+      created: num(item["created"]),
+      discounts: discounts.flatMap((d): StripeItemDiscount[] => {
+        if (typeof d === "string") return [{ id: d, couponId: null }];
+        if (!isRecord(d)) return [];
+        const id = str(d["id"]);
+        const coupon = d["coupon"];
+        const couponId = str(coupon) ?? (isRecord(coupon) ? str(coupon["id"]) : null);
+        return id === null ? [] : [{ id, couponId }];
+      }),
     };
   });
   return {
@@ -136,10 +236,51 @@ export function mapSubscription(raw: unknown): StripeSubscription {
     status,
     metadata: stringMap(raw["metadata"]),
     items: items.filter((i) => i.id.length > 0),
+    currentPeriodStart: num(raw["current_period_start"]) ?? items.map((i) => i.currentPeriodStart).find((x) => x !== null) ?? null,
     currentPeriodEnd: num(raw["current_period_end"]) ?? items.map((i) => i.currentPeriodEnd).find((x) => x !== null) ?? null,
     trialEnd: num(raw["trial_end"]),
     canceledAt: num(raw["canceled_at"]),
     endedAt: num(raw["ended_at"]),
+  };
+}
+
+export function mapCoupon(raw: unknown): StripeCoupon {
+  if (!isRecord(raw)) throw new StripeShapeError("coupon");
+  const id = str(raw["id"]);
+  if (id === null) throw new StripeShapeError("coupon");
+  const appliesTo = raw["applies_to"];
+  const products = isRecord(appliesTo) && Array.isArray(appliesTo["products"]) ? (appliesTo["products"] as unknown[]).filter((p): p is string => typeof p === "string") : null;
+  return {
+    id,
+    percentOff: num(raw["percent_off"]),
+    amountOff: num(raw["amount_off"]),
+    duration: str(raw["duration"]),
+    valid: raw["valid"] !== false,
+    appliesToProducts: products,
+  };
+}
+
+export function mapInvoice(raw: unknown): StripeInvoice {
+  if (!isRecord(raw) || raw["object"] !== "invoice") throw new StripeShapeError("invoice");
+  const id = str(raw["id"]);
+  const status = str(raw["status"]);
+  if (id === null || status === null) throw new StripeShapeError("invoice");
+  const linesRaw = isRecord(raw["lines"]) && Array.isArray(raw["lines"]["data"]) ? (raw["lines"]["data"] as unknown[]) : [];
+  return {
+    id,
+    status,
+    total: num(raw["total"]) ?? 0,
+    currency: str(raw["currency"]),
+    lines: linesRaw.filter(isRecord).map((l): StripeInvoiceLine => {
+      const period = isRecord(l["period"]) ? l["period"] : {};
+      return {
+        amount: num(l["amount"]) ?? 0,
+        description: str(l["description"]),
+        periodStart: num(period["start"]),
+        periodEnd: num(period["end"]),
+        metadata: stringMap(l["metadata"]),
+      };
+    }),
   };
 }
 
@@ -359,7 +500,7 @@ export class HttpStripeClient implements StripeApi {
       customer: customerId,
       status: "all",
       limit: 20,
-      expand: ["data.items.data.price"],
+      expand: ["data.items.data.price", "data.items.data.discounts"],
     });
     const data = isRecord(body) && Array.isArray(body["data"]) ? (body["data"] as unknown[]) : [];
     return data.map(mapSubscription);
@@ -367,7 +508,7 @@ export class HttpStripeClient implements StripeApi {
 
   async retrieveSubscription(id: string): Promise<StripeSubscription> {
     return mapSubscription(
-      await this.call("GET", `/v1/subscriptions/${encodeURIComponent(id)}`, { expand: ["items.data.price"] }),
+      await this.call("GET", `/v1/subscriptions/${encodeURIComponent(id)}`, { expand: ["items.data.price", "items.data.discounts"] }),
     );
   }
 
@@ -400,9 +541,94 @@ export class HttpStripeClient implements StripeApi {
     await this.call(
       "POST",
       "/v1/subscription_items",
-      { subscription: input.subscriptionId, price: input.priceId, proration_behavior: input.prorationBehavior },
+      {
+        subscription: input.subscriptionId,
+        price: input.priceId,
+        proration_behavior: input.prorationBehavior,
+        ...(input.couponIds !== undefined && input.couponIds.length > 0 ? { discounts: input.couponIds.map((coupon) => ({ coupon })) } : {}),
+        ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+      },
       input.idempotencyKey,
     );
+  }
+
+  async setSubscriptionItemDiscounts(input: { readonly itemId: string; readonly keepDiscountIds: readonly string[] }): Promise<void> {
+    await this.call("POST", `/v1/subscription_items/${encodeURIComponent(input.itemId)}`, {
+      // An empty string clears the list; Stripe reads an absent key as "leave it".
+      discounts: input.keepDiscountIds.length === 0 ? "" : input.keepDiscountIds.map((discount) => ({ discount })),
+      proration_behavior: "none",
+    });
+  }
+
+  async retrieveCoupon(id: string): Promise<StripeCoupon | null> {
+    try {
+      return mapCoupon(await this.call("GET", `/v1/coupons/${encodeURIComponent(id)}`, { expand: ["applies_to"] }));
+    } catch (err) {
+      if (err instanceof StripeRequestError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  async createCoupon(input: Parameters<StripeApi["createCoupon"]>[0]): Promise<StripeCoupon> {
+    return mapCoupon(
+      await this.call(
+        "POST",
+        "/v1/coupons",
+        {
+          id: input.id,
+          name: input.name,
+          percent_off: input.percentOff,
+          duration: input.duration,
+          applies_to: { products: input.appliesToProducts },
+          metadata: input.metadata,
+          expand: ["applies_to"],
+        },
+        input.idempotencyKey,
+      ),
+    );
+  }
+
+  async createInvoice(input: Parameters<StripeApi["createInvoice"]>[0]): Promise<StripeInvoice> {
+    return mapInvoice(
+      await this.call(
+        "POST",
+        "/v1/invoices",
+        {
+          customer: input.customerId,
+          subscription: input.subscriptionId,
+          pending_invoice_items_behavior: "exclude",
+          auto_advance: true,
+          description: input.description,
+          metadata: input.metadata,
+        },
+        input.idempotencyKey,
+      ),
+    );
+  }
+
+  async addInvoiceLine(input: Parameters<StripeApi["addInvoiceLine"]>[0]): Promise<void> {
+    await this.call(
+      "POST",
+      "/v1/invoiceitems",
+      {
+        customer: input.customerId,
+        invoice: input.invoiceId,
+        amount: input.amount,
+        currency: input.currency,
+        description: input.description,
+        period: { start: input.periodStart, end: input.periodEnd },
+        metadata: input.metadata,
+      },
+      input.idempotencyKey,
+    );
+  }
+
+  async retrieveInvoice(id: string): Promise<StripeInvoice> {
+    return mapInvoice(await this.call("GET", `/v1/invoices/${encodeURIComponent(id)}`));
+  }
+
+  async finalizeInvoice(id: string): Promise<StripeInvoice> {
+    return mapInvoice(await this.call("POST", `/v1/invoices/${encodeURIComponent(id)}/finalize`, { auto_advance: true }));
   }
 
   async updateSubscriptionItemPrice(input: Parameters<StripeApi["updateSubscriptionItemPrice"]>[0]): Promise<void> {

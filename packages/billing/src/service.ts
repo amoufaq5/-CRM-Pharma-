@@ -4,8 +4,9 @@ import type { Pool, PoolClient } from "pg";
 import { decideAccess, type AccessDecision, type BillingSnapshot, type TrialStepState } from "./access.js";
 import { CRM_BANDS, crmBand, lookupKey, type UserBandId } from "./catalog.js";
 import type { BillingConfig } from "./config.js";
+import { FreeMonthKeeper, isFreeMonthOpen, type FreeMonthAnswer } from "./free-month.js";
 import { BandReconciler, type BandResult } from "./reconcile.js";
-import { countBillableUsers, readBillingAccount, readTrialStep, type TrialStep } from "./store.js";
+import { countBillableUsers, readBillingAccount, readFreeMonth, readTrialStep, type FreeMonth, type TrialStep } from "./store.js";
 import { HttpStripeClient, StripePriceDirectory, StripeRequestError, type StripeApi } from "./stripe.js";
 import { TrialStarter, type TrialAnswer } from "./trial.js";
 import { ingestStripeWebhook, type WebhookResult } from "./webhook.js";
@@ -45,6 +46,22 @@ export interface BillingSummary {
     readonly lastError: string | null;
     readonly nextAttemptAt: string;
   } | null;
+  /**
+   * The free first month of a company that added the CRM to a subscription it already paid for
+   * (docs/ADR-0011). Null when it has none — a new company's trial is `trialEnd`, not this.
+   */
+  readonly freeMonth: {
+    /** True while the month is free; false once its end has been acted on. */
+    readonly open: boolean;
+    readonly status: FreeMonth["status"];
+    readonly grantedAt: string;
+    readonly freeUntil: string;
+    /** What was invoiced for the rest of the period after it, once it ended. */
+    readonly chargedCents: number | null;
+    readonly chargedFrom: string | null;
+    readonly chargedUntil: string | null;
+    readonly lastError: string | null;
+  } | null;
   readonly portalAvailable: boolean;
   readonly stripeConfigured: boolean;
 }
@@ -70,6 +87,7 @@ export class BillingService {
   readonly prices: StripePriceDirectory | null;
   readonly reconciler: BandReconciler;
   readonly trials: TrialStarter;
+  readonly freeMonths: FreeMonthKeeper;
   private readonly cache = new Map<string, { readonly at: number; readonly decision: AccessDecision }>();
 
   constructor(private readonly opts: BillingServiceOptions) {
@@ -88,6 +106,7 @@ export class BillingService {
     const common = { pool: opts.pool, stripe: this.stripe, prices: this.prices, ...(opts.now !== undefined ? { now: opts.now } : {}) };
     this.reconciler = new BandReconciler(common);
     this.trials = new TrialStarter(common);
+    this.freeMonths = new FreeMonthKeeper({ pool: opts.pool, stripe: this.stripe, ...(opts.now !== undefined ? { now: opts.now } : {}) });
   }
 
   private readonly now = (): Date => (this.opts.now ?? ((): Date => new Date()))();
@@ -118,18 +137,19 @@ export class BillingService {
   async summary(tenantId: string): Promise<BillingSummary> {
     const client = await this.opts.pool.connect();
     try {
-      const { snapshot, trial, users } = await withTenantContext(client, tenantId, async (tx) => ({
+      const { snapshot, trial, users, freeMonth } = await withTenantContext(client, tenantId, async (tx) => ({
         snapshot: await readBillingAccount(tx, tenantId),
         trial: await readTrialStep(tx, tenantId),
         users: await countBillableUsers(tx),
+        freeMonth: await readFreeMonth(tx, tenantId),
       }));
-      return this.summarise(snapshot, trial, users);
+      return this.summarise(snapshot, trial, users, freeMonth);
     } finally {
       client.release();
     }
   }
 
-  private summarise(snapshot: BillingSnapshot | null, trial: TrialStep | null, users: number): BillingSummary {
+  private summarise(snapshot: BillingSnapshot | null, trial: TrialStep | null, users: number, fm: FreeMonth | null): BillingSummary {
     const decision = decideAccess(snapshot, trial?.status ?? "absent", this.now());
     const line = snapshot?.crmLine ?? null;
     return {
@@ -158,6 +178,20 @@ export class BillingService {
         trial === null
           ? null
           : { status: trial.status, outcome: trial.outcome, attempts: trial.attempts, lastError: trial.lastError, nextAttemptAt: trial.nextAttemptAt },
+      // A promise is not shown: until Stripe has the item, the company has no free month to read about.
+      freeMonth:
+        fm === null || fm.status === "promised"
+          ? null
+          : {
+              open: isFreeMonthOpen(fm),
+              status: fm.status,
+              grantedAt: fm.grantedAt,
+              freeUntil: fm.freeUntil,
+              chargedCents: fm.chargedCents,
+              chargedFrom: fm.chargedFrom,
+              chargedUntil: fm.chargedUntil,
+              lastError: fm.lastError,
+            },
       portalAvailable: this.stripe !== null && this.opts.config.portalReturnUrl !== null && snapshot !== null && snapshot.stripeCustomerId !== null,
       stripeConfigured: this.stripe !== null,
     };
@@ -206,6 +240,11 @@ export class BillingService {
     const r = await this.reconciler.reconcile(tenantId, held);
     if (r.outcome === "moved_up" || r.outcome === "moved_down") this.forget(tenantId);
     return r;
+  }
+
+  /** The free month's receipt and, when its thirty days are over, its end (docs/ADR-0011). */
+  async freeMonth(tenantId: string, held?: PoolClient): Promise<FreeMonthAnswer> {
+    return this.freeMonths.run(tenantId, held);
   }
 
   async trial(tenantId: string, held?: PoolClient): Promise<TrialAnswer> {
