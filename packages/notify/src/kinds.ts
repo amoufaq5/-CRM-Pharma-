@@ -116,6 +116,13 @@ export const NOTIFICATION_KINDS = [
    * the release.
    */
   "erp_tenant_standing_changed",
+  /**
+   * The company's CRM plan changed band, or needs to (0120, docs/ADR-0010): it moved up at once
+   * because more people can sign in than the band covers, a trial is over its 10-user cap, or the
+   * company is past 200 users and needs a quoted plan. To the administrators, once per band reached.
+   * Nobody is ever refused a login for billing reasons, so this is information, not a refusal.
+   */
+  "billing_band_changed",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

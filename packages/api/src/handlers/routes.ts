@@ -201,12 +201,16 @@ import { registerErpConnectionRoutes, registerTaxonomyRoutes, type RouteHelpers 
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 import { addSignInRoutes, type SignInDeps } from "./signin.js";
+import type { BillingService } from "@crm/billing";
+import { addBillingRoutes } from "./billing.js";
 
 export interface HandlerDeps {
   readonly pool: Pool;
   readonly now?: () => Date;
   /** The CRM's own sign-in (docs/ADR-0007). Absent: reps sign in through the external IdP only. */
   readonly signIn?: SignInDeps;
+  /** The CRM bills its own module (0120, docs/ADR-0010). Absent: billing is off, nothing is gated. */
+  readonly billing?: BillingService;
 }
 
 type Ctx = RequestContext<Principal>;
@@ -708,6 +712,8 @@ const PLAN_STATUS = z.enum(["draft", "submitted", "approved", "superseded", "wit
 export function buildRouter(deps: HandlerDeps): Router<Principal> {
   const router = new Router<Principal>();
   addSignInRoutes(router, deps);
+  // 0120: the billing routes (docs/ADR-0010). The gate itself is in server.ts, after the principal.
+  addBillingRoutes(router, deps);
 
   // ---- public -------------------------------------------------------------
 

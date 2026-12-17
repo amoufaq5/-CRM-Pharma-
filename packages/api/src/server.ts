@@ -7,6 +7,7 @@ import { JwksCache, verifyJwt, type JwksKey } from "./jwt.js";
 import { resolvePrincipal, type Principal, type SessionClaim } from "./principal.js";
 import { unauthenticated } from "./problems.js";
 import { dispatch, type RequestContext } from "./router.js";
+import { enforceBilling, isLoginChange, reportBandResult } from "./handlers/billing.js";
 
 export interface AuthConfig {
   readonly issuer: string;
@@ -29,6 +30,8 @@ export interface ApiServerOptions extends HandlerDeps {
    */
   readonly cors?: CorsPolicy;
   readonly onError?: (err: unknown, ctx: { correlationId: string; path: string }) => void;
+  /** Where the billing hook's band results are said (0120). Defaults to the console. */
+  readonly onBillingLog?: (level: "info" | "warn", line: string) => void;
 }
 
 /** The `iss` of a token, unverified, to choose which verifier to hand it to. Nothing else. */
@@ -69,97 +72,120 @@ export function buildRequestListener(options: ApiServerOptions) {
     // call OPTIONS a 405), and an allowed origin's headers are set on the response first so
     // every answer the router writes — a refusal included — carries them.
     if (options.cors !== undefined && applyCors(options.cors, req, res)) return;
+    // The principal this request resolved, if any: the billing hook after dispatch needs its tenant.
+    let resolved: Principal | null = null;
     await dispatch<Principal>(req, res, {
       router,
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      // 0120 (docs/ADR-0010): after the caller is known and before any handler runs, the company's
+      // CRM subscription decides whether the request may proceed. Absent when billing is off.
       authenticate: async (ctx) => {
-        const token = bearer(ctx.headers);
-
-        // The kid is read from the unverified header ONLY to select a key. Its
-        // claims are still untrusted until the signature checks out.
-        const kid = ((): string | undefined => {
-          try {
-            const header = JSON.parse(
-              Buffer.from(token.split(".")[0] ?? "", "base64url").toString("utf8"),
-            ) as { kid?: unknown };
-            return typeof header.kid === "string" ? header.kid : undefined;
-          } catch {
-            return undefined;
-          }
-        })();
-
-        // A CRM-minted session token (docs/ADR-0007) or the deployment's external IdP. The
-        // issuer is read unverified ONLY to pick the verifier; each verifier then checks the
-        // signature, and a token claiming the CRM's issuer is checked against the CRM's keys and
-        // nothing else, so it cannot be smuggled past one verifier by naming the other.
-        const crm = options.signIn;
-        if (crm !== undefined && peekIssuer(token) === crm.issuer) {
-          let claims;
-          try {
-            claims = verifyJwt(token, {
-              issuer: crm.issuer,
-              audience: crm.audience,
-              keys: crm.verifyKeys,
-              ...(options.auth?.now !== undefined ? { now: options.auth.now } : {}),
-            });
-          } catch (err) {
-            throw unauthenticated((err as Error).message);
-          }
-          const sid = claims["sid"];
-          const amr = Array.isArray(claims["amr"]) ? (claims["amr"] as unknown[]) : [];
-          const method = AMR_METHOD[String(amr[0])];
-          if (typeof sid !== "string" || typeof claims.tenant !== "string" || method === undefined || typeof claims["auth_time"] !== "number") {
-            throw unauthenticated("a CRM session token must carry sid, tenant, amr and auth_time");
-          }
-          const client = await options.pool.connect();
-          try {
-            // The tenant comes from the token and only the token: the CRM signed it, and an
-            // `x-tenant-id` header beside it would be a second, unsigned answer to one question.
-            return await resolvePrincipal(client, claims, null, {
-              id: sid,
-              method,
-              authenticatedAt: new Date((claims["auth_time"] as number) * 1000),
-            });
-          } finally {
-            client.release();
-          }
-        }
-
-        const external = options.auth;
-        if (external === undefined) throw unauthenticated("this token was not issued by this CRM");
-
-        const keys =
-          external.jwks instanceof JwksCache
-            ? await external.jwks.get(kid)
-            : external.jwks;
-
-        let claims;
-        try {
-          claims = verifyJwt(token, {
-            issuer: external.issuer,
-            audience: external.audience,
-            keys,
-            ...(external.now !== undefined ? { now: external.now } : {}),
-          });
-        } catch (err) {
-          // The reason is echoed because it is diagnostic, not sensitive: a
-          // client that cannot tell an expired token from a wrong audience will
-          // retry the wrong thing forever.
-          throw unauthenticated((err as Error).message);
-        }
-
-        const header = ctx.headers["x-tenant-id"];
-        const tenantHint = Array.isArray(header) ? (header[0] ?? null) : (header ?? null);
-
-        const client = await options.pool.connect();
-        try {
-          return await resolvePrincipal(client, claims, tenantHint);
-        } finally {
-          client.release();
-        }
+        const principal = await authenticate(ctx);
+        resolved = principal;
+        await enforceBilling(options.billing, principal, ctx.method, ctx.path);
+        return principal;
       },
     });
+    // An enabled login can move the company's band. Counted after the write has committed and
+    // answered, so going over a band never delays or refuses the administrator's request.
+    const billing = options.billing;
+    const who = resolved as Principal | null;
+    if (billing !== undefined && who !== null && res.statusCode < 300 && isLoginChange(req.method ?? "", new URL(req.url ?? "/", "http://localhost").pathname)) {
+      const log = options.onBillingLog ?? ((level, line) => (level === "warn" ? console.warn(line) : console.log(line)));
+      billing.loginsChanged(
+        who.tenantId,
+        (r) => reportBandResult(r, log),
+        (err) => log("warn", `[billing] the band could not be counted for tenant ${who.tenantId}: ${err instanceof Error ? err.message : String(err)}; the hourly pass will`),
+      );
+    }
   };
+
+  async function authenticate(ctx: Omit<RequestContext<null>, "principal">): Promise<Principal> {
+    const token = bearer(ctx.headers);
+
+    // The kid is read from the unverified header ONLY to select a key. Its
+    // claims are still untrusted until the signature checks out.
+    const kid = ((): string | undefined => {
+      try {
+        const header = JSON.parse(
+          Buffer.from(token.split(".")[0] ?? "", "base64url").toString("utf8"),
+        ) as { kid?: unknown };
+        return typeof header.kid === "string" ? header.kid : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+
+    // A CRM-minted session token (docs/ADR-0007) or the deployment's external IdP. The
+    // issuer is read unverified ONLY to pick the verifier; each verifier then checks the
+    // signature, and a token claiming the CRM's issuer is checked against the CRM's keys and
+    // nothing else, so it cannot be smuggled past one verifier by naming the other.
+    const crm = options.signIn;
+    if (crm !== undefined && peekIssuer(token) === crm.issuer) {
+      let claims;
+      try {
+        claims = verifyJwt(token, {
+          issuer: crm.issuer,
+          audience: crm.audience,
+          keys: crm.verifyKeys,
+          ...(options.auth?.now !== undefined ? { now: options.auth.now } : {}),
+        });
+      } catch (err) {
+        throw unauthenticated((err as Error).message);
+      }
+      const sid = claims["sid"];
+      const amr = Array.isArray(claims["amr"]) ? (claims["amr"] as unknown[]) : [];
+      const method = AMR_METHOD[String(amr[0])];
+      if (typeof sid !== "string" || typeof claims.tenant !== "string" || method === undefined || typeof claims["auth_time"] !== "number") {
+        throw unauthenticated("a CRM session token must carry sid, tenant, amr and auth_time");
+      }
+      const client = await options.pool.connect();
+      try {
+        // The tenant comes from the token and only the token: the CRM signed it, and an
+        // `x-tenant-id` header beside it would be a second, unsigned answer to one question.
+        return await resolvePrincipal(client, claims, null, {
+          id: sid,
+          method,
+          authenticatedAt: new Date((claims["auth_time"] as number) * 1000),
+        });
+      } finally {
+        client.release();
+      }
+    }
+
+    const external = options.auth;
+    if (external === undefined) throw unauthenticated("this token was not issued by this CRM");
+
+    const keys =
+      external.jwks instanceof JwksCache
+        ? await external.jwks.get(kid)
+        : external.jwks;
+
+    let claims;
+    try {
+      claims = verifyJwt(token, {
+        issuer: external.issuer,
+        audience: external.audience,
+        keys,
+        ...(external.now !== undefined ? { now: external.now } : {}),
+      });
+    } catch (err) {
+      // The reason is echoed because it is diagnostic, not sensitive: a
+      // client that cannot tell an expired token from a wrong audience will
+      // retry the wrong thing forever.
+      throw unauthenticated((err as Error).message);
+    }
+
+    const header = ctx.headers["x-tenant-id"];
+    const tenantHint = Array.isArray(header) ? (header[0] ?? null) : (header ?? null);
+
+    const client = await options.pool.connect();
+    try {
+      return await resolvePrincipal(client, claims, tenantHint);
+    } finally {
+      client.release();
+    }
+  }
 }
 
 export interface RunningApi {

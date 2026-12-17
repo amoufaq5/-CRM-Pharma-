@@ -66,7 +66,7 @@ describe("classifyRowOutcome", () => {
 
   it("has a reason for every disposition it can return", () => {
     const seen = new Set(
-      ["tenant_deleted", "unauthenticated", "internal", "validation_failed"].map(
+      ["tenant_deleted", "unauthenticated", "internal", "validation_failed", "subscription_blocked"].map(
         (type) => classifyRowOutcome({ ok: false, type }).disposition,
       ),
     );
@@ -102,5 +102,20 @@ describe("classifyTransportOutcome", () => {
   it("does not retry an ordinary 4xx against the batch", () => {
     expect(classifyTransportOutcome({ kind: "status", status: 413 }).disposition).toBe("permanent");
     expect(classifyTransportOutcome({ kind: "status", status: 403 }).disposition).toBe("permanent");
+  });
+});
+
+describe("a subscription refusal (0120)", () => {
+  it("HOLDS a row on either subscription refusal — neither rejected nor retried", () => {
+    for (const type of ["subscription_read_only", "subscription_blocked"]) {
+      expect(classifyRowOutcome({ ok: false, type, error: "paid up?" })).toEqual({ disposition: "hold", reason: "paid up?" });
+    }
+    expect(classifyRowOutcome({ ok: false, type: "subscription_blocked" }).reason).toBe("the company's CRM subscription is not active");
+  });
+
+  it("holds a whole batch answered 402 with either type, and a bare 402 is not taken for one", () => {
+    expect(classifyTransportOutcome({ kind: "status", status: 402, problemKind: "subscription_read_only" }).disposition).toBe("hold");
+    expect(classifyTransportOutcome({ kind: "status", status: 402, problemKind: "subscription_blocked" }).disposition).toBe("hold");
+    expect(classifyTransportOutcome({ kind: "status", status: 402 }).disposition).toBe("permanent");
   });
 });

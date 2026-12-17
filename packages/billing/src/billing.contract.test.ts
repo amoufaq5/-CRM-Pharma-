@@ -1,0 +1,482 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { Pool, PoolClient } from "pg";
+import { withTenantContext } from "@crm/db";
+import {
+  appPool,
+  fixtureApprovers,
+  registerFixtureTenant,
+  TENANT_BILLING as TENANT,
+  TENANT_BILLING_BAND as BAND,
+  TENANT_BILLING_ERP as ERP,
+  TENANT_BILLING_OTHER as OTHER,
+} from "@crm/db/testing";
+
+import { snapshotOf, type BillingSnapshot } from "./access.js";
+import type { BillingConfig } from "./config.js";
+import { FakeStripe, FakeStripeModel } from "./fake-stripe.js";
+import { BandReconciler } from "./reconcile.js";
+import { BillingPortalUnavailableError, BillingService } from "./service.js";
+import { countBillableUsers, readBillingAccount, readTrialStep, recordSnapshot } from "./store.js";
+import { mapSubscription, signStripePayload, StripePriceDirectory } from "./stripe.js";
+import { itemProration, TrialStarter, TRIAL_RETRY_BASE_MS } from "./trial.js";
+
+/**
+ * The CRM's billing against a real Postgres (0120), as `crm_app`, with Stripe replaced by the
+ * in-memory stand-in. Everything here is what the accepted model says and nothing more: the CRM reads
+ * only its own `crm_pharma` line of the company's one subscription, a lapsed company reads for
+ * fourteen days, a new company gets a 30-day trial, and going over the band moves it up at once and
+ * tells the administrators — refusing nobody.
+ */
+
+const SECRET = "whsec_contracttest01";
+const T0 = new Date("2026-12-16T09:00:00.000Z");
+
+describe("CRM billing", () => {
+  let pool: Pool;
+  let client: PoolClient;
+  let now = T0;
+  const clock = (): Date => now;
+  let model: FakeStripeModel;
+  let stripe: FakeStripe;
+
+  const inTenant = <T>(tenant: string, fn: (tx: PoolClient) => Promise<T>): Promise<T> => withTenantContext(client, tenant, fn);
+
+  const config = (over: Partial<BillingConfig> = {}): BillingConfig => ({
+    enabled: true,
+    webhookSecret: SECRET,
+    stripeApiKey: "sk_test_contract0001",
+    stripeApiKeySource: "STRIPE_API_KEY",
+    stripeBaseUrl: null,
+    portalReturnUrl: "https://crm.example/#/admin/billing",
+    ...over,
+  });
+  const service = (over: Partial<BillingConfig> = {}, withStripe = true): BillingService =>
+    new BillingService({ pool, config: config(over), stripe: withStripe ? stripe : null, now: clock });
+
+  /** Active people who can sign in: a subject the CRM did not mint counts while the profile is active. */
+  async function setUsers(tenant: string, n: number): Promise<void> {
+    await inTenant(tenant, async (tx) => {
+      await tx.query("UPDATE crm.rep_profile SET status = 'suspended' WHERE tenant_id = $1 AND subject LIKE 'billing-user-%'", [tenant]);
+      for (let i = 1; i <= n; i += 1) {
+        await tx.query(
+          `INSERT INTO crm.rep_profile (tenant_id, subject, employee_number, display_name, status)
+           VALUES ($1, $2, $2, $2, 'active')
+           ON CONFLICT (tenant_id, subject) DO UPDATE SET status = 'active'`,
+          [tenant, `billing-user-${String(i)}`],
+        );
+      }
+    });
+  }
+  const users = (tenant: string): Promise<number> => inTenant(tenant, (tx) => countBillableUsers(tx));
+
+  async function wipe(tenant: string): Promise<void> {
+    await inTenant(tenant, async (tx) => {
+      await tx.query("DELETE FROM crm.billing_account WHERE tenant_id = $1", [tenant]);
+      await tx.query("DELETE FROM crm.billing_trial_start WHERE tenant_id = $1", [tenant]);
+      await tx.query("DELETE FROM crm.notification WHERE tenant_id = $1 AND kind = 'billing_band_changed'", [tenant]);
+      await tx.query("UPDATE crm.rep_profile SET status = 'suspended' WHERE tenant_id = $1 AND subject LIKE 'billing-user-%'", [tenant]);
+    });
+  }
+
+  /** A company's subscription as Stripe would hold it, with the given lines, recorded as the CRM saw it. */
+  function subscribe(tenant: string, lines: readonly string[], opts: { trialDays?: number | null; metadataKey?: string } = {}): string {
+    const customer = model.createCustomer({ name: tenant, email: null, metadata: { erp_tenant_id: tenant } });
+    const s = model.createSubscription({
+      customer: customer["id"] as string,
+      prices: lines.map((k) => `price_${k}`),
+      trialDays: opts.trialDays ?? null,
+      metadata: { [opts.metadataKey ?? "erp_tenant_id"]: tenant },
+    });
+    return s["id"] as string;
+  }
+  const snapshotFromModel = (tenant: string, subId: string): BillingSnapshot => snapshotOf(tenant, mapSubscription(model.view(subId)), now);
+  const record = (tenant: string, snap: BillingSnapshot) => inTenant(tenant, (tx) => recordSnapshot(tx, snap));
+  const account = (tenant: string) => inTenant(tenant, (tx) => readBillingAccount(tx, tenant));
+  const notices = (tenant: string) =>
+    inTenant(tenant, async (tx) => {
+      const { rows } = await tx.query<{ recipient: string; subject: string; dedup_key: string }>(
+        `SELECT recipient_rep_profile_id::text AS recipient, subject, dedup_key FROM crm.notification
+          WHERE tenant_id = $1 AND kind = 'billing_band_changed' ORDER BY created_at, id`,
+        [tenant],
+      );
+      return rows;
+    });
+
+  beforeAll(async () => {
+    pool = appPool();
+    client = await pool.connect();
+    for (const [t, n] of [
+      [TENANT, "billing — company"],
+      [ERP, "billing — ERP customer"],
+      [BAND, "billing — band"],
+      [OTHER, "billing — bystander"],
+    ] as const) {
+      await registerFixtureTenant(client, t, n);
+    }
+    for (const t of [TENANT, ERP, BAND]) await inTenant(t, (tx) => fixtureApprovers(tx, t, "administrator"));
+  });
+
+  afterAll(async () => {
+    for (const t of [TENANT, ERP, BAND, OTHER]) await wipe(t);
+    client.release();
+    await pool.end();
+  });
+
+  beforeEach(async () => {
+    now = T0;
+    model = new FakeStripeModel(() => Math.floor(now.getTime() / 1000));
+    stripe = new FakeStripe(model);
+    for (const t of [TENANT, ERP, BAND, OTHER]) await wipe(t);
+  });
+
+  describe("the migration", () => {
+    it("puts both tables under forced row-level security, with a disposition each", async () => {
+      const { rows } = await client.query<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+        `SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
+          WHERE relnamespace = 'crm'::regnamespace AND relname IN ('billing_account', 'billing_trial_start') ORDER BY relname`,
+      );
+      expect(rows).toEqual([
+        { relname: "billing_account", relrowsecurity: true, relforcerowsecurity: true },
+        { relname: "billing_trial_start", relrowsecurity: true, relforcerowsecurity: true },
+      ]);
+      const { rows: dispo } = await client.query<{ table_name: string; disposition: string }>(
+        `SELECT table_name, disposition FROM crm.data_disposition WHERE table_name IN ('billing_account', 'billing_trial_start') ORDER BY table_name`,
+      );
+      expect(dispo).toEqual([
+        { table_name: "billing_account", disposition: "erase" },
+        { table_name: "billing_trial_start", disposition: "erase" },
+      ]);
+    });
+
+    it("composes its names onto the shared lists rather than restating them", async () => {
+      const { rows } = await client.query<{ kinds: string[]; jobs: string[] }>(
+        "SELECT crm.notification_kinds() AS kinds, crm.scheduled_jobs() AS jobs",
+      );
+      expect(rows[0]!.kinds).toContain("billing_band_changed");
+      expect(rows[0]!.kinds).toContain("erp_tenant_standing_changed");
+      expect(rows[0]!.jobs).toEqual(expect.arrayContaining(["billing_trial", "billing_reconcile"]));
+    });
+
+    it("refuses a half-recorded line, a cap that disagrees with its band, and a lapse on a healthy status", async () => {
+      const base = { ...snapshotOf(TENANT, mapSubscription(model.view(subscribe(TENANT, ["crossengin_crm_pharma_u10_month"]))), now) };
+      await record(TENANT, base);
+      const attempt = (sql: string) => inTenant(TENANT, (tx) => tx.query(sql, [TENANT]));
+      await expect(attempt("UPDATE crm.billing_account SET crm_band = NULL WHERE tenant_id = $1")).rejects.toThrow(/billing_account_line_is_whole/);
+      await expect(attempt("UPDATE crm.billing_account SET crm_max_users = 11 WHERE tenant_id = $1")).rejects.toThrow(/billing_account_cap_matches_band/);
+      await expect(attempt("UPDATE crm.billing_account SET lapsed_at = now() WHERE tenant_id = $1")).rejects.toThrow(/billing_account_lapse_is_a_lapsed_status/);
+    });
+
+    it("confines a company's billing to that company", async () => {
+      await record(TENANT, snapshotFromModel(TENANT, subscribe(TENANT, ["crossengin_crm_pharma_u10_month"])));
+      expect(await account(TENANT)).not.toBeNull();
+      const leak = await inTenant(OTHER, (tx) => tx.query("SELECT count(*)::int AS n FROM crm.billing_account"));
+      expect(leak.rows[0]).toEqual({ n: 0 });
+    });
+  });
+
+  describe("who is counted", () => {
+    it("counts enabled logins that can sign in, and not a disabled one or a profile with no way in", async () => {
+      const base = await users(TENANT);
+      await setUsers(TENANT, 3);
+      expect(await users(TENANT)).toBe(base + 3);
+      await inTenant(TENANT, (tx) => tx.query("UPDATE crm.rep_profile SET status = 'suspended' WHERE tenant_id = $1 AND subject = 'billing-user-3'", [TENANT]));
+      expect(await users(TENANT)).toBe(base + 2);
+
+      // A profile the CRM minted counts only once it has a password login (or an SSO identity).
+      const minted = await inTenant(TENANT, async (tx) => {
+        const { rows } = await tx.query<{ id: string }>(
+          `INSERT INTO crm.rep_profile (tenant_id, subject, employee_number, display_name, status)
+           VALUES ($1, 'crm:billing-minted', 'BILL-MINT', 'Minted', 'active')
+           ON CONFLICT (tenant_id, subject) DO UPDATE SET status = 'active' RETURNING id`,
+          [TENANT],
+        );
+        return rows[0]!.id;
+      });
+      expect(await users(TENANT)).toBe(base + 2);
+      await inTenant(TENANT, (tx) =>
+        tx.query(`INSERT INTO crm.rep_login (tenant_id, rep_profile_id, email) VALUES ($1, $2, 'minted@billing.test') ON CONFLICT DO NOTHING`, [TENANT, minted]),
+      );
+      expect(await users(TENANT)).toBe(base + 3);
+      await inTenant(TENANT, async (tx) => {
+        await tx.query("DELETE FROM crm.rep_login WHERE tenant_id = $1 AND rep_profile_id = $2", [TENANT, minted]);
+        await tx.query("UPDATE crm.rep_profile SET status = 'suspended' WHERE id = $1", [minted]);
+      });
+    });
+  });
+
+  describe("recording what Stripe says", () => {
+    it("refuses an event older than the row, since Stripe does not promise order", async () => {
+      const sub = subscribe(TENANT, ["crossengin_crm_pharma_u10_month"]);
+      const newer = snapshotFromModel(TENANT, sub);
+      expect(await record(TENANT, newer)).toBe("written");
+      model.setStatus(sub, "past_due");
+      const older = { ...snapshotFromModel(TENANT, sub), observedAt: new Date(now.getTime() - 60_000).toISOString() };
+      expect(await record(TENANT, older)).toBe("older_than_stored");
+      expect((await account(TENANT))?.status).toBe("active");
+    });
+
+    it("keeps the earliest lapse while the company stays lapsed, and clears it when it pays", async () => {
+      const sub = subscribe(TENANT, ["crossengin_crm_pharma_u10_month"]);
+      model.setStatus(sub, "past_due");
+      await record(TENANT, snapshotFromModel(TENANT, sub));
+      const first = (await account(TENANT))!.lapsedAt;
+      now = new Date(T0.getTime() + 3 * 86_400_000);
+      model.setStatus(sub, "unpaid");
+      expect(await record(TENANT, snapshotFromModel(TENANT, sub))).toBe("written");
+      expect((await account(TENANT))!.lapsedAt).toBe(first);
+      model.setStatus(sub, "active");
+      now = new Date(T0.getTime() + 4 * 86_400_000);
+      await record(TENANT, snapshotFromModel(TENANT, sub));
+      expect((await account(TENANT))!.lapsedAt).toBeNull();
+    });
+
+    it("does not read a replaced subscription's cancellation as a lapse of its successor", async () => {
+      const old = subscribe(TENANT, ["crossengin_crm_pharma_u10_month"]);
+      now = new Date(T0.getTime() + 60_000);
+      const current = subscribe(TENANT, ["crossengin_crm_pharma_u25_month"]);
+      await record(TENANT, snapshotFromModel(TENANT, current));
+      model.setStatus(old, "canceled");
+      now = new Date(T0.getTime() + 120_000);
+      expect(await record(TENANT, snapshotFromModel(TENANT, old))).toBe("superseded_subscription");
+      expect(await account(TENANT)).toMatchObject({ stripeSubscriptionId: current, status: "active", lapsedAt: null });
+    });
+  });
+
+  describe("the webhook", () => {
+    it("records a subscription carrying both ERP and CRM lines, and reads only the CRM's", async () => {
+      const sub = subscribe(ERP, ["crossengin_erp_core_u50_month", "crossengin_crm_pharma_u25_month"]);
+      const { payload, signature } = model.event(sub, "customer.subscription.updated", SECRET);
+      const r = await service().ingest(payload, signature);
+      expect(r).toMatchObject({ ok: true, applied: true, tenantId: ERP, status: "active", hasCrmLine: true, record: "written" });
+      expect((await account(ERP))?.crmLine).toMatchObject({ band: "u25", maxUsers: 25, interval: "month" });
+    });
+
+    it("answers a company this CRM does not serve, a disagreement and a bad signature without recording anything", async () => {
+      const stranger = subscribe("c0ffee00-0000-4000-8000-000000000999", ["crossengin_erp_core_u10_month"]);
+      const e1 = model.event(stranger, "customer.subscription.updated", SECRET);
+      expect(await service().ingest(e1.payload, e1.signature)).toEqual({ ok: true, applied: false, why: "not_a_crm_company" });
+
+      const sub = subscribe(TENANT, ["crossengin_crm_pharma_u10_month"]);
+      (model.subscriptions.get(sub)!["metadata"] as Record<string, string>)["crm_tenant_id"] = OTHER;
+      const e2 = model.event(sub, "customer.subscription.updated", SECRET);
+      expect(await service().ingest(e2.payload, e2.signature)).toEqual({ ok: true, applied: false, why: "company_ids_disagree" });
+
+      const e3 = model.event(sub, "customer.subscription.updated", "whsec_someoneelse001");
+      expect(await service().ingest(e3.payload, e3.signature)).toEqual({ ok: false, reason: "signature_mismatch" });
+
+      const invoice = JSON.stringify({ id: "evt_x", type: "invoice.paid", created: 1, data: { object: {} } });
+      expect(await service().ingest(invoice, signStripePayload(invoice, SECRET, now))).toEqual({ ok: true, applied: false, why: "not_a_subscription_event" });
+      expect(await account(TENANT)).toBeNull();
+    });
+
+    it("forgets the cached answer for the company it changes", async () => {
+      const svc = service();
+      const sub = subscribe(TENANT, ["crossengin_crm_pharma_u10_month"]);
+      await record(TENANT, snapshotFromModel(TENANT, sub));
+      expect((await svc.access(TENANT)).access).toBe("full");
+      model.setStatus(sub, "past_due");
+      now = new Date(T0.getTime() + 1000);
+      const e = model.event(sub, "customer.subscription.updated", SECRET);
+      await svc.ingest(e.payload, e.signature);
+      expect(await svc.access(TENANT)).toMatchObject({ access: "read_only", reason: "lapsed_read_only" });
+      now = new Date(T0.getTime() + 15 * 86_400_000);
+      svc.forget(TENANT);
+      expect(await svc.access(TENANT)).toMatchObject({ access: "blocked", reason: "grace_expired" });
+    });
+  });
+
+  describe("the trial", () => {
+    const starter = (withStripe = true) =>
+      new TrialStarter({
+        pool,
+        stripe: withStripe ? stripe : null,
+        prices: withStripe ? new StripePriceDirectory(stripe, [], clock) : null,
+        now: clock,
+      });
+
+    it("gives a new company a 30-day trial of the 10-user band, on one customer and one subscription", async () => {
+      const a = await starter().run(TENANT);
+      expect(a).toMatchObject({ outcome: "started", how: "new_subscription" });
+      expect(model.customers.size).toBe(1);
+      expect(model.subscriptions.size).toBe(1);
+      const sub = [...model.subscriptions.values()][0]!;
+      expect(sub["status"]).toBe("trialing");
+      expect(sub["metadata"]).toEqual({ crm_tenant_id: TENANT, erp_tenant_id: TENANT, tenant_id: TENANT });
+      expect([...model.customers.values()][0]!["metadata"]).toEqual({ crm_tenant_id: TENANT, erp_tenant_id: TENANT });
+      const acct = await account(TENANT);
+      expect(acct).toMatchObject({ status: "trialing", crmLine: { band: "u10", maxUsers: 10, interval: "month" } });
+      expect(acct!.trialEnd).toBe(new Date(T0.getTime() + 30 * 86_400_000).toISOString());
+      expect(await starter().run(TENANT)).toEqual({ outcome: "already_done", status: "started" });
+      expect(model.subscriptions.size).toBe(1);
+    });
+
+    it("adds the CRM line to a company's existing ERP subscription rather than making a second", async () => {
+      const sub = subscribe(ERP, ["crossengin_erp_core_u25_year"]);
+      const a = await starter().run(ERP);
+      expect(a).toMatchObject({ outcome: "started", how: "added_to_subscription", subscriptionId: sub });
+      expect(model.subscriptions.size).toBe(1);
+      expect(model.customers.size).toBe(1);
+      const lookupKeys = mapSubscription(model.view(sub)).items.map((i) => i.lookupKey);
+      // The ERP's interval decides the CRM's: one invoice per period for the company.
+      expect(lookupKeys).toEqual(["crossengin_erp_core_u25_year", "crossengin_crm_pharma_u10_year"]);
+      const add = model.calls.find((c) => c.path === "/v1/subscription_items");
+      expect(add?.params).toMatchObject({ prorationBehavior: "create_prorations" });
+      expect([...model.customers.values()][0]!["metadata"]).toMatchObject({ erp_tenant_id: ERP, crm_tenant_id: ERP });
+      expect((await readTrialStepOf(ERP))?.outcome).toBe("added_to_subscription");
+    });
+
+    it("adds the line to an active monthly subscription unprorated, so it is free until the renewal", async () => {
+      // Stripe trials a subscription, never one item: on a monthly subscription the CRM's free
+      // time is the rest of the period — never more than one month — and it is billed from then.
+      const sub = subscribe(ERP, ["crossengin_erp_core_u10_month"]);
+      const a = await starter().run(ERP);
+      expect(a).toMatchObject({ outcome: "started", how: "added_to_subscription", subscriptionId: sub });
+      const add = model.calls.find((c) => c.path === "/v1/subscription_items");
+      expect(add?.params).toMatchObject({ prorationBehavior: "none" });
+      const end = mapSubscription(model.view(sub)).currentPeriodEnd;
+      expect(a.outcome === "started" ? a.trialEnd : null).toBe(end === null ? null : new Date(end * 1000).toISOString());
+      expect(itemProration("trialing", "year")).toBe("none");
+      expect(itemProration("active", "month")).toBe("none");
+      expect(itemProration("active", "year")).toBe("create_prorations");
+    });
+
+    it("adopts a subscription that already carries the CRM line", async () => {
+      const sub = subscribe(TENANT, ["crossengin_erp_core_u10_month", "crossengin_crm_pharma_u50_month"]);
+      expect(await starter().run(TENANT)).toEqual({ outcome: "adopted", subscriptionId: sub });
+      expect(model.calls.some((c) => c.path === "/v1/subscription_items")).toBe(false);
+      expect((await account(TENANT))?.crmLine?.band).toBe("u50");
+    });
+
+    it("keeps provisioning out of Stripe's availability: a failure is retried with backoff and lands once", async () => {
+      model.reachable = false;
+      const first = await starter().run(TENANT);
+      expect(first).toMatchObject({ outcome: "failed" });
+      let step = await readTrialStepOf(TENANT);
+      expect(step).toMatchObject({ status: "pending", attempts: 1 });
+      expect(step!.lastError).toMatch(/could not be reached/);
+      expect(Date.parse(step!.nextAttemptAt)).toBe(T0.getTime() + TRIAL_RETRY_BASE_MS);
+      // The company is not refused while its line is being made.
+      expect(await service().access(TENANT)).toMatchObject({ access: "full", reason: "provisioning" });
+
+      expect(await starter().run(TENANT)).toMatchObject({ outcome: "not_due" });
+      model.reachable = true;
+      now = new Date(T0.getTime() + TRIAL_RETRY_BASE_MS + 1);
+      expect(await starter().run(TENANT)).toMatchObject({ outcome: "started", how: "new_subscription" });
+      step = await readTrialStepOf(TENANT);
+      expect(step).toMatchObject({ status: "started", attempts: 1, lastError: null });
+      expect(model.customers.size).toBe(1);
+      expect(model.subscriptions.size).toBe(1);
+    });
+
+    it("creates nothing with no Stripe key, and says so without counting it as a failure", async () => {
+      expect(await starter(false).run(TENANT)).toEqual({ outcome: "not_configured" });
+      expect(await readTrialStepOf(TENANT)).toMatchObject({ status: "pending", attempts: 0 });
+      expect(model.calls).toEqual([]);
+    });
+
+    const readTrialStepOf = (tenant: string) => inTenant(tenant, (tx) => readTrialStep(tx, tenant));
+  });
+
+  describe("the band", () => {
+    const reconciler = (withStripe = true, downgradeLeadMs?: number) =>
+      new BandReconciler({
+        pool,
+        stripe: withStripe ? stripe : null,
+        prices: withStripe ? new StripePriceDirectory(stripe, [], clock) : null,
+        now: clock,
+        ...(downgradeLeadMs !== undefined ? { downgradeLeadMs } : {}),
+      });
+
+    /** A company on u10 with exactly `n` counted users (the two fixture administrators included). */
+    async function companyWith(n: number, status: "active" | "trialing" = "active", band = "u10"): Promise<string> {
+      const sub = subscribe(BAND, ["crossengin_erp_core_u10_month", `crossengin_crm_pharma_${band}_month`], { trialDays: status === "trialing" ? 30 : null });
+      await record(BAND, snapshotFromModel(BAND, sub));
+      await setUsers(BAND, 0);
+      const fixed = await users(BAND);
+      await setUsers(BAND, n - fixed);
+      expect(await users(BAND)).toBe(n);
+      return sub;
+    }
+
+    it("leaves a company within its band alone", async () => {
+      await companyWith(10);
+      expect(await reconciler().reconcile(BAND)).toMatchObject({ outcome: "within_band", users: 10, band: "u10", target: "u10" });
+      expect(model.calls.some((c) => c.path.startsWith("/v1/subscription_items/"))).toBe(false);
+    });
+
+    it("moves the line up at once, prorated, when the eleventh login is enabled — and tells each administrator once", async () => {
+      const sub = await companyWith(11);
+      const r = await reconciler().reconcile(BAND);
+      expect(r).toMatchObject({ outcome: "moved_up", users: 11, band: "u10", target: "u25", notified: 2 });
+      const move = model.calls.find((c) => c.path.startsWith("/v1/subscription_items/"));
+      expect(move?.params).toMatchObject({ priceId: "price_crossengin_crm_pharma_u25_month", prorationBehavior: "always_invoice" });
+      expect(mapSubscription(model.view(sub)).items.map((i) => i.lookupKey)).toEqual(["crossengin_erp_core_u10_month", "crossengin_crm_pharma_u25_month"]);
+      // Read back at once, so the next count is against the new band without waiting for a webhook.
+      expect((await account(BAND))?.crmLine).toMatchObject({ band: "u25", maxUsers: 25 });
+      const sent = await notices(BAND);
+      expect(sent).toHaveLength(2);
+      expect(sent[0]!.subject).toBe("The CRM plan moved up to the 25-user band");
+      // A second pass is within the new band and raises nothing.
+      expect(await reconciler().reconcile(BAND)).toMatchObject({ outcome: "within_band", band: "u25" });
+      expect(await notices(BAND)).toHaveLength(2);
+    });
+
+    it("refuses nobody during a trial: the company is told, and the line moves at conversion", async () => {
+      await companyWith(12, "trialing");
+      expect(await reconciler().reconcile(BAND)).toMatchObject({ outcome: "over_trial_cap", notified: 2 });
+      expect(model.calls.some((c) => c.path.startsWith("/v1/subscription_items/"))).toBe(false);
+      expect((await reconciler().reconcile(BAND)).notified).toBe(0);
+    });
+
+    it("moves nothing with no Stripe key, and tells the administrators why", async () => {
+      await companyWith(11);
+      expect(await reconciler(false).reconcile(BAND)).toMatchObject({ outcome: "move_up_not_configured", notified: 2 });
+      expect(model.calls).toEqual([]);
+    });
+
+    it("waits for renewal to move down, then moves the next period's price without proration", async () => {
+      const sub = await companyWith(5, "active", "u25");
+      expect(await reconciler().reconcile(BAND)).toMatchObject({ outcome: "downgrade_waits", band: "u25", target: "u10" });
+      const periodEnd = Number(model.subscriptions.get(sub)!["current_period_end"]) * 1000;
+      now = new Date(periodEnd - 3_600_000);
+      expect(await reconciler().reconcile(BAND)).toMatchObject({ outcome: "moved_down", target: "u10" });
+      const move = model.calls.find((c) => c.path.startsWith("/v1/subscription_items/"));
+      expect(move?.params).toMatchObject({ priceId: "price_crossengin_crm_pharma_u10_month", prorationBehavior: "none" });
+    });
+
+    it("does not move a lapsed company, which owes money first", async () => {
+      const sub = await companyWith(11);
+      model.setStatus(sub, "past_due");
+      now = new Date(T0.getTime() + 1000);
+      await record(BAND, snapshotFromModel(BAND, sub));
+      expect(await reconciler().reconcile(BAND)).toMatchObject({ outcome: "lapsed_not_moved" });
+    });
+  });
+
+  describe("the summary and the portal", () => {
+    it("tells an administrator the plan, the band, the count against the cap and the trial end", async () => {
+      await new TrialStarter({ pool, stripe, prices: new StripePriceDirectory(stripe, [], clock), now: clock }).run(TENANT);
+      const s = await service().summary(TENANT);
+      expect(s).toMatchObject({
+        configured: true,
+        access: "full",
+        reason: "subscribed",
+        status: "trialing",
+        plan: { module: "crm_pharma", band: "u10", interval: "month", maxUsers: 10, monthlyUsd: 199 },
+        trialEnd: new Date(T0.getTime() + 30 * 86_400_000).toISOString(),
+        portalAvailable: true,
+        stripeConfigured: true,
+      });
+      expect(s.users).toBe(await users(TENANT));
+    });
+
+    it("opens the billing portal for the company's customer, and refuses by name when it cannot", async () => {
+      await new TrialStarter({ pool, stripe, prices: new StripePriceDirectory(stripe, [], clock), now: clock }).run(TENANT);
+      const customer = [...model.customers.keys()][0]!;
+      expect((await service().portal(TENANT)).url).toContain(customer);
+      await expect(service({ portalReturnUrl: null }).portal(TENANT)).rejects.toThrow(BillingPortalUnavailableError);
+      await expect(service({}, false).portal(TENANT)).rejects.toThrow(/no Stripe key/);
+      await expect(service().portal(OTHER)).rejects.toThrow(/no Stripe customer yet/);
+    });
+  });
+});

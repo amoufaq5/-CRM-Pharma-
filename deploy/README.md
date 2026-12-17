@@ -658,6 +658,59 @@ a key it cannot read refuses its boot rather than sending unsigned.
 suppression list. `ChannelSender` is the seam and the two mail senders are two instances of one
 class over one relay config, so a third channel is a class and not a redesign.
 
+## Billing: the CRM's own module of the subscription
+
+The CRM bills its own module — `crm_pharma` — of CrossEngin's subscription model (docs/ADR-0010).
+One Stripe customer and one Stripe subscription per company, one item per module, the same Stripe
+catalog the ERP's `operate-server stripe-catalog` creates (lookup keys
+`crossengin_crm_pharma_<band>_<month|year>`). The CRM reads ONLY the `crm_pharma` item and counts
+ONLY its own users.
+
+**Off by default, and off is today's behaviour**: no company is gated, counted or billed, there is
+no webhook route, and both processes say so at boot (`"type":"billing"`). To turn it on, in
+`deploy/.env` (environment only — never argv, never a file in the image):
+
+| Variable | |
+|---|---|
+| `CRM_BILLING=on` | the switch. Anything but `on`/`off` refuses the boot. |
+| `CRM_STRIPE_WEBHOOK_SECRET` | the signing secret (`whsec_…`) of **the CRM's own webhook endpoint** in Stripe. Required when on; without it the api and the scheduler refuse to start. |
+| `CRM_STRIPE_API_KEY` | a Stripe key for the CRM. A **restricted** key is the recommendation, with write access to Customers, Subscriptions and Billing portal and read access to Prices. |
+| `STRIPE_API_KEY` | the deployment's shared key, used only when `CRM_STRIPE_API_KEY` is unset. |
+| `CRM_BILLING_PORTAL_RETURN_URL` | where Stripe's billing portal sends an administrator back to, e.g. `https://$DOMAIN/#/admin/billing`. Without it the portal link is not offered. |
+| `STRIPE_API_BASE_URL` | development only: a Stripe stand-in, https or http on loopback. |
+
+**The webhook endpoint.** In Stripe's dashboard (Developers → Webhooks), add an endpoint
+`https://$DOMAIN/v1/billing/stripe/webhook` — a SECOND endpoint beside the ERP's, with its own
+signing secret — for the events `customer.subscription.created`, `.updated`, `.deleted`,
+`.paused`, `.resumed` and `.trial_will_end`. Stripe sends each event to both; each product reads
+its own line. An event for a company this CRM does not serve is answered 200 and ignored.
+
+**What the company gets.** `trialing` and `active` allow everything. `past_due`, `canceled` and
+`unpaid` are read-only for 14 days from the lapse (writes answer `402 subscription-read-only`,
+reads still work), then blocked (`402 subscription-blocked`). The billing routes, sign-in and
+sign-out, `/v1/me`, device registration and the notification inbox stay reachable throughout. The
+field app shows a banner in English and Arabic and holds its queued writes on the phone — nothing
+is rejected — and sends them the moment the subscription is active again.
+
+**New companies.** The scheduler's `billing_trial` job gives each company a `crm_pharma` line the
+first time it sees it: a 30-day trial at the 10-user band on a new customer and subscription, or the
+item added to the company's existing (ERP) subscription. Provisioning (`INSERT INTO crm.tenant`)
+never waits on Stripe: if Stripe is unreachable the job retries every minute, backing off to
+hourly, and the company keeps full access meanwhile. `GET /v1/admin/billing` shows the step and its
+last error.
+
+**Users and bands.** A user is an enabled CRM login (rep, manager or administrator) that can sign
+in; a disabled login and the CRM's ERP connection are not counted. Enabling a login over the band
+moves the line up at once, prorated and invoiced now, and tells the company's administrators once;
+nobody is refused. Under the band, the move waits for renewal. Over 200 users is quoted: the
+administrators are told and nothing is moved. With no Stripe key, nothing is called and the
+situation is logged and notified instead. `billing_reconcile` repeats the count hourly.
+
+**Upgrading an existing deployment**: migration 0120 adds the tables; nothing changes until
+`CRM_BILLING=on`. On the first scheduler tick after turning it on, every active company gets its
+trial step — a company whose ERP subscription is active has the CRM line added to it (see
+docs/ADR-0010 for how that line is billed).
+
 ## Operating it
 
 **Logs** are one JSON object per line on stdout from all three processes, ready

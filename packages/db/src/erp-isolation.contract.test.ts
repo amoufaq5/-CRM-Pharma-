@@ -105,12 +105,21 @@ describe("the CRM's ERP isolation rule", () => {
     // key, and the token can authorise nothing but sending a push. It is listed by name rather
     // than the pattern being loosened, and pinned below to Google's host, so a second bearer
     // aimed anywhere else still fails here.
-    expect(bearer.sort()).toEqual(["packages/acl/src/client.ts", "packages/device/src/fcm.ts"]);
+    //
+    // AND A THIRD, also not an ERP credential (0120, docs/ADR-0010): billing presents the
+    // deployment's Stripe key to Stripe. Pinned to Stripe's host the same way, and to the two
+    // variables the key may come from, so a bearer aimed at the ERP from this module still fails.
+    expect(bearer.sort()).toEqual(["packages/acl/src/client.ts", "packages/billing/src/stripe.ts", "packages/device/src/fcm.ts"]);
     const fcm = all.find((s) => s.file === "packages/device/src/fcm.ts");
     expect(fcm?.text, "the push sender's bearer must go to Google and nowhere else").toContain(
       "https://fcm.googleapis.com",
     );
     expect(code(fcm?.text ?? "")).not.toMatch(/\bErpClient\b|ERP_AGENT_KEYS|\bERP_TOKEN\b/);
+    const stripe = all.find((s) => s.file === "packages/billing/src/stripe.ts");
+    expect(stripe?.text, "the billing bearer must default to Stripe and nowhere else").toContain('"https://api.stripe.com"');
+    expect(code(stripe?.text ?? "")).not.toMatch(/\bErpClient\b|ERP_AGENT_KEYS|\bERP_TOKEN\b|ERP_BASE_URL/);
+    const billingConfig = all.find((s) => s.file === "packages/billing/src/config.ts");
+    expect(code(billingConfig?.text ?? "")).not.toMatch(/ERP_AGENT_KEYS|\bERP_TOKEN\b|ERP_BASE_URL/);
   });
 
   /** The compose service blocks, by name, as text: enough for `environment:` keys. */

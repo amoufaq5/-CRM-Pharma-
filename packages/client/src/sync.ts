@@ -137,6 +137,12 @@ export interface SyncReport {
   readonly retrying: readonly string[];
   readonly stopped: { readonly reason: string } | null;
   readonly reauthenticate: boolean;
+  /**
+   * The company's CRM subscription refused the writes (0120): every pending row is kept, with its
+   * attempt count, and waits. Not an error a rep can fix; the app shows the billing banner and
+   * revives the queue the moment the subscription is active again.
+   */
+  readonly held: { readonly reason: string } | null;
   /** Rows still pending after this call — not an error, just how much is left. */
   readonly remaining: number;
   /**
@@ -401,6 +407,7 @@ export async function syncOnce(deps: SyncDeps): Promise<SyncReport> {
   const retrying: string[] = [];
   let stopped: { reason: string } | null = null;
   let reauthenticate = false;
+  let billingHold: { reason: string } | null = null;
   let batches = 0;
 
   let entries = await deps.store.readOutbox();
@@ -494,9 +501,14 @@ export async function syncOnce(deps: SyncDeps): Promise<SyncReport> {
       // burning the queue's attempt counts against an expired token is how a session
       // refresh turns into a backed-off queue that looks broken.
       if (applied.reauthenticate) break;
+      // Every further write draws the same answer until the company pays.
+      if (applied.held !== null) {
+        billingHold = applied.held;
+        break;
+      }
       if (applied.accepted.length === 0 && applied.rejected.length === 0 && applied.retrying.length === 0) break;
     }
-    if (stopped !== null || reauthenticate) break;
+    if (stopped !== null || reauthenticate || billingHold !== null) break;
   }
 
   // Counted from the final queue, so "remaining" is what is left to SEND and the held
@@ -511,6 +523,7 @@ export async function syncOnce(deps: SyncDeps): Promise<SyncReport> {
     retrying,
     stopped,
     reauthenticate,
+    held: billingHold,
     remaining: mine.filter((e: OutboxEntry) => e.state === "pending").length,
     heldForOthers: held.filter((e: OutboxEntry) => e.state === "pending").length,
   };

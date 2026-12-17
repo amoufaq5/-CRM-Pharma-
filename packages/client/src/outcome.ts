@@ -18,7 +18,7 @@
  *   - `signature_mismatch` — "re-sending the same bytes can never work". Permanent.
  */
 
-export const DISPOSITIONS = ["accepted", "retry", "permanent", "reauthenticate", "stop"] as const;
+export const DISPOSITIONS = ["accepted", "retry", "permanent", "reauthenticate", "stop", "hold"] as const;
 export type Disposition = (typeof DISPOSITIONS)[number];
 
 /**
@@ -51,6 +51,17 @@ const PERMANENT = new Set([
   "unsupported_media_type",
   "payload_too_large",
 ]);
+
+/**
+ * HELD, NOT REFUSED (0120, docs/ADR-0010): the company's CRM subscription has lapsed or stopped.
+ * The row is fine and so is the rep; what refuses it is the company's billing, which an
+ * administrator can put right in minutes — so the row keeps its place and its attempt count, the
+ * queue stops sending, and every pending row waits until the subscription is active again. Neither
+ * of the lazy readings is acceptable here: `permanent` would ask a rep to re-enter a day of calls
+ * because an invoice was late, and `retry` would back the whole queue off for half an hour on an
+ * answer that is identical until somebody pays.
+ */
+export const HOLD = new Set(["subscription_read_only", "subscription_blocked"]);
 
 export interface RowOutcome {
   readonly disposition: Disposition;
@@ -86,6 +97,9 @@ export function classifyRowOutcome(row: {
   }
   if (kind === "unauthenticated") {
     return { disposition: "reauthenticate", reason: detail === "" ? "the session expired" : detail };
+  }
+  if (HOLD.has(kind)) {
+    return { disposition: "hold", reason: detail === "" ? "the company's CRM subscription is not active" : detail };
   }
   if (TRANSIENT.has(kind)) {
     return { disposition: "retry", reason: detail === "" ? `${kind}, retrying` : detail };
@@ -125,6 +139,9 @@ export function classifyTransportOutcome(outcome:
   }
   if (status === 401) {
     return { disposition: "reauthenticate", reason: detail === "" ? "the session expired" : detail };
+  }
+  if (HOLD.has(kind)) {
+    return { disposition: "hold", reason: detail === "" ? "the company's CRM subscription is not active" : detail };
   }
   // 408 and 429 are "ask again", and 5xx is the server's problem rather than the body's.
   if (status === 408 || status === 429 || status >= 500) {

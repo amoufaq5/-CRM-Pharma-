@@ -22,6 +22,7 @@ import {
 } from "@crm/notify";
 import { OutboxRelay, checkErpConnection, summariseErpConnection, type RelayEvent } from "@crm/relay";
 import { SnapshotRefresher } from "@crm/sync";
+import { BillingService, billingConfigFromEnv, formatBillingBootLine } from "@crm/billing";
 
 import { Scheduler, type SchedulerEvent } from "../scheduler.js";
 import { activeTenants } from "../store.js";
@@ -339,6 +340,12 @@ async function main(): Promise<void> {
   }
 
   const push = buildPush(pool);
+  // 0120 (docs/ADR-0010): the CRM's billing of its own module, from the environment only. Said at
+  // boot either way; a configuration that is on and cannot work refuses here, not at the first tick.
+  const billingConfig = billingConfigFromEnv(process.env);
+  const billingBoot = formatBillingBootLine(billingConfig);
+  console.log(JSON.stringify({ ts: new Date().toISOString(), type: "billing", level: billingBoot.level, detail: billingBoot.line }));
+  const billing = billingConfig.enabled ? new BillingService({ pool, config: billingConfig }) : undefined;
   const workerId = `${process.env["HOSTNAME"] ?? "local"}-${process.pid}`;
   const erpProbeTiming = erpProbeTimingFromEnv();
   const scheduler = new Scheduler({
@@ -358,6 +365,7 @@ async function main(): Promise<void> {
         await checkErpConnection({ pool, client, invalidate: (t) => built.credential.invalidate(t), ...erpProbeTiming }, tenantId),
       ),
     refresher: new SnapshotRefresher({ pool, client }),
+    ...(billing !== undefined ? { billing } : {}),
     // ADR-0005: the issue poll reads the ERP's stock movements at each rep's location.
     stockMovements: erpStockMovementReader(client),
     // Both senders read each endpoint's secret from the environment by name, so nothing

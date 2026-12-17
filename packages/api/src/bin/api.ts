@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Pool } from "pg";
+import { BillingService, billingConfigFromEnv, formatBillingBootLine } from "@crm/billing";
 import { corsPolicyFromEnv } from "../cors.js";
 import { signInDepsFromEnv } from "../handlers/signin.js";
 import { JwksCache } from "../jwt.js";
@@ -29,6 +30,12 @@ async function main(): Promise<void> {
   // secret refuses the boot here rather than serving sessions anybody could forge.
   const signIn = signInDepsFromEnv(pool, process.env);
 
+  // 0120 (docs/ADR-0010): the CRM bills its own module when CRM_BILLING=on. Read before anything
+  // listens, so a configuration that cannot work (no webhook secret, a key that is not a Stripe
+  // key) refuses the boot rather than serving companies it cannot judge.
+  const billingConfig = billingConfigFromEnv(process.env);
+  const billing = billingConfig.enabled ? new BillingService({ pool, config: billingConfig }) : undefined;
+
   // The external IdP stays optional ONLY when the CRM signs reps in itself: with neither, no
   // request could ever authenticate, which is a deployment that looks up and serves nothing.
   const oidcIssuer = process.env["OIDC_ISSUER"];
@@ -53,6 +60,8 @@ async function main(): Promise<void> {
     port: Number(process.env["PORT"] ?? "8080"),
     ...(auth !== undefined ? { auth } : {}),
     ...(signIn !== null ? { signIn } : {}),
+    ...(billing !== undefined ? { billing } : {}),
+    onBillingLog: (level, line) => console.log(JSON.stringify({ ts: new Date().toISOString(), type: "billing", level, detail: line })),
     // One JSON object per line, matching the scheduler. The ERP has no
     // structured logger (report R11), so this is ours to provide.
     onError: (err, ctx) =>
@@ -84,6 +93,10 @@ async function main(): Promise<void> {
       externalIdp: auth?.issuer ?? null,
     }),
   );
+
+  // Said either way: "billing off" and "billing on with no Stripe key" are both choices to see.
+  const billingBoot = formatBillingBootLine(billingConfig);
+  console.log(JSON.stringify({ ts: new Date().toISOString(), type: "billing", level: billingBoot.level, detail: billingBoot.line }));
 
   let shuttingDown = false;
   const shutdown = (signal: string): void => {

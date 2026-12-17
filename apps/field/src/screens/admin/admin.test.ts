@@ -74,6 +74,7 @@ describe("the administration hub", () => {
     expect(paths).toContain("/admin/notify-addresses");
     expect(paths).toContain("/erp/deaths");
     expect(paths).toContain("/admin/integrity");
+    expect(paths).toContain("/admin/billing");
   });
 });
 

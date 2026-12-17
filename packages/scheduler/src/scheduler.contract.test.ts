@@ -5,6 +5,8 @@ import type { OutboxRelay } from "@crm/relay";
 import type { NotificationDispatcher } from "@crm/notify";
 import type { SnapshotRefresher } from "@crm/sync";
 
+import { BillingService } from "@crm/billing";
+import { FakeStripe, FakeStripeModel } from "@crm/billing/testing";
 import { Scheduler, type SchedulerEvent } from "./scheduler.js";
 import { claimDueJobs, ensureJobs, jobHealth, recordResult } from "./store.js";
 import { DEFAULT_PLATFORM_INTERVALS_MS, JOB_NAMES, PLATFORM_JOB_NAMES } from "./jobs.js";
@@ -681,6 +683,45 @@ describe("scheduler against a real database", () => {
     const { refresher } = stubRefresher();
     await new Scheduler({ pool: p, relay, refresher, random: () => 0.5 }).tick();
     expect(calls).toEqual([OTHER]);
+  });
+
+  it("runs the two billing jobs only when billing is on, on the tick's own client (0120)", async () => {
+    await scheduler().tick();
+    const due = (): Promise<unknown> =>
+      withTenantContext(admin, TENANT, (tx) =>
+        tx.query("UPDATE crm.scheduled_job SET next_run_at = now() - interval '1 minute' WHERE tenant_id = $1 AND job LIKE 'billing_%'", [TENANT]),
+      );
+    const detail = (events: SchedulerEvent[], job: string): string =>
+      (events.find((e) => e.type === "job_ok" && e.job === job && e.tenantId === TENANT) as { detail: string } | undefined)?.detail ?? "(not run)";
+
+    await due();
+    const off: SchedulerEvent[] = [];
+    const { relay } = stubRelay();
+    const { refresher } = stubRefresher();
+    await new Scheduler({ pool: p, relay, refresher, random: () => 0.5, onEvent: (e) => off.push(e) }).tick();
+    expect(detail(off, "billing_trial")).toBe("off: CRM_BILLING is not on");
+    expect(detail(off, "billing_reconcile")).toBe("off: CRM_BILLING is not on");
+
+    // On: a new company's trial is created in Stripe and recorded, and the count is taken.
+    await due();
+    const model = new FakeStripeModel();
+    const billing = new BillingService({
+      pool: p,
+      config: { enabled: true, webhookSecret: "whsec_schedulertest", stripeApiKey: "sk_test_schedulertest", stripeApiKeySource: "STRIPE_API_KEY", stripeBaseUrl: null, portalReturnUrl: null },
+      stripe: new FakeStripe(model),
+    });
+    const on: SchedulerEvent[] = [];
+    try {
+      await new Scheduler({ pool: p, relay, refresher, billing, random: () => 0.5, onEvent: (e) => on.push(e) }).tick();
+      expect(detail(on, "billing_trial")).toContain("CRM line started (new_subscription)");
+      expect(model.subscriptions.size).toBe(1);
+      expect(detail(on, "billing_reconcile")).toMatch(/^(within_band|no_subscription) users=\d+/);
+    } finally {
+      await withTenantContext(admin, TENANT, async (tx) => {
+        await tx.query("DELETE FROM crm.billing_account WHERE tenant_id = $1", [TENANT]);
+        await tx.query("DELETE FROM crm.billing_trial_start WHERE tenant_id = $1", [TENANT]);
+      });
+    }
   });
 
   it("skips a disabled JOB while still running the tenant's others", async () => {

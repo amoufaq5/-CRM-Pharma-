@@ -38,6 +38,9 @@
       "path": "./packages/signin"
     },
     {
+      "path": "./packages/billing"
+    },
+    {
       "path": "./packages/api"
     },
     {

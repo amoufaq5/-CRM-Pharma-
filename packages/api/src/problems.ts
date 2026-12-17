@@ -53,6 +53,12 @@ export const PROBLEM_TYPES = {
   payload_too_large: "payload-too-large",
   internal: "internal",
   upstream_unavailable: "upstream-unavailable",
+  // ---- 0120: the CRM bills its own module (docs/ADR-0010). Two types and not one, because a
+  // client acts on them differently: a lapsed company still READS for fourteen days, so the field
+  // app keeps its screens and holds its queued writes, where a blocked one can do neither and the
+  // app says so. Neither is `forbidden`, whose remedy is "ask an administrator for a role".
+  subscription_read_only: "subscription-read-only",
+  subscription_blocked: "subscription-blocked",
 } as const;
 export type ProblemKind = keyof typeof PROBLEM_TYPES;
 
@@ -92,6 +98,10 @@ const STATUS: Readonly<Record<ProblemKind, number>> = {
   payload_too_large: 413,
   internal: 500,
   upstream_unavailable: 503,
+  // 402 Payment Required: the request is fine and the caller is who they say; what refuses it is
+  // the company's subscription, which is exactly the condition the status names.
+  subscription_read_only: 402,
+  subscription_blocked: 402,
 };
 
 const TITLE: Readonly<Record<ProblemKind, string>> = {
@@ -116,6 +126,8 @@ const TITLE: Readonly<Record<ProblemKind, string>> = {
   payload_too_large: "Payload too large",
   internal: "Internal error",
   upstream_unavailable: "Upstream unavailable",
+  subscription_read_only: "Subscription lapsed: the CRM is read-only",
+  subscription_blocked: "Subscription inactive: the CRM is blocked",
 };
 
 export interface ProblemBody {
@@ -127,6 +139,17 @@ export interface ProblemBody {
   readonly correlationId?: string;
   /** Per-field messages, for a 422 a form can render inline. */
   readonly errors?: Readonly<Record<string, string>>;
+  /**
+   * The company's billing standing, on the two subscription refusals only (0120): what the access
+   * rule decided, why, and — for a lapsed company — when reads stop. A client renders its banner
+   * from this rather than from prose.
+   */
+  readonly billing?: {
+    readonly access: "read_only" | "blocked";
+    readonly reason: string;
+    readonly status: string | null;
+    readonly graceEndsAt: string | null;
+  };
 }
 
 export class ApiError extends Error {
@@ -134,6 +157,7 @@ export class ApiError extends Error {
     readonly kind: ProblemKind,
     readonly detail?: string,
     readonly errors?: Readonly<Record<string, string>>,
+    readonly billing?: ProblemBody["billing"],
   ) {
     super(detail ?? TITLE[kind]);
     this.name = "ApiError";
@@ -151,6 +175,7 @@ export class ApiError extends Error {
       ...(this.detail !== undefined ? { detail: this.detail } : {}),
       ...(correlationId !== undefined ? { correlationId } : {}),
       ...(this.errors !== undefined ? { errors: this.errors } : {}),
+      ...(this.billing !== undefined ? { billing: this.billing } : {}),
     };
   }
 }
@@ -540,6 +565,15 @@ export function toProblem(err: unknown): ApiError {
       return new ApiError("not_found", message);
     case "ErpError":
       return new ApiError("upstream_unavailable", "the ERP could not be reached");
+    // 0120, @crm/billing. Stripe unreachable or refusing is an upstream condition; a signed event
+    // whose subscription is not one is a malformed request; a portal that cannot be opened (no key,
+    // no return URL, no customer yet) is a state the deployment or the company is in.
+    case "StripeRequestError":
+      return new ApiError("upstream_unavailable", "Stripe could not be reached or refused the request");
+    case "StripeShapeError":
+      return new ApiError("validation_failed", message);
+    case "BillingPortalUnavailableError":
+      return new ApiError("conflict", message);
     default:
       return new ApiError("internal", "an unexpected error occurred");
   }

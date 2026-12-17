@@ -93,6 +93,11 @@ export const PUSH_TITLES: Readonly<Record<NotificationKind, Readonly<Record<Push
     en: "The ERP connection changed",
     ar: "تغيّرت حالة الاتصال بنظام تخطيط الموارد",
   },
+  // 0120 (docs/ADR-0010): to administrators, once per band the CRM plan reaches.
+  billing_band_changed: {
+    en: "The CRM plan changed",
+    ar: "تغيّرت خطة اشتراك نظام إدارة العملاء",
+  },
 };
 
 const GENERIC: Readonly<Record<PushLocale, string>> = {
