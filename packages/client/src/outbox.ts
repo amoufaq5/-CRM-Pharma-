@@ -904,6 +904,20 @@ export function rejectOrphanedDependents(
   return { entries: next, refused };
 }
 
+/**
+ * How long a row held by the company's billing waits before it is offered again (0120). Flat, not
+ * backed off: the answer cannot change until somebody pays, and when they do the app revives the
+ * queue at once from the billing status rather than waiting this out.
+ */
+export const BILLING_HOLD_MS = 5 * 60 * 1000;
+
+/** Every pending row waits at least until `until`; nothing else about it changes. */
+function holdPending(entries: readonly OutboxEntry[], until: number, reason: string): readonly OutboxEntry[] {
+  return entries.map((e) =>
+    e.state === "pending" && e.nextAttemptAt < until ? { ...e, nextAttemptAt: until, lastReason: reason } : e,
+  );
+}
+
 export interface ApplyResult {
   readonly entries: readonly OutboxEntry[];
   readonly accepted: readonly string[];
@@ -912,6 +926,11 @@ export interface ApplyResult {
   /** Set when the tenant is gone: every pending row is blocked and sending must stop. */
   readonly stopped: { readonly reason: string } | null;
   readonly reauthenticate: boolean;
+  /**
+   * Set when the company's subscription refused the write (0120): nothing was rejected, nothing
+   * counted an attempt, and every pending row now waits — the queue is held, not condemned.
+   */
+  readonly held: { readonly reason: string } | null;
 }
 
 /**
@@ -938,6 +957,7 @@ export function applySyncResults(
   const retrying: string[] = [];
   let stopped: { reason: string } | null = null;
   let reauthenticate = false;
+  let held: { reason: string } | null = null;
 
   const next: OutboxEntry[] = [];
   for (const entry of entries) {
@@ -976,6 +996,11 @@ export function applySyncResults(
         stopped = { reason: outcome.reason };
         next.push({ ...entry, state: "blocked", attempts, lastReason: outcome.reason });
         continue;
+      case "hold":
+        // Like a 401, the row is innocent and keeps its attempt count.
+        held = { reason: outcome.reason };
+        next.push({ ...entry, nextAttemptAt: now + BILLING_HOLD_MS, lastReason: outcome.reason, ...(result.type !== undefined ? { lastType: result.type } : {}) });
+        continue;
     }
   }
 
@@ -988,8 +1013,11 @@ export function applySyncResults(
       : next.map((e) =>
           e.state === "pending" ? { ...e, state: "blocked" as const, lastReason: stopped?.reason ?? "tenant deleted" } : e,
         );
+  // A held company holds the whole queue: every other row is going to the same refusal.
+  const heldReason = (held as { reason: string } | null)?.reason;
+  const finalEntries = stopped === null && heldReason !== undefined ? holdPending(entriesOut, now + BILLING_HOLD_MS, heldReason) : entriesOut;
 
-  return { entries: entriesOut, accepted, rejected, retrying, stopped, reauthenticate };
+  return { entries: finalEntries, accepted, rejected, retrying, stopped, reauthenticate, held: stopped === null ? held : null };
 }
 
 /** A whole-batch failure: nobody is accepted, nobody is rejected, everyone waits. */
@@ -1020,17 +1048,26 @@ export function applyBatchFailure(
     if (outcome.disposition === "reauthenticate") {
       return { ...entry, lastReason: outcome.reason };
     }
+    if (outcome.disposition === "hold") {
+      return { ...entry, nextAttemptAt: now + BILLING_HOLD_MS, lastReason: outcome.reason };
+    }
     retrying.push(entry.id);
     return { ...entry, attempts, nextAttemptAt: now + backoffMs(attempts, policy, random), lastReason: outcome.reason };
   });
 
   return {
-    entries: outcome.disposition === "stop" ? next.map((e) => (e.state === "pending" ? { ...e, state: "blocked" as const, lastReason: outcome.reason } : e)) : next,
+    entries:
+      outcome.disposition === "stop"
+        ? next.map((e) => (e.state === "pending" ? { ...e, state: "blocked" as const, lastReason: outcome.reason } : e))
+        : outcome.disposition === "hold"
+          ? holdPending(next, now + BILLING_HOLD_MS, outcome.reason)
+          : next,
     accepted: [],
     rejected,
     retrying,
     stopped: outcome.disposition === "stop" ? { reason: outcome.reason } : null,
     reauthenticate: outcome.disposition === "reauthenticate",
+    held: outcome.disposition === "hold" ? { reason: outcome.reason } : null,
   };
 }
 

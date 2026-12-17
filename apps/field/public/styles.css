@@ -178,6 +178,7 @@ fieldset.products legend { color: var(--muted); font-size: .85rem; padding-inlin
 .meter .big { font-size: 1.6rem; font-weight: 700; color: var(--accent); }
 .meter .meta { color: var(--muted); font-size: .8rem; }
 progress.today-progress { inline-size: 100%; block-size: .6rem; accent-color: var(--accent); }
+progress.billing-meter { inline-size: 100%; block-size: .6rem; accent-color: var(--accent); }
 .today-line { margin-block: .35rem; }
 #visit-record [data-mode-only][hidden] { display: none; }
 /* ---- team, inbox and administration ---------------------------------------

@@ -92,6 +92,9 @@ importers:
       '@crm/acl':
         specifier: workspace:*
         version: link:../acl
+      '@crm/billing':
+        specifier: workspace:*
+        version: link:../billing
       '@crm/callplan':
         specifier: workspace:*
         version: link:../callplan
@@ -143,6 +146,18 @@ importers:
       zod:
         specifier: ^3.24.0
         version: 3.25.76
+
+  packages/billing:
+    dependencies:
+      '@crm/db':
+        specifier: workspace:*
+        version: link:../db
+      '@crm/notify':
+        specifier: workspace:*
+        version: link:../notify
+      pg:
+        specifier: ^8.13.0
+        version: 8.23.0
 
   packages/callplan:
     dependencies:
@@ -275,6 +290,9 @@ importers:
       '@crm/acl':
         specifier: workspace:*
         version: link:../acl
+      '@crm/billing':
+        specifier: workspace:*
+        version: link:../billing
       '@crm/credential':
         specifier: workspace:*
         version: link:../credential

@@ -18,6 +18,7 @@ import {
   normalizeStoredOutbox,
   enqueueVisit,
   heldForOthers,
+  BILLING_HOLD_MS,
   rejectUnreconcilable,
   splitByAuthor,
   reviveDue,
@@ -695,5 +696,58 @@ describe("normalizeStoredEntry", () => {
   it("normalizes a whole queue in one pass", () => {
     const legacy = { ...entry({ id: "r1" }), kind: "recall", dependsOn: "t1" } as unknown as OutboxEntry;
     expect(normalizeStoredOutbox([legacy, entry({ id: "v1" })])[0]?.dependsOn).toEqual(["t1"]);
+  });
+});
+
+/**
+ * 0120 (docs/ADR-0010): a lapsed or blocked CRM subscription HOLDS the queue. The rows are a rep's
+ * day of work and nothing is wrong with them, so none is rejected and none counts an attempt; they
+ * all wait, and the app revives them the moment the company pays.
+ */
+describe("a lapsed subscription holds the queue", () => {
+  const now = 1_000_000;
+  const rows = () => [entry({ id: "a", attempts: 2 }), entry({ id: "b" }), entry({ id: "c", nextAttemptAt: now + BILLING_HOLD_MS * 3 })];
+
+  it("holds every pending row on a per-row subscription refusal, rejecting nothing", () => {
+    const entries = rows();
+    const out = applySyncResults(
+      entries,
+      [entries[0]!],
+      [{ id: "a", ok: false, type: "subscription_read_only", error: "the CRM is read-only until the subscription is paid" }],
+      now,
+    );
+    expect(out.held).toEqual({ reason: "the CRM is read-only until the subscription is paid" });
+    expect(out.rejected).toEqual([]);
+    expect(out.retrying).toEqual([]);
+    expect(out.entries.map((e) => [e.id, e.state, e.attempts, e.nextAttemptAt])).toEqual([
+      ["a", "pending", 2, now + BILLING_HOLD_MS],
+      ["b", "pending", 0, now + BILLING_HOLD_MS],
+      // A row already waiting longer keeps its own later time.
+      ["c", "pending", 0, now + BILLING_HOLD_MS * 3],
+    ]);
+  });
+
+  it("holds the queue on a whole-batch 402, and says so on the result", () => {
+    const entries = rows();
+    const out = applyBatchFailure(entries, entries.slice(0, 2), { disposition: "hold", reason: "blocked" }, now);
+    expect(out.held).toEqual({ reason: "blocked" });
+    expect(out.stopped).toBeNull();
+    expect(out.rejected).toEqual([]);
+    expect(out.entries.every((e) => e.state === "pending")).toBe(true);
+    expect(out.entries.map((e) => e.attempts)).toEqual([2, 0, 0]);
+    expect(out.entries[1]!.nextAttemptAt).toBe(now + BILLING_HOLD_MS);
+  });
+
+  it("comes back the moment the queue is revived", () => {
+    const entries = rows();
+    const held = applyBatchFailure(entries, entries, { disposition: "hold", reason: "blocked" }, now).entries;
+    expect(dueEntries(held, now + 1, 10)).toEqual([]);
+    expect(dueEntries(reviveDue(held, now + 1), now + 1, 10).map((e) => e.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("is not set by any other refusal", () => {
+    const entries = rows();
+    expect(applySyncResults(entries, [entries[0]!], [{ id: "a", ok: false, type: "conflict" }], now).held).toBeNull();
+    expect(applyBatchFailure(entries, entries, { disposition: "retry", reason: "x" }, now).held).toBeNull();
   });
 });

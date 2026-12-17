@@ -3,6 +3,7 @@ import { href } from "../../router.js";
 import { list, notice, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
 import { t, th } from "./i18n.js";
+import { t as billingT } from "../billing/i18n.js";
 
 /**
  * More → Administration: every screen that configures or audits the tenant, in one place, so a
@@ -30,6 +31,8 @@ export const HUB_ENTRIES: readonly HubEntry[] = [
   { path: "/admin/notifications/prune", label: () => t("pruneMenu"), description: () => t("pruneMenuDescription"), for: "administrator" },
   { path: "/admin/notify-addresses", label: () => t("addressesMenu"), description: () => t("addressesMenuDescription"), for: "administrator" },
   { path: "/erp/deaths", label: () => t("deathsMenu"), description: () => t("deathsMenuDescription"), for: "administrator" },
+  // 0120 (docs/ADR-0010): the company's CRM plan, its users against the band, and paying.
+  { path: "/admin/billing", label: () => billingT("menu"), description: () => billingT("menuDescription"), for: "administrator" },
 ];
 
 /** The entries this reader is shown. Exported for the test. */

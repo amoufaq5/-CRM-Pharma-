@@ -9,6 +9,11 @@ export interface RequestContext<P = unknown> {
   readonly params: Readonly<Record<string, string>>;
   readonly headers: Readonly<Record<string, string | string[] | undefined>>;
   readonly body: unknown;
+  /**
+   * The body exactly as it arrived (0120). Only a route that verifies a signature over the bytes —
+   * Stripe's webhook — reads it: a body re-serialised from its parse is a different byte string.
+   */
+  readonly rawBody?: string;
   readonly correlationId: string;
   /** Set once authentication has run. Absent on a public route. */
   readonly principal: P;
@@ -182,6 +187,7 @@ export async function dispatch<P>(
       params: matched.params,
       headers: req.headers,
       body,
+      rawBody: raw,
       correlationId,
     };
 

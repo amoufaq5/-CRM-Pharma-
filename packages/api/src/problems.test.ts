@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import * as acl from "@crm/acl";
+import * as billing from "@crm/billing";
 import * as callplan from "@crm/callplan";
 import * as credential from "@crm/credential";
 import * as db from "@crm/db";
@@ -54,6 +55,9 @@ describe("toProblem covers every domain error", () => {
    */
   const AUDITED: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
     ["@crm/acl", acl as unknown as Record<string, unknown>],
+    // 0120. The billing routes and the gate (docs/ADR-0010): Stripe unreachable is upstream, a
+    // malformed signed event is a validation failure, a portal that cannot be opened is a conflict.
+    ["@crm/billing", billing as unknown as Record<string, unknown>],
     ["@crm/callplan", callplan as unknown as Record<string, unknown>],
     ["@crm/credential", credential as unknown as Record<string, unknown>],
     ["@crm/db", db as unknown as Record<string, unknown>],
@@ -129,6 +133,10 @@ describe("toProblem covers every domain error", () => {
    * remedy for a class the probe cannot construct — see `PROBE_ARGS`.
    */
   const DELIBERATELY_INTERNAL: Readonly<Record<string, string>> = {
+    // 0120, @crm/billing. Raised by `billingConfigFromEnv` at BOOT, before the listener exists:
+    // a deployment that turned billing on with no webhook secret, or a key that is not a Stripe
+    // key, refuses to start and says why. No request reaches it.
+    BillingConfigError: "the API or the scheduler refusing to boot on a billing configuration that cannot work; no request reaches it",
     // 0090, @crm/device's two push errors. Both happen in the SCHEDULER while sending a push:
     // a service-account key the deployment supplied that does not parse, and Google refusing
     // the OAuth exchange. No route reaches either — the API's imports from this package are

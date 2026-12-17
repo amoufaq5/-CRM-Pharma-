@@ -23,6 +23,7 @@ import {
 import { sweepReceipts } from "@crm/erasure";
 import type { TombstoneReader } from "@crm/acl";
 import { summarisePushDispatch, type PushDispatcher } from "@crm/device";
+import { formatBandResult, formatTrialAnswer, type BillingService } from "@crm/billing";
 import type { Pool, PoolClient } from "pg";
 
 import type { JobName, PlatformJobName } from "./jobs.js";
@@ -117,6 +118,12 @@ export interface SchedulerOptions {
    * `@crm/relay`, bound to the ERP client, is the deployed one.
    */
   readonly erpConnection?: (tenantId: string) => Promise<string>;
+  /**
+   * Optional: the CRM's billing of its own module (0120, docs/ADR-0010). Absent when the deployment
+   * has not turned billing on (`CRM_BILLING`), and then `billing_trial` and `billing_reconcile`
+   * report themselves off and do nothing — today's behaviour, said in the job's line.
+   */
+  readonly billing?: BillingService;
   /** How often to look for due work. Not the job cadence — that is per job. */
   readonly tickIntervalMs?: number;
   readonly now?: () => Date;
@@ -643,6 +650,20 @@ export class Scheduler {
           `incremental=${String(r.incrementalReads)} full=${String(r.fullReads)} issues=${String(r.issuesCreated)} ` +
           `paired_link=${String(r.pairedByLink)} paired_reference=${String(r.pairedByReference)}`
         );
+      }
+      case "billing_trial": {
+        const billing = this.options.billing;
+        if (billing === undefined) return "off: CRM_BILLING is not on";
+        // The tick's client, unwrapped: the starter opens its own tenant contexts around each
+        // Stripe call, so no transaction is held open across a network round trip.
+        const a = await billing.trial(tenantId, client);
+        return formatTrialAnswer(tenantId, a) ?? a.outcome;
+      }
+      case "billing_reconcile": {
+        const billing = this.options.billing;
+        if (billing === undefined) return "off: CRM_BILLING is not on";
+        const r = await billing.reconcile(tenantId, client);
+        return formatBandResult(r) ?? `${r.outcome} users=${String(r.users)} band=${r.band ?? "-"}`;
       }
       case "sample_reconcile": {
         const r = await withTenantContext(client, tenantId, (tx) => reconcileAll(tx, tenantId, this.now()));

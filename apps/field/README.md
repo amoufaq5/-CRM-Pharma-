@@ -39,8 +39,9 @@ Areas today: `home` (the Today digest), `auth`, `accounts`, `samples`, `outbox` 
 `erp`, `config`, `notifications`, `settings` (More), `security` (the rep's password, passkeys
 and session at `#/security`, and an administrator's sign-in screen at `#/admin/sign-in`),
 `visits` (visits, call plans, products), `team` (a manager's reps), `expenses`, `admin` and
-`notify-admin` (administration), `taxonomy` (therapeutic areas), and `device` (the phone app:
-last-synced line, push, offline policy).
+`notify-admin` (administration), `taxonomy` (therapeutic areas), `device` (the phone app:
+last-synced line, push, offline policy), and `billing` (the lapsed-subscription banner and the
+administrator's `#/admin/billing`, docs/ADR-0010).
 
 `auth` signs a rep in with the CRM's own sign-in (docs/ADR-0007): email and password, a passkey,
 or the company's identity provider, against the company code the rep types once and the device

@@ -27,6 +27,7 @@ import type { Session } from "../auth.js";
 import { clearSession, writeSession } from "../session-store.js";
 import { render } from "../shell/render.js";
 import { t } from "./i18n.js";
+import { noteBillingHold } from "./billing-hold.js";
 import { authorId } from "./names.js";
 import { runtime } from "./runtime.js";
 import { state } from "./state.js";
@@ -114,6 +115,12 @@ export async function drain(opts: { manual: boolean; revive?: boolean }): Promis
 
   if (report.stopped !== null) {
     state.blocked = report.stopped.reason;
+  } else if (report.held !== null) {
+    // 0120: the company's subscription refused the writes. Nothing was rejected and nothing
+    // counted an attempt; the rows wait on this device and the billing area revives them the
+    // moment the subscription is active again (`app/billing-hold.ts`).
+    state.message = { kind: "warn", text: t("billingHeld") };
+    noteBillingHold(report.held.reason, Date.now());
   } else if (report.reauthenticate) {
     // The token is gone or expired. The queue is untouched and the rep signs in again;
     // nothing is lost and nothing is retried against an expired session.
@@ -149,7 +156,7 @@ export async function drain(opts: { manual: boolean; revive?: boolean }): Promis
     await refreshReference();
   }
 
-  if (report.accepted.length === 0 && report.rejected.length === 0 && opts.manual) {
+  if (report.accepted.length === 0 && report.rejected.length === 0 && opts.manual && report.held === null) {
     state.message = report.retrying.length > 0
       ? { kind: "warn", text: t("couldNotReach", { count: report.retrying.length }) }
       : { kind: "good", text: t("nothingToSend") };

@@ -294,6 +294,22 @@ describe("syncOnce", () => {
     expect(store.entries.every((e) => e.state === "blocked")).toBe(true);
   });
 
+  it("holds the queue on a lapsed subscription: one batch, nothing rejected, nothing counted, all kept (0120)", async () => {
+    const ids = Array.from({ length: 205 }, (_, i) => `v${i}`);
+    const store = memoryStore(queue(ids));
+    const transport = recordingTransport([
+      { kind: "status", status: 402, problemKind: "subscription_read_only", detail: "read-only until paid" },
+    ]);
+    const report = await sync({ store, transport, now });
+
+    expect(report.held).toEqual({ reason: "read-only until paid" });
+    expect(report.stopped).toBeNull();
+    expect(report.rejected).toEqual([]);
+    expect(report.remaining).toBe(205);
+    expect(transport.batches).toHaveLength(1);
+    expect(store.entries.every((e) => e.state === "pending" && e.attempts === 0)).toBe(true);
+  });
+
   it("stops the loop on a 401 rather than burning the queue's attempts", async () => {
     const store = memoryStore(queue(["a", "b", "c"]));
     const transport = recordingTransport([{ kind: "status", status: 401 }]);

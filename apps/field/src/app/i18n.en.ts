@@ -11,6 +11,7 @@ export const en = {
   reportJoin: ", ",
   couldNotReach: "Could not reach the server; {count} record(s) still waiting.",
   nothingToSend: "Nothing to send.",
+  billingHeld: "Not sent: your company's CRM subscription is not active. Your records are kept on this phone and sent once it is paid.",
   // refresh
   sessionExpired: "Your session expired. Sign in again.",
   noNetworkShowingCache: "No network — showing what this device has.",

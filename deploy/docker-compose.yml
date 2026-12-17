@@ -88,6 +88,18 @@ services:
       # other web origins, comma-separated, each an exact scheme://host[:port].
       CORS_ALLOW_NATIVE_APP: ${CORS_ALLOW_NATIVE_APP:-false}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      # BILLING (0120, docs/ADR-0010): the CRM bills its own module of the company's Stripe
+      # subscription. Off unless CRM_BILLING=on, which is today's behaviour: nobody is gated,
+      # counted or billed. On, it needs CRM_STRIPE_WEBHOOK_SECRET — the signing secret of the
+      # CRM's OWN endpoint in Stripe (https://$DOMAIN/v1/billing/stripe/webhook), not the ERP's —
+      # and a Stripe key to start trials and move bands (a restricted key for the CRM alone is
+      # the recommendation; STRIPE_API_KEY, the deployment's shared one, is the fallback). The
+      # same five reach the scheduler, which starts the trials and runs the hourly count.
+      CRM_BILLING: ${CRM_BILLING:-off}
+      CRM_STRIPE_WEBHOOK_SECRET: ${CRM_STRIPE_WEBHOOK_SECRET:-}
+      CRM_STRIPE_API_KEY: ${CRM_STRIPE_API_KEY:-}
+      STRIPE_API_KEY: ${STRIPE_API_KEY:-}
+      CRM_BILLING_PORTAL_RETURN_URL: ${CRM_BILLING_PORTAL_RETURN_URL:-}
       # The CRM's own sign-in. CRM_SESSION_KEY switches it on; generate it and the pepper with
       # `openssl rand -base64 32`. Neither is an ERP credential and neither reaches the ERP.
       CRM_SESSION_KEY: ${CRM_SESSION_KEY:-}
@@ -140,6 +152,13 @@ services:
     environment:
       <<: *crm-pg-env
       ERP_BASE_URL: ${ERP_BASE_URL}
+      # BILLING (0120, docs/ADR-0010): the same five the api gets. Here they start each new
+      # company's 30-day trial (retried while Stripe is unreachable) and run the hourly count.
+      CRM_BILLING: ${CRM_BILLING:-off}
+      CRM_STRIPE_WEBHOOK_SECRET: ${CRM_STRIPE_WEBHOOK_SECRET:-}
+      CRM_STRIPE_API_KEY: ${CRM_STRIPE_API_KEY:-}
+      STRIPE_API_KEY: ${STRIPE_API_KEY:-}
+      CRM_BILLING_PORTAL_RETURN_URL: ${CRM_BILLING_PORTAL_RETURN_URL:-}
       # THE DEFAULT ERP CREDENTIAL (docs/ADR-0002): one ERP agent key per tenant, each
       # `cea_<tenant>_<agent>_<secret>` as the ERP's /v1/admin/agents returned it once,
       # separated by whitespace or commas. The ONLY service that gets them — the API, which

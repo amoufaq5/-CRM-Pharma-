@@ -23,6 +23,10 @@ export const JOB_NAMES = [
   "sample_issue_poll",
   /** 0084: compare each rep's ledger with what the ERP issued and received back. */
   "sample_reconcile",
+  /** 0120, docs/ADR-0010: give a company its `crm_pharma` line the first time, retrying while Stripe is down. */
+  "billing_trial",
+  /** 0120: count the company's enabled CRM logins against its band and move the line up when over. */
+  "billing_reconcile",
 ] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
@@ -136,6 +140,15 @@ export const DEFAULT_INTERVALS_MS: Readonly<Record<JobName, number>> = {
   // Nightly, like the referential check, and for the same reason: a difference is for a
   // person this week, not a page tonight.
   sample_reconcile: 24 * 60 * 60_000,
+  // Every minute, and nearly every tick is a single-row read: the step's own `next_attempt_at`
+  // carries the backoff (a minute doubling to an hour), and a company whose line exists answers
+  // `already_done` without calling Stripe. A minute is what "Stripe was down at provisioning, so
+  // the trial starts a minute after it is back" costs.
+  billing_trial: 60_000,
+  // Hourly: the login hook in the API already counts at the moment a login is enabled, so this is
+  // the backstop for a rep added by hand, an identity provider's subject, or a hook that failed —
+  // and the pass in the last day before renewal that makes a downgrade.
+  billing_reconcile: 60 * 60_000,
 };
 
 /**

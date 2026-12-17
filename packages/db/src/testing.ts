@@ -440,6 +440,20 @@ export const TENANT_TAXONOMY = "f9940000-0000-4000-8000-000000000094";
 export const TENANT_TAXONOMY_OTHER = "f9940001-0000-4000-8000-000000000094";
 
 /**
+ * The CRM bills its own module (migration 0120, packages/billing — billing.contract), ids derived
+ * from the migration number as 0092–0094's are. Three companies, because the access rule, the
+ * trial and the band mover each want a company in a different state, and one bystander the RLS
+ * assertion must not reach.
+ */
+export const TENANT_BILLING = "fa120000-0000-4000-8000-000000000120";
+export const TENANT_BILLING_ERP = "fa120001-0000-4000-8000-000000000120";
+export const TENANT_BILLING_BAND = "fa120002-0000-4000-8000-000000000120";
+export const TENANT_BILLING_OTHER = "fa120003-0000-4000-8000-000000000120";
+
+/** packages/api — billing.contract: the gate, the webhook and the three routes. */
+export const TENANT_API_BILLING = "fa120004-0000-4000-8000-000000000120";
+
+/**
  * A rep to attribute a fixture's configuration write to.
  *
  * Two rules need one. 0060 refuses a notification endpoint that names nobody, because adding
