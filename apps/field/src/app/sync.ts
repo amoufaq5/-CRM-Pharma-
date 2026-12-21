@@ -43,7 +43,41 @@ import { state } from "./state.js";
  * other's. A new screen fetches what it needs in its route's `load` and keeps it in its own
  * state (see the contributor guide).
  */
-export async function drain(opts: { manual: boolean; revive?: boolean }): Promise<void> {
+/** What a forced token refresh answered; the words of `screens/auth/crm-session.ts`. */
+export type SessionRefreshAnswer = "refreshed" | "still_valid" | "no_refresh_token" | "ended" | "offline";
+
+/**
+ * The session refresher, registered by the session keeper at boot rather than imported, so
+ * this module does not depend on the sign-in screens that depend on it.
+ */
+let sessionRefresher: ((force: boolean) => Promise<SessionRefreshAnswer>) | null = null;
+
+export function setSessionRefresher(refresh: ((force: boolean) => Promise<SessionRefreshAnswer>) | null): void {
+  sessionRefresher = refresh;
+}
+
+/**
+ * What the drain does when the server said the token is no good (docs/ADR-0016, closing
+ * ADR-0007's open item). A CRM session carries a refresh token, so an access token the server
+ * refused — expired a minute early by a skewed clock, or rotated on another tab — is renewed
+ * first and the queue sent again, once. Signing the rep out is for when that cannot work:
+ *
+ * - `retry`: the refresh produced a new access token; send the queue again with it.
+ * - `wait`: there is no network to refresh over; keep the session and the queue, and say so.
+ * - `ended`: the refresh itself was refused; the keeper has already ended the session.
+ * - `sign_in`: no refresh is possible (an external provider's session, or no keeper wired).
+ */
+export function afterReauthenticate(answer: SessionRefreshAnswer | null, alreadyRetried: boolean): "retry" | "wait" | "ended" | "sign_in" {
+  if (answer === null || alreadyRetried) return "sign_in";
+  if (answer === "refreshed") return "retry";
+  if (answer === "offline") return "wait";
+  if (answer === "ended") return "ended";
+  // `still_valid` after a refusal means the server rejects a token this device thinks is
+  // good — refreshing again would loop — and `no_refresh_token` means there is nothing to use.
+  return "sign_in";
+}
+
+export async function drain(opts: { manual: boolean; revive?: boolean; afterRefresh?: boolean }): Promise<void> {
   const { store, transport } = runtime;
   if (store === null || transport === null || state.blocked !== null || state.syncing) return;
   if (!state.online && !opts.manual) return;
@@ -122,8 +156,27 @@ export async function drain(opts: { manual: boolean; revive?: boolean }): Promis
     state.message = { kind: "warn", text: t("billingHeld") };
     noteBillingHold(report.held.reason, Date.now());
   } else if (report.reauthenticate) {
-    // The token is gone or expired. The queue is untouched and the rep signs in again;
-    // nothing is lost and nothing is retried against an expired session.
+    // The token is gone or expired. A renewable session is renewed and the queue sent once
+    // more; otherwise the queue is untouched and the rep signs in again. Nothing is lost and
+    // nothing is retried against the refused token.
+    const answer =
+      sessionRefresher !== null && state.session?.refreshToken !== undefined && opts.afterRefresh !== true
+        ? await sessionRefresher(true)
+        : null;
+    const next = afterReauthenticate(answer, opts.afterRefresh === true);
+    if (next === "retry") {
+      render();
+      return drain({ ...opts, afterRefresh: true });
+    }
+    if (next === "wait") {
+      state.message = { kind: "warn", text: t("sessionRefreshWaiting") };
+      render();
+      return;
+    }
+    if (next === "ended") {
+      render();
+      return;
+    }
     clearSession();
     state.session = null;
     state.phase = "login";

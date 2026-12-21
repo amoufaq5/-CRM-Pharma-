@@ -1,5 +1,6 @@
 import { withTenantContext } from "@crm/db";
 import { raiseForSupervisors, raiseNotification } from "@crm/notify";
+import { movedStateOf } from "@crm/relay";
 import type { PoolClient } from "pg";
 
 import { ErpWriteDeadLetteredError } from "./errors.js";
@@ -90,6 +91,12 @@ export type ApprovalDecision =
       readonly reviveCount: number;
       /** The ERP's segregation of duties: somebody other than the record's creator must approve. */
       readonly secondPersonRequired: boolean;
+      /**
+       * docs/ADR-0016: the state the relay found the ERP record in when it read it back — somebody
+       * moved it in the ERP outside the CRM (most often `rejected`). Null when it was a person's
+       * refusal of the CRM's own request with the record where the step starts.
+       */
+      readonly movedInErpTo: string | null;
     }
   /** A posted claim with no create row at all — set to `posted` by something other than `postClaim`. */
   | { readonly kind: "no_create" };
@@ -132,6 +139,7 @@ export function decideErpApproval(rows: readonly ApprovalStepRow[]): ApprovalDec
         reason: row.dead_reason,
         reviveCount: row.revive_count,
         secondPersonRequired: requiresSecondPerson(row.dead_reason),
+        movedInErpTo: movedStateOf(row.dead_reason),
       };
     }
     if (row.state !== "delivered") return { kind: "waiting", step, rowState: row.state };
@@ -172,6 +180,12 @@ export type ErpApprovalStatus =
       readonly reason: string | null;
       readonly outboxId: string;
       readonly secondPersonRequired: boolean;
+      /**
+       * docs/ADR-0016: the state somebody moved the ERP record to outside the CRM, read back by the
+       * relay when the step was refused. Null for an ordinary refusal. Not null means retrying cannot
+       * help — the record is not where any step of the CRM's starts — and the claim is withdrawn.
+       */
+      readonly movedInErpTo: string | null;
     };
 
 /** The claim's step rows, read in the caller's tenant transaction. */
@@ -220,6 +234,7 @@ export async function erpApprovalStatus(
         reason: decision.reason,
         outboxId: decision.outboxId,
         secondPersonRequired: decision.secondPersonRequired,
+        movedInErpTo: decision.movedInErpTo,
       };
     case "no_create":
       return { stage: "not_posted" };
@@ -252,6 +267,7 @@ export type ErpApprovalOutcome =
       readonly step: ErpApprovalStep;
       readonly outboxId: string;
       readonly secondPersonRequired: boolean;
+      readonly movedInErpTo: string | null;
       readonly notified: number;
     }
   | { readonly claimId: string; readonly status: "failed"; readonly reason: string };
@@ -348,6 +364,7 @@ async function advanceOne(
             step: decision.step,
             outboxId: decision.outboxId,
             secondPersonRequired: decision.secondPersonRequired,
+            movedInErpTo: decision.movedInErpTo,
             notified,
           } as const;
         }
@@ -404,6 +421,10 @@ async function raiseErpApprovalRefused(
     },
   );
 
+  if (decision.movedInErpTo !== null) {
+    return raiseMovedInErp(tx, tenantId, claim, decision, detail, money, word, decision.movedInErpTo);
+  }
+
   const supervisorBody = decision.secondPersonRequired
     ? `The ERP refused the "${word}" step of a ${money} expense from ${claim.incurred_on} under its ` +
       `segregation of duties: the person who created the ERP record cannot also approve it. A ` +
@@ -437,6 +458,45 @@ async function raiseErpApprovalRefused(
   return (told.created ? 1 : 0) + escalations.filter((e) => e.created).length;
 }
 
+/**
+ * docs/ADR-0016: the record was moved in the ERP by hand, to a state none of the CRM's steps can
+ * run from. Said as that — not as "declined" and not with a retry link, because a retry files a
+ * request the ERP can only refuse again. The way out is to withdraw the claim (0080), or to put the
+ * record right in the ERP and then retry.
+ */
+async function raiseMovedInErp(
+  tx: PoolClient,
+  tenantId: string,
+  claim: ExpenseClaim,
+  decision: Extract<ApprovalDecision, { kind: "refused" }>,
+  detail: ReturnType<typeof blockedDetail>,
+  money: string,
+  word: string,
+  state: string,
+): Promise<number> {
+  const told = await raiseNotification(tx, tenantId, {
+    ...detail,
+    recipientRepProfileId: claim.rep_profile_id,
+    severity: "warning",
+    subject: `Your expense was changed in the ERP: ${money}`,
+    body:
+      `Your ${money} claim from ${claim.incurred_on} reached the ERP, but somebody there set its record to ` +
+      `"${state}" by hand before the "${word}" step ran. Your manager has been told.`,
+  });
+  const escalations = await raiseForSupervisors(tx, tenantId, claim.rep_profile_id, {
+    ...detail,
+    severity: "urgent",
+    subject: `Expense changed by hand in the ERP (${money})`,
+    body:
+      `The ERP record of a ${money} expense from ${claim.incurred_on} was set to "${state}" by somebody in the ` +
+      `ERP, outside the CRM, so the CRM's "${word}" step can never run against it and retrying will not help. ` +
+      `If that was the right decision, withdraw the claim in the CRM (POST /v1/expenses/${claim.id}/withdraw). ` +
+      `If it was a mistake, put the record right in the ERP first, then retry the write ` +
+      `(POST /v1/erp-writes/${decision.outboxId}/retry).`,
+  });
+  return (told.created ? 1 : 0) + escalations.filter((e) => e.created).length;
+}
+
 /** One line for the scheduler's log. */
 export function summariseErpApprovalPass(result: ErpApprovalPassResult): string {
   const named = result.outcomes
@@ -444,7 +504,7 @@ export function summariseErpApprovalPass(result: ErpApprovalPassResult): string 
     .slice(0, 5)
     .map((o) =>
       o.status === "refused"
-        ? `${o.claimId}:refused(${o.step}${o.secondPersonRequired ? ",second_person" : ""})`
+        ? `${o.claimId}:refused(${o.step}${o.secondPersonRequired ? ",second_person" : ""}${o.movedInErpTo != null ? `,moved:${o.movedInErpTo}` : ""})`
         : `${o.claimId}:failed`,
     );
   return (

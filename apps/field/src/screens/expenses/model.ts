@@ -183,6 +183,8 @@ export type ErpLine =
   | { readonly key: "erp_approved_in_erp"; readonly date: string }
   | { readonly key: "erp_waiting" | "erp_waiting_second" | "erp_refused"; readonly step: ErpApprovalStep }
   | { readonly key: "erp_refused_reason"; readonly reason: string }
+  /** docs/ADR-0016: the ERP record was set to `state` by hand; retrying cannot help. */
+  | { readonly key: "erp_moved_by_hand"; readonly state: string }
   | { readonly key: "erp_withdrawn"; readonly date: string; readonly reason: string };
 
 export function erpLines(erp: ErpApproval): { readonly tone: "note" | "good" | "warn" | "error"; readonly lines: readonly ErpLine[] } {
@@ -201,7 +203,13 @@ export function erpLines(erp: ErpApproval): { readonly tone: "note" | "good" | "
         tone: "error",
         lines: [
           { key: "erp_refused", step: erp.step },
-          ...(erp.reason !== null ? [{ key: "erp_refused_reason" as const, reason: erp.reason }] : []),
+          // A record moved by hand is said as that, and its raw reason (which quotes the ERP's code
+          // and the relay's marker) is not shown: the sentence is the whole of what a reader needs.
+          ...(erp.movedInErpTo != null
+            ? [{ key: "erp_moved_by_hand" as const, state: erp.movedInErpTo }]
+            : erp.reason !== null
+              ? [{ key: "erp_refused_reason" as const, reason: erp.reason }]
+              : []),
           { key: erp.secondPersonRequired ? ("erp_refused_second" as const) : ("erp_refused_next" as const) },
         ],
       };

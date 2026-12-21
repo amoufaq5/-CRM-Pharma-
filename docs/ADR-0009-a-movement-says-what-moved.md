@@ -240,11 +240,15 @@ including the ERP custody locations themselves.
 - **Expiry write-offs and adjustments are not mirrored.** The ERP has no type that says "expired
   in a rep's custody", and an adjustment at the rep's location would be a rep adjusting ERP stock.
   The reconciliation's balance will show them until the ERP has a type, or a manager posts them.
+  *Assessed in ADR-0016 §13: the ERP's `destruction` needs a witness an expiry write-off does not
+  have, so it is still not mirrored; the reconciliation now names it (`unwitnessed_write_off`).*
 - **A declared receipt is still mirrored at the depot**, so ADR-0005's known limitation stands.
 - **The legacy reason parser** — removable on the condition above.
-- **Serial formats.** The ERP accepts any text up to 64 characters; the CRM does not normalise
+- ~~**Serial formats.** The ERP accepts any text up to 64 characters; the CRM does not normalise
   case or whitespace beyond trimming, so a warehouse and a rep writing `a-1001` and `A-1001` will
-  disagree. Nothing in either system says which is canonical.
+  disagree. Nothing in either system says which is canonical.~~ Closed by ADR-0016 §12: a GS1
+  serial is case-sensitive, so case is kept; whitespace is normalised and a case-only difference
+  within a lot is refused by name.
 - **Retention of `crm.hcp_reference` and `crm.sample_movement_unmirrored`** is undecided, with
   questions in the register, as for ADR-0005's custody tables.
 - **The tie-break needs the product snapshot.** An item the sync has not seen yet has no tracking,

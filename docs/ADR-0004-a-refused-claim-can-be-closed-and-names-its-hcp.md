@@ -201,14 +201,16 @@ the claim's screen (or the route) once applied.
   `submitted`; the route names which. Filing the ERP's `reject` would be one more proposal a person
   must approve against a record a person just declined to move. A finance user rejects or deletes
   it in the ERP.
-- **No notification on withdrawal.** The rep sees the state and the reason on the claim; there is
-  no `expense_withdrawn` notification kind yet, so a rep who is not looking does not hear about it.
+- ~~**No notification on withdrawal.** The rep sees the state and the reason on the claim; there is
+  no `expense_withdrawn` notification kind yet, so a rep who is not looking does not hear about it.~~
+  Closed by ADR-0016 §2.
 - **The abandon reason is the only place on an ERP write that says the claim was withdrawn.** A
   write that was revived and died again keeps its attempt history, which is correct, and gains one
   `abandoned_reason` quoting the withdrawal; the failed-writes lists read that sentence.
-- **There is no contact mirror** (0066's open question), so `erp_contact_id` is checked only by
+- ~~**There is no contact mirror** (0066's open question), so `erp_contact_id` is checked only by
   shape and by its account's territory. The report groups by contact id and shows every spelling of
-  the name, which makes a mistyped id visible but does not prevent it.
+  the name, which makes a mistyped id visible but does not prevent it.~~ Closed by ADR-0016 §3
+  (`crm.contact_snapshot`, 0151).
 - **The HCP report is per currency**, not converted: the CRM holds no exchange rates, and a
   disclosure is filed in the currency the regime asks for. Converting belongs to the ERP's rates.
 - **Categories are free text**, so a tenant using its own vocabulary gets 6250 proposed for each new

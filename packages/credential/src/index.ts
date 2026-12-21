@@ -79,3 +79,12 @@ export {
   type AgentKeyRing,
   type TenantErpCredentialOptions,
 } from "./agent-key.js";
+
+export {
+  reloadAgentKeys,
+  watchAgentKeyFile,
+  type AgentKeyReloadOutcome,
+  type AgentKeyReloadTarget,
+  type ReloadAgentKeysOptions,
+} from "./agent-key-reload.js";
+export { changedTenants } from "./agent-key.js";

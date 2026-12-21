@@ -308,4 +308,5 @@ export const en = {
   unmirrored_no_witness: "the destruction had no witness, and the ERP records one only with a witness",
   unmirrored_rep_not_linked: "the rep is not linked to an ERP employee",
   unmirrored_witness_not_linked: "the witness is not linked to an ERP employee",
+  unmirrored_unwitnessed_write_off: "an expiry write-off has no witness, and the ERP records stock destroyed only with one; destroy it witnessed or return it",
 } satisfies Catalog;

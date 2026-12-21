@@ -323,6 +323,8 @@ describe("toProblem covers every domain error", () => {
       "the ERP refused to take the proposal at all; classify retries or dead-letters by its code",
     "@crm/relay.ApprovalUnresolvedError":
       "the proposal list or the filing could not be read; classify retries it as transient",
+    "@crm/relay.TransitionReachedError":
+      "the record already stands where a refused transition would have put it (docs/ADR-0016); classify settles the row as read_back",
   };
 
   /**

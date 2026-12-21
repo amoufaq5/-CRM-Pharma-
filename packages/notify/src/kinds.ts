@@ -123,6 +123,18 @@ export const NOTIFICATION_KINDS = [
    * Nobody is ever refused a login for billing reasons, so this is information, not a refusal.
    */
   "billing_band_changed",
+  /**
+   * A manager closed the rep's claim after the ERP refused it (0080, docs/ADR-0004), told to the
+   * claimant (0150, docs/ADR-0016). It carries who closed it and why, which is what the rep needs
+   * to decide whether to file a corrected claim. Once per claim: a claim is withdrawn once.
+   */
+  "expense_withdrawn",
+  /**
+   * The step that gives a company its CRM line has failed repeatedly (0150, docs/ADR-0016): the
+   * company keeps full access meanwhile, so nothing else would ever make anybody look. To the
+   * administrators, once per error text per escalation threshold.
+   */
+  "billing_trial_stuck",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

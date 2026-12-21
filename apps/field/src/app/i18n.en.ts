@@ -4,6 +4,7 @@ import type { Catalog } from "../i18n/index.js";
 export const en = {
   // drain
   unknownAuthorNoSend: "This device does not know who is signed in yet, so it will not send anything under the wrong name.",
+  sessionRefreshWaiting: "The server asked for a fresh sign-in and there is no network to renew it. Nothing has been lost; the queue is sent once you are back online.",
   sessionExpiredNothingLost: "Your session expired. Sign in again — nothing on this device has been lost.",
   reportSent: "{count} sent",
   reportRefused: "{count} refused",

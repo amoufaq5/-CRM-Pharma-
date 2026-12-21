@@ -6,7 +6,8 @@
 # gate is `scripts/verify-live-erp.sh`, which drives the CRM as an ERP agent.
 #
 # NOT RE-RUN since 0077 made the CRM refuse to mint as erp_admin: its drivers were written
-# against an erp_admin service role, and `LIVE_ERP_ROLE` now has to name a narrower role. The
+# against an erp_admin service role. They now carry `hr_manager` by default (docs/ADR-0016), the
+# narrowest role the pinned ERP manifest lets write LeaveRequest; the run itself is still owed. The
 # fixture writes in `scripts/live-erp/seed.mjs`/`drive.mjs` still mint their own erp_admin
 # tokens for the HARNESS (standing in for an ERP person), which is unaffected.
 #
@@ -88,11 +89,13 @@ CRM_DB="${CRM_PGDATABASE:-crm_live1}"
 TENANT="${LIVE_TENANT_ID:-11111111-1111-4111-8111-111111111111}"
 ISSUER="${LIVE_JWT_ISSUER:-https://crm.test}"
 AUDIENCE="${LIVE_JWT_AUDIENCE:-https://erp.test}"
-# No default, deliberately (docs/ADR-0002): this gate used to default the CRM's ERP role to
-# erp_admin, which the CRM now refuses to mint as (CRM_REFUSED_ERP_ROLES), and which the fence in
-# packages/db/src/erp-isolation.contract.test.ts refuses a script to default to. Name a role
-# that can do the writes §6 drives (LeaveRequest create and its transitions need an HR role).
-ERP_ROLE="${LIVE_ERP_ROLE:?set LIVE_ERP_ROLE to the non-administrator ERP role the CRM service token should carry}"
+# This gate used to default the CRM's ERP role to erp_admin, which the CRM now refuses to mint as
+# (CRM_REFUSED_ERP_ROLES), and which the fence in packages/db/src/erp-isolation.contract.test.ts
+# refuses a script to default to. The writes §6 drives are LeaveRequest's create, update and its
+# four transitions, and the ERP manifest the CRM is pinned to (packages/acl/schema/baseline.json)
+# grants every one of them to `hr_manager` and to no other role but erp_admin — so that is the
+# default (docs/ADR-0016). LIVE_ERP_ROLE still overrides it.
+ERP_ROLE="${LIVE_ERP_ROLE:-hr_manager}"
 case "$ERP_ROLE" in erp_admin|platform_admin) echo "FAIL: the CRM refuses to act as $ERP_ROLE (docs/ADR-0002)" >&2; exit 1 ;; esac
 
 export PGHOST="${PGHOST:-/var/run/postgresql}"

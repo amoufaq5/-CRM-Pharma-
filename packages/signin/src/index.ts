@@ -1,8 +1,13 @@
 export { Admission, DerivationBusyError } from "./admission.js";
 export { CborError, decodeCbor, decodeCborItem, encodeCbor, type CborEncodable, type CborValue } from "./cbor.js";
 export {
+  SIGN_IN_EVENT_METHODS,
+  SIGN_IN_OUTCOMES,
+  SIGN_IN_EVENTS_EXPORT_MAX,
   listSignInEvents,
   recordSignInEvent,
+  signInEventsCsv,
+  type SignInEventFilter,
   type SignInEventInput,
   type SignInEventMethod,
   type SignInEventRow,
@@ -42,6 +47,9 @@ export {
   DEFAULT_LOCKOUT,
   DEFAULT_POLICY,
   PasswordRuleError,
+  RESET_EMAILS_PER_HOUR,
+  RESET_EMAIL_MIN_GAP_SECONDS,
+  type LiveSession,
   SignInService,
   SignInStateError,
   normaliseEmail,

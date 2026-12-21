@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 
 import { decideAccess, type AccessDecision, type BillingSnapshot, type TrialStepState } from "./access.js";
 import { CRM_BANDS, crmBand, lookupKey, type UserBandId } from "./catalog.js";
-import type { BillingConfig } from "./config.js";
+import { BillingConfigError, type BillingConfig } from "./config.js";
 import { FreeMonthKeeper, isFreeMonthOpen, type FreeMonthAnswer } from "./free-month.js";
 import { BandReconciler, type BandResult } from "./reconcile.js";
 import { countBillableUsers, readBillingAccount, readFreeMonth, readTrialStep, type FreeMonth, type TrialStep } from "./store.js";
@@ -219,7 +219,12 @@ export class BillingService {
   }
 
   async ingest(payload: string, signatureHeader: string): Promise<WebhookResult> {
-    const r = await ingestStripeWebhook({ pool: this.opts.pool, payload, signatureHeader, secret: this.opts.config.webhookSecret, now: this.now() });
+    const secret = this.opts.config.webhookSecret;
+    if (secret === null) {
+      // Only a process built with `verifiesWebhooks: false` gets here, and it mounts no webhook route.
+      throw new BillingConfigError("this process was configured without CRM_STRIPE_WEBHOOK_SECRET and cannot verify a webhook");
+    }
+    const r = await ingestStripeWebhook({ pool: this.opts.pool, payload, signatureHeader, secret, now: this.now() });
     if (r.ok && r.applied) this.forget(r.tenantId);
     return r;
   }

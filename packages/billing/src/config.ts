@@ -25,7 +25,12 @@ export class BillingConfigError extends Error {
 
 export interface BillingConfig {
   readonly enabled: true;
-  readonly webhookSecret: string;
+  /**
+   * Null only in a process that never verifies a webhook (the scheduler, docs/ADR-0016): it
+   * sends trials and band moves and never receives Stripe's calls, so requiring the secret there
+   * made rotating it a two-process change for one process's sake.
+   */
+  readonly webhookSecret: string | null;
   /** Null when no key is configured. */
   readonly stripeApiKey: string | null;
   /** Which variable the key came from, for the boot line; never the key. */
@@ -41,20 +46,32 @@ function trimmed(env: Readonly<Record<string, string | undefined>>, name: string
   return v === undefined || v === "" ? null : v;
 }
 
+export interface BillingConfigOptions {
+  /**
+   * Whether this process serves the webhook route. The API does (the default); the scheduler
+   * does not, and passes `false` so the secret is not required of it. A secret that IS set is
+   * still checked for shape either way.
+   */
+  readonly verifiesWebhooks?: boolean;
+}
+
 /** Throws `BillingConfigError` for a configuration that is on and cannot work — at boot, not at the first webhook. */
-export function billingConfigFromEnv(env: Readonly<Record<string, string | undefined>>): BillingConfigResult {
+export function billingConfigFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  options: BillingConfigOptions = {},
+): BillingConfigResult {
   const flag = trimmed(env, "CRM_BILLING");
   if (flag === null || flag === "off") return { enabled: false };
   if (flag !== "on") throw new BillingConfigError(`CRM_BILLING must be "on" or "off", not ${JSON.stringify(flag)}`);
 
   const webhookSecret = trimmed(env, "CRM_STRIPE_WEBHOOK_SECRET");
-  if (webhookSecret === null) {
+  if (webhookSecret === null && options.verifiesWebhooks !== false) {
     throw new BillingConfigError(
       "CRM_BILLING=on needs CRM_STRIPE_WEBHOOK_SECRET: the signing secret of the CRM's own webhook endpoint in Stripe. " +
         "Without it no subscription change can reach the CRM, and every company would be judged on a record nothing updates.",
     );
   }
-  if (!/^whsec_[A-Za-z0-9]{8,}$/.test(webhookSecret)) {
+  if (webhookSecret !== null && !/^whsec_[A-Za-z0-9]{8,}$/.test(webhookSecret)) {
     throw new BillingConfigError("CRM_STRIPE_WEBHOOK_SECRET does not look like a Stripe webhook signing secret (whsec_…)");
   }
 

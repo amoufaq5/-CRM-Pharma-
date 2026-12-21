@@ -157,7 +157,11 @@ export async function dispatch<P>(
 
   const send = (status: number, body: unknown, headers: Record<string, string> = {}): void => {
     const isProblem = status >= 400;
-    const payload = body === undefined ? "" : JSON.stringify(body);
+    // A handler that names a non-JSON content type and returns a string sends it as it is
+    // (docs/ADR-0016: the sign-in activity as CSV). Everything else is JSON, as before.
+    const declared = headers["content-type"];
+    const raw = typeof body === "string" && declared !== undefined && !declared.includes("json");
+    const payload = body === undefined ? "" : raw ? (body as string) : JSON.stringify(body);
     res.writeHead(status, {
       "content-type": isProblem ? "application/problem+json" : "application/json",
       "x-correlation-id": correlationId,

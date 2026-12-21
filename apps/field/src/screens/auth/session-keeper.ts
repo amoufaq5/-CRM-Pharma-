@@ -1,6 +1,6 @@
 import type { Session } from "../../auth.js";
 import { state } from "../../app/state.js";
-import { adoptSession } from "../../app/sync.js";
+import { adoptSession, setSessionRefresher } from "../../app/sync.js";
 import { clearSession } from "../../session-store.js";
 import { render } from "../../shell/render.js";
 import {
@@ -61,6 +61,8 @@ let keeper: ReturnType<typeof setInterval> | null = null;
 /** Refreshes ahead of expiry while the app is open. Started once, at boot. */
 export function startSessionKeeper(): void {
   if (keeper !== null) return;
+  // The outbox tries a refresh before signing the rep out (docs/ADR-0016).
+  setSessionRefresher((force) => ensureFreshSession(force));
   keeper = setInterval(() => {
     if (state.phase === "ready" && state.online) void ensureFreshSession();
   }, 30_000);

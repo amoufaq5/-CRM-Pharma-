@@ -94,7 +94,20 @@ describe("decideErpApproval", () => {
       reason: "agent proposal p1 was rejected in the ERP: wrong cost centre",
       reviveCount: 2,
       secondPersonRequired: false,
+      movedInErpTo: null,
     });
+  });
+
+  it("reads the state the relay found the record moved to (docs/ADR-0016)", () => {
+    const decision = decideErpApproval([
+      row("create", "delivered"),
+      row("transition:submit", "delivered"),
+      row("transition:approve", "dead", {
+        id: "dead-2",
+        dead_reason: 'refused: 409 invalid_transition — the ERP record is now "rejected" [erp-state:rejected]',
+      }),
+    ]);
+    expect(decision).toMatchObject({ kind: "refused", movedInErpTo: "rejected", secondPersonRequired: false });
   });
 
   it("names the ERP's segregation of duties as needing a second person", () => {
@@ -158,6 +171,7 @@ describe("summariseErpApprovalPass", () => {
           step: "transition:approve",
           outboxId: "o3",
           secondPersonRequired: true,
+          movedInErpTo: null,
           notified: 2,
         },
       ],

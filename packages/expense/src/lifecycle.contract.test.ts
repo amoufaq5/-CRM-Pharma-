@@ -1050,13 +1050,15 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
       // 0079's account guard sorts AFTER the freeze on purpose (`vet_…`), so an edit to the
       // account of a decided claim is refused as a substance edit; 0080's correction and
       // withdrawal guards sort around the lifecycle one, which fires before the withdrawal guard so
-      // an illegal move into `withdrawn` is reported as a transition.
+      // an illegal move into `withdrawn` is reported as a transition. 0151's contact guard sorts
+      // after the account guard, so a contact is checked against the account already vetted.
       expect(names).toEqual([
         "expense_claim_check_correction",
         TRIGGER,
         WITHDRAWAL_TRIGGER,
         FREEZE_TRIGGER,
         "expense_claim_vet_account",
+        "expense_claim_vet_contact",
       ]);
     });
   });

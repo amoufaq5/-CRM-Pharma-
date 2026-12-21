@@ -165,5 +165,5 @@ portal and Prices.
 - **Item-level discounts** (`discounts[][coupon]` on a subscription item) are assumed from the
   Stripe API version the deployment pins; the fake models them as Stripe documents them. A
   deployment on an older API version would need `coupon` on the item instead.
-- **The ERP's ADRs were renumbered** (0530–0532 became 0524–0526 in CrossEngin); ADR-0010 still
-  cites the old numbers.
+- ~~**The ERP's ADRs were renumbered** (0530–0532 became 0524–0526 in CrossEngin); ADR-0010 still
+  cites the old numbers.~~ Closed by commit `bb79afb`, recorded by ADR-0016.

@@ -247,12 +247,15 @@ These are the ERP's to make (read here, not edited):
   `active` subscription, monthly or annual, gets 30 free days, then the rest of the period.
 - **Access with no recorded row is full while the trial step is making the line.** A company whose
   step can never succeed (no Stripe key, a price missing from the catalog) keeps full access; the
-  step's error is on the administrator's screen and in the scheduler's log, and nothing escalates it.
+  step's error is on the administrator's screen and in the scheduler's log. ~~Nothing escalates
+  it.~~ Closed by ADR-0016 §14: after five failed attempts the administrators are told
+  (`billing_trial_stuck`), and again roughly daily while it stays stuck.
 - **A trialing company over 10 users** is told so but not moved — Stripe bills a trial nothing, so
   there is nothing to prorate. It moves, prorated from then, at the first pass after the trial
   converts (within the hour), so its first invoice is at u10.
-- **The scheduler needs the webhook secret too** (the configuration requires it whenever billing is
-  on) although it never verifies a signature; it is only checked for presence.
+- ~~**The scheduler needs the webhook secret too** (the configuration requires it whenever billing is
+  on) although it never verifies a signature; it is only checked for presence.~~ Closed by ADR-0016
+  §15.
 - **The 10-second access cache** means a lapse or a payment reaches the gate up to 10 seconds late
   on an API instance that did not receive the webhook.
 - **Quoted (over 200)** is told and logged, not acted on; there is no operator surface for it.

@@ -164,12 +164,14 @@ reimburse refusal in the store and over HTTP, and the 0078 lifecycle and retenti
 
 ## Open
 
-- A person rejecting a step leaves the claim `posted` and refused in the ERP; there is no CRM
+- ~~A person rejecting a step leaves the claim `posted` and refused in the ERP; there is no CRM
   state for "the ERP rejected it". Retrying files a fresh request; abandoning it is an operator
-  decision with no CRM-side route.
+  decision with no CRM-side route.~~ Closed by ADR-0004 (the `refused_in_erp` stage and the
+  withdraw route), recorded by ADR-0016.
 - The ERP's `reject` transition is never filed by the CRM; a person who wants to reject in the
   ERP rejects the proposal instead.
-- Nothing measured the ERP's behaviour if somebody moves the `Expense` in the ERP by hand
+- ~~Nothing measured the ERP's behaviour if somebody moves the `Expense` in the ERP by hand
   between steps; the next proposal would fail `invalid_transition` and dead-letter with a hint
-  to check the record.
-- The live gate still runs the ERP as the cluster superuser.
+  to check the record.~~ Closed by ADR-0016 §1: the CRM reads the record, settles a step already
+  taken and names a record moved where the transition cannot reach.
+- ~~The live gate still runs the ERP as the cluster superuser.~~ Closed by ADR-0008 §3.

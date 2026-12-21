@@ -207,6 +207,8 @@ export function erpSentence(line: ErpLine): string {
       return th(line.key, { step: t(stepKey(line.step)) });
     case "erp_refused_reason":
       return th(line.key, { reason: line.reason });
+    case "erp_moved_by_hand":
+      return th(line.key, { state: line.state });
     case "erp_withdrawn":
       return th(line.key, { date: line.date, reason: line.reason });
   }
@@ -410,7 +412,7 @@ async function withdraw(id: string, reason: string): Promise<void> {
     const parsed = result.kind === "ok" ? WithdrawResult.safeParse(result.body) : null;
     if (parsed === null || !parsed.success) return t("withdrawn");
     const left = parsed.data.erpRecordLeftIn;
-    return `${t("withdrawn")} ${t(`withdrawnLeft_${left}`, { id: parsed.data.erpExpenseId ?? "" })}`;
+    return `${t("withdrawn")} ${t(`withdrawnLeft_${left}`, { id: parsed.data.erpExpenseId ?? "", state: parsed.data.erpRecordState ?? "" })}`;
   });
   clearFormDraft();
 }

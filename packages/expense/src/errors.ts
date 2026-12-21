@@ -441,6 +441,10 @@ export function translateExpenseClaimError(err: unknown): Error {
   if (message.includes("expense-claim-account:")) {
     return new InvalidBeneficiaryError(message.slice(message.indexOf("expense-claim-account:")));
   }
+  // 0151 (docs/ADR-0016): the contact named is not one the ERP has published, or is at another account.
+  if (message.includes("expense-claim-contact:")) {
+    return new InvalidBeneficiaryError(message.slice(message.indexOf("expense-claim-contact:")));
+  }
   for (const name of [
     "expense_claim_hcp_is_named",
     "expense_claim_hcp_at_an_account",

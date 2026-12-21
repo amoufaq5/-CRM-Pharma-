@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { raiseForSupervisors, raiseNotification } from "@crm/notify";
 
 import { ControlledUnitsError, SampleIssueError, translateSampleError } from "./errors.js";
+import { caseOnlyCollisions, caseOnlyMatch, normaliseSerial } from "./serials.js";
 import { getLot, getTransaction, receiveSamples, registerLot, type MaterialKind, type SampleLot, type SampleTransaction } from "./store.js";
 
 /**
@@ -527,12 +528,16 @@ function confirmationSerials(issue: SampleIssue, given: readonly string[] | unde
   const issued = issue.issued_serials;
   if (issued === null || !issue.controlled) return given;
   if (given === undefined || given.length === 0) return issued;
-  const a = [...new Set(given.map((x) => x.trim()))].sort();
-  const b = [...issued].sort();
+  // Compared as typed serials are read (whitespace, NFC) and never folded to one case; the
+  // issued serials are returned as the ERP stored them (docs/ADR-0016).
+  const a = [...new Set(given.map(normaliseSerial))].sort();
+  const b = [...issued].map(normaliseSerial).sort();
   if (a.length !== given.length || a.length !== b.length || a.some((x, i) => x !== b[i])) {
+    const caseOnly = a.filter((x) => !b.includes(x)).map((x) => caseOnlyMatch(x, b)).filter((x) => x !== null);
     throw new ControlledUnitsError(
-      `sample issue ${issue.id}: the serials named are not the ${b.length} the warehouse issued; ` +
-        `report the serials that arrived as a wrong_serials difference`,
+      `sample issue ${issue.id}: the serials named are not the ${b.length} the warehouse issued` +
+        (caseOnly.length > 0 ? ` (${caseOnly.join(", ")} differ only in case from what was typed; serials are case-sensitive)` : "") +
+        `; report the serials that arrived as a wrong_serials difference`,
     );
   }
   return issued;
@@ -643,7 +648,13 @@ export async function disputeIssue(
         `sample issue ${issue.id}: the warehouse named no serials, so there are none to differ from; report what differs instead`,
       );
     }
-    const given = (input.observedSerials ?? []).map((x) => x.trim()).filter((x) => x.length > 0);
+    const given = (input.observedSerials ?? []).map(normaliseSerial).filter((x) => x.length > 0);
+    const collision = caseOnlyCollisions(given)[0];
+    if (collision !== undefined) {
+      throw new ControlledUnitsError(
+        `sample issue ${issue.id}: ${collision[0]} and ${collision[1]} differ only in case; serials are case-sensitive, so re-read the labels`,
+      );
+    }
     if (given.length === 0 || new Set(given).size !== given.length || given.length !== Number(input.receivedQuantity)) {
       throw new ControlledUnitsError(
         `sample issue ${issue.id}: a wrong_serials report names every serial that arrived, once each — ` +

@@ -174,6 +174,11 @@ export const ErpApproval = z.discriminatedUnion("stage", [
     reason: z.string().nullable(),
     outboxId: z.string(),
     secondPersonRequired: z.boolean(),
+    /**
+     * docs/ADR-0016: the state somebody set the ERP record to by hand, outside the CRM. Null for an
+     * ordinary refusal; optional so a client reads a server from before it.
+     */
+    movedInErpTo: z.string().nullable().optional(),
   }),
   z.object({ stage: z.literal("withdrawn"), at: z.string(), by: z.string(), reason: z.string() }),
 ]);
@@ -199,7 +204,9 @@ export const WithdrawResult = z
     refusedReason: z.string().nullable(),
     abandonedWrites: z.number().int(),
     erpExpenseId: z.string().nullable(),
-    erpRecordLeftIn: z.enum(["none", "draft", "submitted"]),
+    erpRecordLeftIn: z.enum(["none", "draft", "submitted", "moved"]),
+    /** docs/ADR-0016: the state the record was moved to by hand, when `erpRecordLeftIn` is `moved`. */
+    erpRecordState: z.string().nullable().optional(),
   })
   .passthrough();
 export type WithdrawResult = z.infer<typeof WithdrawResult>;
