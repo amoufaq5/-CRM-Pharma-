@@ -225,6 +225,13 @@ sign-in routes need a CRM session.
 | `POST /v1/admin/erp-connection/rotation` | stage the next ERP agent (**administrator**, with a reason); `202` — the scheduler verifies it |
 | `POST /v1/admin/erp-connection/rotation/switch` | make the verified next agent current; refused without a fresh clean verification |
 | `DELETE /v1/admin/erp-connection/rotation` | abandon a staged rotation (with a reason) |
+| `GET\|PUT /v1/places/accounts/:accountId[/location]`, `PUT /v1/pharmacies/:id/location` | a practice's or pharmacy's pin: `201` pins an unpinned place, `202` proposes moving a pinned one, which somebody else decides (docs/ADR-0013) |
+| `GET /v1/team/place-changes`, `POST /v1/place-changes/:id/approve\|reject\|withdraw` | proposed moves the caller may decide (the proposer's supervisor, or an **administrator**) |
+| `GET\|POST /v1/pharmacies`, `GET /v1/pharmacies/:id`, `POST /v1/pharmacies/:id/approve\|reject` | the company-wide pharmacy register; a rep's addition is `pending` until somebody else confirms it; same licence refused, a namesake within 75 m refused unless `confirmDistinct` |
+| `GET /v1/pharmacies/nearby` | nearest first, from `?accountId=` (a doctor's pin) or `?lat&lng` (not stored), `?radiusKm` up to 50 |
+| `GET\|POST /v1/accounts/:accountId/pharmacy-links`, `POST /v1/pharmacy-links/:id/end`, `GET /v1/reports/pharmacy-links` | dated doctor → dispensing pharmacy links, with an optional share and note; the report is scoped to the accounts the caller covers |
+| `GET /v1/visits/:id/place-check`, `GET /v1/team/place-checks`, `GET /v1/reports/place-checks` | check-in verification: how far each visit's check-in was from the practice, flagged `far_from_place`, `low_accuracy`, `no_checkin` or `no_place`; never blocks a visit |
+| `GET /v1/place-policy`, `PUT /v1/admin/place-policy`, `PATCH /v1/admin/pharmacies/:id`, `PUT /v1/admin/pharmacies/:id/territory`, `POST /v1/admin/pharmacies/import`, `POST /v1/admin/places/import` | thresholds, register corrections, a pharmacy's territory, CSV imports (**administrator**, with a reason) |
 
 Every error is RFC 9457 `application/problem+json` — one shape, no exceptions. The ERP
 emits two on the same API, and a client that handles only one misreads the other.

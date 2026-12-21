@@ -248,6 +248,25 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   // a retired area or class is retired (`active = false`), never deleted out from under a product.
   therapeutic_class_area_id_fkey: { table: "therapeutic_class", column: "area_id", parent: "therapeutic_area", onDelete: "RESTRICT" },
   product_classification_class_id_fkey: { table: "product_classification", column: "class_id", parent: "therapeutic_class", onDelete: "RESTRICT" },
+  // 0135-0137: places (docs/ADR-0013). RESTRICT everywhere but the visit check, which is part of
+  // its visit: a pharmacy is closed and a pin moved, never deleted, and who added or decided either
+  // is a record. The visit check CASCADEs because only a non-final visit can be deleted at all
+  // (0013), and a check of a visit that never happened describes nothing.
+  pharmacy_created_by_fkey: { table: "pharmacy", column: "created_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  pharmacy_decided_by_fkey: { table: "pharmacy", column: "decided_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  pharmacy_assignment_pharmacy_id_fkey: { table: "pharmacy_assignment", column: "pharmacy_id", parent: "pharmacy", onDelete: "RESTRICT" },
+  pharmacy_assignment_territory_id_fkey: { table: "pharmacy_assignment", column: "territory_id", parent: "territory", onDelete: "RESTRICT" },
+  place_location_pharmacy_id_fkey: { table: "place_location", column: "pharmacy_id", parent: "pharmacy", onDelete: "RESTRICT" },
+  place_location_captured_by_fkey: { table: "place_location", column: "captured_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  place_location_change_place_location_id_fkey: { table: "place_location_change", column: "place_location_id", parent: "place_location", onDelete: "RESTRICT" },
+  place_location_change_proposed_by_fkey: { table: "place_location_change", column: "proposed_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  place_location_change_decided_by_fkey: { table: "place_location_change", column: "decided_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  visit_place_check_visit_id_fkey: { table: "visit_place_check", column: "visit_id", parent: "visit", onDelete: "CASCADE" },
+  visit_place_check_rep_profile_id_fkey: { table: "visit_place_check", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  visit_place_check_place_location_id_fkey: { table: "visit_place_check", column: "place_location_id", parent: "place_location", onDelete: "RESTRICT" },
+  prescriber_pharmacy_link_pharmacy_id_fkey: { table: "prescriber_pharmacy_link", column: "pharmacy_id", parent: "pharmacy", onDelete: "RESTRICT" },
+  prescriber_pharmacy_link_created_by_fkey: { table: "prescriber_pharmacy_link", column: "created_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  prescriber_pharmacy_link_ended_by_fkey: { table: "prescriber_pharmacy_link", column: "ended_by", parent: "rep_profile", onDelete: "RESTRICT" },
 };
 
 /**
@@ -328,6 +347,9 @@ interface Fixture {
   /** 0094's therapeutic area and the class under it. */
   readonly area: string;
   readonly klass: string;
+  /** 0135's pharmacy and its pin, the parents the place references need. */
+  readonly pharm: string;
+  readonly place: string;
 }
 
 const fixture = (p: "a" | "b"): Fixture => ({
@@ -358,6 +380,8 @@ const fixture = (p: "a" | "b"): Fixture => ({
   erpTomb: `tomb_${p}${"0".repeat(31)}`,
   area: `${p}0000000-0000-4000-8000-0000000000e1`,
   klass: `${p}0000000-0000-4000-8000-0000000000e2`,
+  pharm: `${p}0000000-0000-4000-8000-000000000135`,
+  place: `${p}0000000-0000-4000-8000-000000001135`,
 });
 
 const A = fixture("a");
@@ -1000,6 +1024,100 @@ const PROBES: Readonly<Record<string, Probe>> = {
           VALUES ($1, 'item-fk-probe', $2)`,
     params: [TENANT_FK_B, A.klass],
   },
+  // 0135-0137 (docs/ADR-0013). User triggers are off in a probe, so the four-eyes, territory and
+  // pending-change guards do not answer first; the composite key is what refuses.
+  pharmacy_created_by_fkey: {
+    what: "a pharmacy added by another tenant's rep",
+    sql: `INSERT INTO crm.pharmacy (id, tenant_id, name, status, source, created_by)
+          VALUES (gen_random_uuid(), $1, 'FK probe pharmacy', 'active', 'admin', $2)`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  pharmacy_decided_by_fkey: {
+    what: "a pharmacy decided by another tenant's rep",
+    sql: `INSERT INTO crm.pharmacy (id, tenant_id, name, status, source, created_by, decided_by, decided_at)
+          VALUES (gen_random_uuid(), $1, 'FK probe pharmacy', 'active', 'admin', $2, $3, now())`,
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  pharmacy_assignment_pharmacy_id_fkey: {
+    what: "another tenant's pharmacy assigned to a territory",
+    sql: `INSERT INTO crm.pharmacy_assignment (tenant_id, pharmacy_id, territory_id, valid_from)
+          VALUES ($1, $2, $3, DATE '2026-01-01')`,
+    params: [TENANT_FK_B, A.pharm, B.terr1],
+  },
+  pharmacy_assignment_territory_id_fkey: {
+    what: "a pharmacy assigned to another tenant's territory",
+    sql: `INSERT INTO crm.pharmacy_assignment (tenant_id, pharmacy_id, territory_id, valid_from)
+          VALUES ($1, $2, $3, DATE '2026-01-01')`,
+    params: [TENANT_FK_B, B.pharm, A.terr1],
+  },
+  place_location_pharmacy_id_fkey: {
+    what: "a pin for another tenant's pharmacy",
+    sql: `INSERT INTO crm.place_location (tenant_id, place_kind, pharmacy_id, latitude, longitude, source, captured_by)
+          VALUES ($1, 'pharmacy', $2, 30.0, 31.0, 'import', $3)`,
+    params: [TENANT_FK_B, A.pharm, B.rep1],
+  },
+  place_location_captured_by_fkey: {
+    what: "a pin captured by another tenant's rep",
+    sql: `INSERT INTO crm.place_location (tenant_id, place_kind, erp_account_id, latitude, longitude, source, captured_by)
+          VALUES ($1, 'account', 'acct-fk-probe', 30.0, 31.0, 'import', $2)`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  place_location_change_place_location_id_fkey: {
+    what: "a proposal to move another tenant's pin",
+    sql: `INSERT INTO crm.place_location_change (tenant_id, place_location_id, latitude, longitude, distance_moved_m, reason, proposed_by)
+          VALUES ($1, $2, 30.0, 31.0, 0, 'a cross-tenant probe of the key', $3)`,
+    params: [TENANT_FK_B, A.place, B.rep1],
+  },
+  place_location_change_proposed_by_fkey: {
+    what: "a proposal made by another tenant's rep",
+    sql: `INSERT INTO crm.place_location_change (tenant_id, place_location_id, latitude, longitude, distance_moved_m, reason, proposed_by)
+          VALUES ($1, $2, 30.0, 31.0, 0, 'a cross-tenant probe of the key', $3)`,
+    params: [TENANT_FK_B, B.place, A.rep1],
+  },
+  place_location_change_decided_by_fkey: {
+    what: "a proposal decided by another tenant's rep",
+    sql: `INSERT INTO crm.place_location_change (tenant_id, place_location_id, latitude, longitude, distance_moved_m, reason,
+                                                 proposed_by, status, decided_by, decided_at)
+          VALUES ($1, $2, 30.0, 31.0, 0, 'a cross-tenant probe of the key', $3, 'approved', $4, now())`,
+    params: [TENANT_FK_B, B.place, B.rep1, A.rep1],
+  },
+  visit_place_check_visit_id_fkey: {
+    what: "a check-in verdict on another tenant's visit",
+    sql: `INSERT INTO crm.visit_place_check (tenant_id, visit_id, rep_profile_id, far_threshold_m, max_accuracy_m, verdict)
+          VALUES ($1, $2, $3, 300, 150, 'no_checkin')`,
+    params: [TENANT_FK_B, A.vis, B.rep1],
+  },
+  visit_place_check_rep_profile_id_fkey: {
+    what: "a check-in verdict naming another tenant's rep",
+    sql: `INSERT INTO crm.visit_place_check (tenant_id, visit_id, rep_profile_id, far_threshold_m, max_accuracy_m, verdict)
+          VALUES ($1, $2, $3, 300, 150, 'no_checkin')`,
+    params: [TENANT_FK_B, B.vis, A.rep1],
+  },
+  visit_place_check_place_location_id_fkey: {
+    what: "a check-in measured against another tenant's pin",
+    sql: `INSERT INTO crm.visit_place_check (tenant_id, visit_id, rep_profile_id, place_location_id, distance_m,
+                                             far_threshold_m, max_accuracy_m, verdict)
+          VALUES ($1, $2, $3, $4, 10, 300, 150, 'near')`,
+    params: [TENANT_FK_B, B.vis, B.rep1, A.place],
+  },
+  prescriber_pharmacy_link_pharmacy_id_fkey: {
+    what: "a doctor linked to another tenant's pharmacy",
+    sql: `INSERT INTO crm.prescriber_pharmacy_link (id, tenant_id, erp_account_id, pharmacy_id, valid_from, created_by)
+          VALUES (gen_random_uuid(), $1, 'acct-fk', $2, DATE '2026-01-01', $3)`,
+    params: [TENANT_FK_B, A.pharm, B.rep1],
+  },
+  prescriber_pharmacy_link_created_by_fkey: {
+    what: "a pharmacy link recorded by another tenant's rep",
+    sql: `INSERT INTO crm.prescriber_pharmacy_link (id, tenant_id, erp_account_id, pharmacy_id, valid_from, created_by)
+          VALUES (gen_random_uuid(), $1, 'acct-fk', $2, DATE '2026-01-01', $3)`,
+    params: [TENANT_FK_B, B.pharm, A.rep1],
+  },
+  prescriber_pharmacy_link_ended_by_fkey: {
+    what: "a pharmacy link ended by another tenant's rep",
+    sql: `INSERT INTO crm.prescriber_pharmacy_link (id, tenant_id, erp_account_id, pharmacy_id, valid_from, valid_to, created_by, ended_by)
+          VALUES (gen_random_uuid(), $1, 'acct-fk', $2, DATE '2026-01-01', DATE '2026-02-01', $3, $4)`,
+    params: [TENANT_FK_B, B.pharm, B.rep1, A.rep1],
+  },
 };
 
 /** Thrown when a probe's row was NOT refused, to force the probe transaction to roll back. */
@@ -1171,6 +1289,18 @@ describe("a cross-tenant reference is refused by the database", () => {
         },
       );
 
+      // 0135's register row and its pin, as an import would write them.
+      await tx.query(
+        `INSERT INTO crm.pharmacy (id, tenant_id, name, status, source, created_by)
+         VALUES ($1, $2, 'FK Pharmacy', 'active', 'import', $3)`,
+        [f.pharm, tenant, f.rep1],
+      );
+      await tx.query(
+        `INSERT INTO crm.place_location (id, tenant_id, place_kind, pharmacy_id, latitude, longitude, source, captured_by)
+         VALUES ($1, $2, 'pharmacy', $3, 30.05, 31.25, 'import', $4)`,
+        [f.place, tenant, f.pharm, f.rep1],
+      );
+
       // 0052's receipt, which needs its tenant marked `erp_deleted` first (that trigger is
       // the pairing 0050 and 0052 build between a stop, an ERP tombstone and a CRM one). These
       // two tenants exist only for this suite, so stopping them costs nothing — and the
@@ -1220,6 +1350,9 @@ describe("a cross-tenant reference is refused by the database", () => {
     "sample_issue", "sample_unit", "sample_unit_movement", "sample_reconciliation", "rep_stock_location",
     // 0094: attributed configuration, so a fixture's DELETE would otherwise need an author.
     "product_classification", "therapeutic_class", "therapeutic_area",
+    // 0135-0137: a pin, a pharmacy and a link refuse deletion, and a frozen check is a record.
+    "visit_place_check", "prescriber_pharmacy_link", "place_location_change", "place_location",
+    "pharmacy_assignment", "pharmacy",
   ];
 
   const unseed = async (tenant: string): Promise<void> => {
@@ -1231,6 +1364,10 @@ describe("a cross-tenant reference is refused by the database", () => {
         // Attachments first: they are RESTRICT onto `crm.rep_profile` and onto each other,
         // and `crm.attachment` is the parent of the other two.
         "attachment_access", "attachment_blob", "attachment",
+        // 0135-0137, children before parents: the links and the checks name the pin and the
+        // pharmacy, and the pin names the pharmacy.
+        "visit_place_check", "prescriber_pharmacy_link", "place_location_change", "place_location",
+        "pharmacy_assignment", "pharmacy",
         "notification_endpoint_probe",
         "notification_delivery", "notification", "notification_endpoint",
         "disposal_obligation", "sample_reconciliation", "rep_stock_location",
