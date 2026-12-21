@@ -16,6 +16,7 @@ export {
   PROJECTIONS,
   REP_PROJECTION,
   WAREHOUSE_PROJECTION,
+  CONTACT_PROJECTION,
   projectionFor,
   type SnapshotName,
   type SnapshotProjection,

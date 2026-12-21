@@ -114,6 +114,8 @@ export const en = {
   erp_waiting_second: "Waiting for a SECOND person in the ERP to approve it ({step}) — the ERP needs two different approvers.",
   erp_refused: "Refused in the ERP at {step}.",
   erp_refused_reason: "Their reason: {reason}",
+  erp_moved_by_hand:
+    "Somebody in the ERP set its record to \"{state}\" by hand, so asking again will not help. Your manager can close this claim, or have the record put right in the ERP first.",
   erp_refused_second:
     "The ERP refused it because the person who created the ERP record cannot also approve it. A different person in the ERP can — ask your manager to retry once that person is lined up.",
   erp_refused_next:
@@ -141,6 +143,7 @@ export const en = {
   withdrawnLeft_none: "There is no ERP record to tidy up: the ERP refused to record it at all.",
   withdrawnLeft_draft: "The ERP record {id} was left in draft — Finance can close it there.",
   withdrawnLeft_submitted: "The ERP record {id} was left submitted — Finance can close it there.",
+  withdrawnLeft_moved: "The ERP record {id} is \"{state}\" — somebody set it there in the ERP by hand.",
   decided_approve: "Claim approved.",
   decided_reject: "Claim rejected.",
   decided_post: "Claim sent to Finance.",

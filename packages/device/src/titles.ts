@@ -98,6 +98,16 @@ export const PUSH_TITLES: Readonly<Record<NotificationKind, Readonly<Record<Push
     en: "The CRM plan changed",
     ar: "تغيّرت خطة اشتراك نظام إدارة العملاء",
   },
+  // 0150 (docs/ADR-0016): to the claimant, once, when a manager closes a claim the ERP refused.
+  expense_withdrawn: {
+    en: "An expense claim was closed",
+    ar: "أُغلقت مطالبة مصروفات",
+  },
+  // 0150 (docs/ADR-0016): to administrators, when the CRM line's setup keeps failing.
+  billing_trial_stuck: {
+    en: "The CRM subscription could not be set up",
+    ar: "تعذّر إعداد اشتراك نظام إدارة العملاء",
+  },
 };
 
 const GENERIC: Readonly<Record<PushLocale, string>> = {

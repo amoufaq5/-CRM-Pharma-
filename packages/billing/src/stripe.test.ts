@@ -152,6 +152,10 @@ describe("billing configuration", () => {
   it("needs the webhook secret when on, and refuses a malformed key or base URL at boot", () => {
     expect(() => billingConfigFromEnv({ CRM_BILLING: "on" })).toThrow(/CRM_STRIPE_WEBHOOK_SECRET/);
     expect(() => billingConfigFromEnv({ CRM_BILLING: "on", CRM_STRIPE_WEBHOOK_SECRET: "secret" })).toThrow(/whsec_/);
+    // A process that never verifies a webhook (the scheduler) does not need the secret, but a set
+    // one is still checked for shape (docs/ADR-0016).
+    expect(billingConfigFromEnv({ CRM_BILLING: "on" }, { verifiesWebhooks: false })).toMatchObject({ enabled: true, webhookSecret: null });
+    expect(() => billingConfigFromEnv({ CRM_BILLING: "on", CRM_STRIPE_WEBHOOK_SECRET: "secret" }, { verifiesWebhooks: false })).toThrow(/whsec_/);
     expect(() => billingConfigFromEnv({ CRM_BILLING: "on", CRM_STRIPE_WEBHOOK_SECRET: SECRET, STRIPE_API_KEY: "pk_test_123456789" })).toThrow(/sk_/);
     expect(() =>
       billingConfigFromEnv({ CRM_BILLING: "on", CRM_STRIPE_WEBHOOK_SECRET: SECRET, STRIPE_API_BASE_URL: "http://stripe.example.com" }),

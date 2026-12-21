@@ -147,3 +147,43 @@ describe("the sign-in administration screen", () => {
     expect(adm.eventMeta({ method: "admin", reason: null })).toBe("administrator");
   });
 });
+
+describe("the sign-in activity filter and per-session sign-out (docs/ADR-0016)", () => {
+  it("builds the events query for a filter, with 'to' covering the whole day", () => {
+    expect(adm.activityPath({ outcome: "", method: "", from: "", to: "" }, "json")).toBe("/v1/admin/sign-in/events?limit=30");
+    const path = adm.activityPath({ outcome: "failed", method: "password", from: "2026-03-01", to: "2026-03-01" }, "csv");
+    const q = new URL(`https://x${path}`).searchParams;
+    expect(q.get("outcome")).toBe("failed");
+    expect(q.get("method")).toBe("password");
+    expect(q.get("format")).toBe("csv");
+    expect(q.get("limit")).toBeNull();
+    const from = new Date(q.get("from") ?? "");
+    const to = new Date(q.get("to") ?? "");
+    expect(to.getTime() - from.getTime()).toBe(24 * 3600 * 1000);
+    // A half-typed date is not sent rather than sent as something the server refuses.
+    expect(adm.activityPath({ outcome: "", method: "", from: "2026-3", to: "" }, "json")).not.toContain("from=");
+  });
+
+  it("offers the filter and the export, and lists one rep's sessions with a sign-out for each", () => {
+    adm.admin.reps = [];
+    adm.admin.error = null;
+    adm.admin.events = [];
+    adm.admin.filter = { outcome: "locked", method: "", from: "", to: "" };
+    adm.admin.sessions = {
+      rep: "r1",
+      name: "Rania Haddad",
+      rows: [
+        { id: "s1", method: "password", deviceLabel: "Pixel 8", authenticatedAt: "2026-03-01T08:00:00Z", lastUsedAt: null, expiresAt: "2026-03-31T08:00:00Z", current: false },
+      ],
+    };
+    const html = adm.renderAdmin();
+    expect(html).toContain('id="activity-filter"');
+    expect(html).toContain('id="activity-export"');
+    expect(html).toMatch(/<option value="locked" selected>/);
+    expect(html).toContain("Rania Haddad's sessions");
+    expect(html).toContain('data-signin-session="s1"');
+    expect(html).toContain("Pixel 8");
+    adm.admin.sessions = null;
+    adm.admin.filter = { outcome: "", method: "", from: "", to: "" };
+  });
+});

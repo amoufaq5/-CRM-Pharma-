@@ -9,6 +9,7 @@ import type {
 } from "@crm/acl";
 
 import { parseAgentKeys, TenantErpCredential, type AgentKeyRing } from "./agent-key.js";
+import { reloadAgentKeys, type AgentKeyReloadOutcome } from "./agent-key-reload.js";
 import { ServiceCredential, type MintEvent } from "./credential.js";
 import { PostgresServiceKeyRegistry } from "./key-registry.js";
 import { PostgresServiceRoleSource } from "./role-source.js";
@@ -208,6 +209,14 @@ export interface BuiltCredential {
   readonly agentKeys: readonly AgentKeyIdentity[];
   /** A condition worth logging that is not worth refusing to start over. */
   readonly warning: string | null;
+  /**
+   * The file the agent keys were read from, which `reloadAgentKeys` reads again; null when they
+   * came from `ERP_AGENT_KEYS` (a running process cannot re-read its own environment) or there
+   * are none (docs/ADR-0016).
+   */
+  readonly agentKeysFile: string | null;
+  /** Re-reads `agentKeysFile` and swaps the keys in if that is safe; see `agent-key-reload.ts`. */
+  reloadAgentKeys(): Promise<AgentKeyReloadOutcome>;
 }
 
 export interface BuildCredentialOptions {
@@ -248,6 +257,8 @@ export async function buildServiceCredential(opts: BuildCredentialOptions): Prom
       kind: "static",
       kid: null,
       agentKeys: [],
+      agentKeysFile: null,
+      reloadAgentKeys: () => Promise.resolve({ kind: "refused" as const, reason: "a static ERP_TOKEN credential has no agent keys" }),
       warning:
         "using the static ERP_TOKEN credential. Development only — it is shared across tenants, " +
         "carries whatever role the ERP bound it to, and cannot be rotated without a restart.",
@@ -274,5 +285,22 @@ export async function buildServiceCredential(opts: BuildCredentialOptions): Prom
   }
 
   const credential = new TenantErpCredential({ principals, agentKeys: config.agentKeys, service });
-  return { credential, kind: "per_tenant", kid, agentKeys: credential.agentKeyIdentities(), warning };
+  const filePath = env["ERP_AGENT_KEYS_FILE"];
+  const agentKeysFile = filePath !== undefined && filePath !== "" ? filePath : null;
+  const readFile = opts.readFile ?? defaultReadFile;
+  return {
+    credential,
+    kind: "per_tenant",
+    kid,
+    agentKeys: credential.agentKeyIdentities(),
+    warning,
+    agentKeysFile,
+    reloadAgentKeys: () =>
+      agentKeysFile === null
+        ? Promise.resolve({
+            kind: "refused" as const,
+            reason: "the agent keys come from ERP_AGENT_KEYS, which a running process cannot re-read; use ERP_AGENT_KEYS_FILE to rotate without a restart",
+          })
+        : reloadAgentKeys({ target: credential, principals, read: () => readFile(agentKeysFile), path: agentKeysFile }),
+  };
 }

@@ -416,4 +416,5 @@ export const ar: TranslationOf<typeof en> = {
   unmirrored_no_witness: "لم يكن للإتلاف شاهد، ونظام تخطيط الموارد لا يسجّله إلا بشاهد",
   unmirrored_rep_not_linked: "المندوب غير مربوط بموظف في نظام تخطيط الموارد",
   unmirrored_witness_not_linked: "الشاهد غير مربوط بموظف في نظام تخطيط الموارد",
+  unmirrored_unwitnessed_write_off: "شطب الصلاحية بلا شاهد، ونظام تخطيط الموارد لا يسجّل إتلاف المخزون إلا بشاهد؛ أتلفه بحضور شاهد أو أعده إلى المستودع",
 };

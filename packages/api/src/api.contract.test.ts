@@ -15,6 +15,8 @@ import {
   withFixtureAttribution,
   registerFixtureTenant,} from "@crm/db/testing";
 
+import * as client from "@crm/client";
+import { z } from "zod";
 import { startApi, type RunningApi } from "./server.js";
 import type { JwksKey } from "./jwt.js";
 
@@ -893,6 +895,50 @@ describe("the API, end to end", () => {
 
       const narrow = await call("GET", "/v1/samples/expiring?withinDays=10&on=2026-10-01");
       expect(narrow.body.data).toHaveLength(0);
+    });
+
+    /**
+     * docs/ADR-0016, closing ADR-0005's last open item: every custody read is parsed with the very
+     * schema the field app's screen parses it with. `@crm/api` and `@crm/client` were tested
+     * apart, so a route could rename a field its screen reads and both suites stay green — which
+     * is how the unit-history mismatch ADR-0005 records got through. Each list is asserted
+     * non-empty first, because an empty array parses against any row schema.
+     */
+    it("answers every custody read in the shape the field app's schemas read", async () => {
+      const lotId = await aLot("2026-10-20");
+      await receipt(lotId, 20);
+      const sent = await call("POST", "/v1/samples/transfers", {
+        body: { id: randomUUID(), lotId, quantity: 5, occurredAt: "2026-10-06T08:00:00.000Z", toRepProfileId: otherRep },
+      });
+      expect(sent.status).toBe(201);
+      // An obligation exists only once the expiry sweep has found expired stock in a bag.
+      const { sweepExpiredStock } = await import("@crm/sample");
+      await withTenantContext(admin, TENANT, (tx) => sweepExpiredStock(tx, TENANT, { asOf: new Date("2026-10-25T02:00:00Z") }));
+      const theirs = token({ sub: "idp|rep2", tenant: TENANT });
+      const reads: readonly [string, string, z.ZodTypeAny, string?][] = [
+        ["holdings", "/v1/samples/holdings", client.HoldingList],
+        ["expiring", "/v1/samples/expiring?withinDays=60&on=2026-10-01", client.ExpiringHoldingList],
+        ["ledger", "/v1/samples/ledger", client.LedgerList],
+        ["recallable", "/v1/samples/transfers/recallable", client.RecallableTransferList],
+        ["incoming", "/v1/samples/transfers/incoming", client.IncomingTransferList, theirs],
+        ["transfer peers", "/v1/samples/transfer-peers", client.TransferPeerList],
+        ["warehouses", "/v1/samples/warehouses", client.WarehouseList],
+        ["obligations", "/v1/samples/obligations?on=2026-10-25", client.ObligationList],
+      ];
+      for (const [name, path, schema, auth] of reads) {
+        const res = await call("GET", path, auth === undefined ? {} : { auth });
+        expect(res.status, name).toBe(200);
+        expect((res.body as { data: unknown[] }).data.length, `${name} must not be empty, or the parse proves nothing`).toBeGreaterThan(0);
+        const parsed = schema.safeParse(res.body);
+        expect(parsed.success ? null : { name, issues: parsed.error.issues }).toBeNull();
+      }
+      const obligation = (await call("GET", "/v1/samples/obligations?on=2026-10-25")).body.data[0] as { lot_id: string };
+      const history = await call("GET", `/v1/samples/obligations/${obligation.lot_id}/history`);
+      expect(history.body.data.length).toBeGreaterThan(0);
+      expect(client.ObligationHistoryList.safeParse(history.body).success).toBe(true);
+      const policy = await call("GET", "/v1/samples/disposal-policy");
+      const parsedPolicy = client.DisposalPolicy.safeParse(policy.body);
+      expect(parsedPolicy.success ? null : parsedPolicy.error.issues).toBeNull();
     });
 
     it("moves material to another rep and back through the transfer routes", async () => {
@@ -2761,9 +2807,10 @@ describe("the API, end to end", () => {
         question: string;
       }[];
       expect(unmirrored.length).toBeGreaterThan(0);
-      expect(unmirrored.map((u) => `${u.source_table}.${u.source_column}`)).toContain(
-        "visit.erp_contact_id",
-      );
+      // Since docs/ADR-0016 a contact is mirrored, so `visit.erp_contact_id` left this list; a
+      // reference the CRM still has no mirror for stays on it.
+      const names = unmirrored.map((u) => `${u.source_table}.${u.source_column}`);
+      expect(names).not.toContain("visit.erp_contact_id");
       expect(unmirrored.every((u) => u.question.length > 10)).toBe(true);
     });
 

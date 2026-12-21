@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { ErpClient, type FetchLike } from "@crm/acl";
 import { erpStockMovementReader } from "../stock-movements.js";
-import { buildServiceCredential } from "@crm/credential";
+import { buildServiceCredential, watchAgentKeyFile } from "@crm/credential";
 import { DEFAULT_PUSH_SECRET_ENV, PushDispatcher, PushSender, parseServiceAccount } from "@crm/device";
 import {
   EndpointProbeRunner,
@@ -342,7 +342,9 @@ async function main(): Promise<void> {
   const push = buildPush(pool);
   // 0120 (docs/ADR-0010): the CRM's billing of its own module, from the environment only. Said at
   // boot either way; a configuration that is on and cannot work refuses here, not at the first tick.
-  const billingConfig = billingConfigFromEnv(process.env);
+  // The scheduler never receives a Stripe webhook, so it does not need that endpoint's secret
+  // (docs/ADR-0016); the API, which serves the route, still refuses to start without it.
+  const billingConfig = billingConfigFromEnv(process.env, { verifiesWebhooks: false });
   const billingBoot = formatBillingBootLine(billingConfig);
   console.log(JSON.stringify({ ts: new Date().toISOString(), type: "billing", level: billingBoot.level, detail: billingBoot.line }));
   const billing = billingConfig.enabled ? new BillingService({ pool, config: billingConfig }) : undefined;
@@ -392,10 +394,33 @@ async function main(): Promise<void> {
     onEvent: log,
   });
 
+  /**
+   * The agent key file, read again on change or SIGHUP (docs/ADR-0016), so a rotation's
+   * "add the next key" and "remove the old one" no longer need a restart. A refused file keeps
+   * the keys in use and says why; nothing here ever prints a key.
+   */
+  let reloading = Promise.resolve();
+  const reloadAgentKeys = (cause: string): void => {
+    reloading = reloading.then(async () => {
+      const outcome = await built.reloadAgentKeys();
+      const ts = new Date().toISOString();
+      if (outcome.kind === "reloaded") {
+        // What the client learned about each changed tenant's agent is asked again.
+        for (const tenantId of outcome.changedTenants) client.forgetAgentIdentity(tenantId);
+        console.log(JSON.stringify({ ts, type: "agent_keys_reloaded", cause, changedTenants: outcome.changedTenants, agentKeys: outcome.agentKeys }));
+      } else if (outcome.kind === "refused") {
+        console.error(JSON.stringify({ ts, type: "agent_keys_reload_refused", cause, reason: outcome.reason }));
+      }
+    });
+  };
+  const stopWatchingKeys = built.agentKeysFile !== null ? watchAgentKeyFile(built.agentKeysFile, () => reloadAgentKeys("file_changed")) : () => undefined;
+  process.on("SIGHUP", () => reloadAgentKeys("SIGHUP"));
+
   let shuttingDown = false;
   const shutdown = (signal: string): void => {
     if (shuttingDown) return; // a second Ctrl-C must not race the first
     shuttingDown = true;
+    stopWatchingKeys();
     console.log(JSON.stringify({ ts: new Date().toISOString(), type: "shutdown", signal }));
     // Waits for the tick in flight, so a deploy never kills a half-drained
     // outbox mid-dispatch.

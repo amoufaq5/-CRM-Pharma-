@@ -190,11 +190,14 @@ to their tables.
 
 ## Open
 
-- **The outbox's reauthenticate path does not try a refresh first.** The app refreshes on a
+- ~~**The outbox's reauthenticate path does not try a refresh first.** The app refreshes on a
   timer, before a drain, and on coming back online; a refusal classified `reauthenticate` mid-drain
-  still sends the rep to the sign-in screen.
+  still sends the rep to the sign-in screen.~~ Closed by ADR-0016 §4.
 - **Microsoft Entra omits `email_verified` by default**, so the verified-email first link does not
   work there; an administrator must link by subject, or the tenant must add the optional claim.
-- The reset email has no per-address rate limit beyond the lockout and the generic route.
-- No admin route lists a rep's active sessions individually; revocation is all-or-nothing.
-- The sign-in activity screen shows the latest events, not a filtered or exported history.
+- ~~The reset email has no per-address rate limit beyond the lockout and the generic route.~~
+  Closed by ADR-0016 §5.
+- ~~No admin route lists a rep's active sessions individually; revocation is all-or-nothing.~~
+  Closed by ADR-0016 §6.
+- ~~The sign-in activity screen shows the latest events, not a filtered or exported history.~~
+  Closed by ADR-0016 §7.

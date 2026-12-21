@@ -244,12 +244,13 @@ asked for.
 
 ## Open
 
-- A manager's approval for a count's adjustment of a non-controlled lot.
-- The ERP follow-ups above, in the order F1, F2, F3.
+- A manager's approval for a count's adjustment of a non-controlled lot. Assessed in ADR-0016 §9:
+  a product decision, left open.
+- ~~The ERP follow-ups above, in the order F1, F2, F3.~~ Closed by ADR-0009, which closes F1–F5.
 - A prescriber licence register, if controlled samples are to be handed out where one is
-  required.
-- Nothing compares a route's response with the client schema that reads it: `@crm/api` does
+  required. Assessed in ADR-0016 §11: it needs a source for licences, left open.
+- ~~Nothing compares a route's response with the client schema that reads it: `@crm/api` does
   not depend on `@crm/client`, so the unit-history mismatch above passed both packages' tests.
   The harness that found it (every custody read, parsed with its screen's schema, against the
   live API) is not in the repository; a contract test that imports the client's schemas
-  would make it permanent.
+  would make it permanent.~~ Closed by ADR-0016 §10.

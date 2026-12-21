@@ -285,8 +285,10 @@ English and Modern Standard Arabic.
 - The deletion states (`pending_deletion`, `deleted`) were not reached live: the shipped compose
   mounts no deletion-request route. They are covered by `packages/relay/src/standing.contract.test.ts`
   against the ERP's documented answers, and by the classifier tests.
-- The key file is read at boot, so loading the next key is a scheduler restart. A rotation with
-  no restart needs the key source to be re-read (or a secret store), which is not built.
+- ~~The key file is read at boot, so loading the next key is a scheduler restart. A rotation with
+  no restart needs the key source to be re-read (or a secret store), which is not built.~~ Closed
+  by ADR-0016 §8: the file is re-read on change or `SIGHUP`, refusing a file that drops a pinned or
+  staged agent's key.
 - `tenant_deletion_watch` still asks the tombstone route and answers `unknown` to an agent; it
   remains useful only for the older service-token path.
 - DKIM was verified against dkimpy, not through a production relay; key rotation is a new

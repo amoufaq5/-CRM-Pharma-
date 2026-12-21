@@ -15,8 +15,15 @@ import {
   generateTemporaryPassword,
   issuerProblem,
   linkSsoSubject,
+  SIGN_IN_EVENT_METHODS,
+  SIGN_IN_EVENTS_EXPORT_MAX,
+  SIGN_IN_OUTCOMES,
   listSignInEvents,
   normaliseEmail,
+  recordSignInEvent,
+  signInEventsCsv,
+  type SignInEventMethod,
+  type SignInOutcome,
   openSsoLinkWindow,
   pepperRingFromEnv,
   readPolicy,
@@ -984,6 +991,26 @@ export function addSignInRoutes(router: Router<Principal>, deps: SignInRouteDeps
     return { status: 200, body: { revoked } };
   });
 
+  /**
+   * docs/ADR-0016: one session at a time. The lost phone can be signed out without signing the rep
+   * out of the laptop they are reporting it from. A session id that is not this rep's — or is
+   * already over — is 404, so an id from another rep or tenant revokes nothing and says so.
+   */
+  repRoute("POST", "/sessions/:sessionId/revoke", async (ctx, signIn, rep, tx) => {
+    const sessionId = parse(UUID, ctx.params["sessionId"]);
+    const revoked = await signIn.service.revokeSession(tx, ctx.principal.tenantId, rep, sessionId);
+    if (!revoked) throw notFound("no live session with that id for this rep");
+    await recordSignInEvent(tx, {
+      tenantId: ctx.principal.tenantId,
+      repProfileId: rep,
+      method: "admin",
+      outcome: "signed_out",
+      reason: "admin_revoked_one",
+      actorRepProfileId: ctx.principal.repProfileId,
+    });
+    return { status: 200, body: { revoked: 1 } };
+  });
+
   repRoute("POST", "/sso-link", async (ctx, signIn, rep, tx) => {
     const body = parse(
       z
@@ -1031,6 +1058,43 @@ export function addSignInRoutes(router: Router<Principal>, deps: SignInRouteDeps
     return { status: 200, body: { unlinked: removed } };
   });
 
+  /**
+   * docs/ADR-0016: a rep's live sessions, one by one — method, device label, when it started and was
+   * last used, when it ends. Never a token. Read under the same administrator gate as every other
+   * route here.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/admin/sign-in/reps/:id/sessions",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const signIn = requireSignIn(deps);
+      const p = ctx.principal;
+      requireRole(p, "administrator");
+      const repProfileId = parse(UUID, ctx.params["id"]);
+      const sessions = await inTenant(deps, p, async (tx) => {
+        const { rowCount } = await tx.query(`SELECT 1 FROM crm.rep_profile WHERE tenant_id = $1 AND id = $2`, [p.tenantId, repProfileId]);
+        if ((rowCount ?? 0) === 0) throw notFound("no such rep");
+        return signIn.service.listLiveSessions(tx, p.tenantId, repProfileId);
+      });
+      return {
+        status: 200,
+        body: {
+          sessions: sessions.map((s) => ({
+            id: s.id,
+            method: s.method,
+            deviceLabel: s.device_label,
+            authenticatedAt: s.authenticated_at.toISOString(),
+            createdAt: s.created_at.toISOString(),
+            lastUsedAt: s.last_used_at.toISOString(),
+            idleExpiresAt: s.idle_expires_at.toISOString(),
+            expiresAt: s.expires_at.toISOString(),
+            current: s.id === p.session?.id,
+          })),
+        },
+      };
+    },
+  });
+
   router.add({
     method: "GET",
     pattern: "/v1/admin/sign-in/events",
@@ -1040,9 +1104,57 @@ export function addSignInRoutes(router: Router<Principal>, deps: SignInRouteDeps
       requireRole(p, "administrator");
       const rep = ctx.query.get("rep");
       if (rep !== null) parse(UUID, rep);
-      const limit = Number(ctx.query.get("limit") ?? "100");
-      if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw validationFailed("limit must be 1..500", { limit: "range" });
-      const rows = await inTenant(deps, p, (tx) => listSignInEvents(tx, p.tenantId, { repProfileId: rep, limit }));
+      // docs/ADR-0016: narrowed by outcome (repeatable or comma-separated), method and a [from, to)
+      // window, and exported as CSV with `format=csv`. Each value is checked against 0100's
+      // vocabulary, so a typo is a 422 naming it rather than an empty list that reads as "nothing".
+      const format = ctx.query.get("format") ?? "json";
+      if (format !== "json" && format !== "csv") throw validationFailed("format must be json or csv", { format: "unknown" });
+      const max = format === "csv" ? SIGN_IN_EVENTS_EXPORT_MAX : 500;
+      const limit = Number(ctx.query.get("limit") ?? (format === "csv" ? String(max) : "100"));
+      if (!Number.isInteger(limit) || limit < 1 || limit > max) throw validationFailed(`limit must be 1..${String(max)}`, { limit: "range" });
+      const outcomes = ctx.query
+        .getAll("outcome")
+        .flatMap((v) => v.split(","))
+        .map((v) => v.trim())
+        .filter((v) => v !== "");
+      for (const o of outcomes) {
+        if (!(SIGN_IN_OUTCOMES as readonly string[]).includes(o)) throw validationFailed(`unknown outcome ${o}`, { outcome: "unknown" });
+      }
+      const method = ctx.query.get("method");
+      if (method !== null && !(SIGN_IN_EVENT_METHODS as readonly string[]).includes(method)) {
+        throw validationFailed(`unknown method ${method}`, { method: "unknown" });
+      }
+      const when = (name: "from" | "to"): Date | null => {
+        const raw = ctx.query.get(name);
+        if (raw === null || raw === "") return null;
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) throw validationFailed(`${name} is not a date`, { [name]: "not_a_date" });
+        return d;
+      };
+      const from = when("from");
+      const to = when("to");
+      if (from !== null && to !== null && from >= to) throw validationFailed("from must be before to", { from: "after_to" });
+      const rows = await inTenant(deps, p, (tx) =>
+        listSignInEvents(tx, p.tenantId, {
+          repProfileId: rep,
+          limit,
+          maxLimit: max,
+          outcomes: outcomes as SignInOutcome[],
+          method: method as SignInEventMethod | null,
+          from,
+          to,
+        }),
+      );
+      if (format === "csv") {
+        return {
+          status: 200,
+          body: signInEventsCsv(rows),
+          headers: {
+            "content-type": "text/csv; charset=utf-8",
+            "content-disposition": 'attachment; filename="sign-in-activity.csv"',
+          },
+        };
+      }
       return {
         status: 200,
         body: {

@@ -476,6 +476,65 @@ describe("the CRM's own sign-in, over HTTP", () => {
       expect((await call("POST", `${repPath}/sessions/revoke`, { auth: other.body["access_token"] as string, body: {} })).status).toBe(404);
     });
 
+    /** docs/ADR-0016: a rep's sessions one by one, and one of them ended without the others. */
+    it("lists a rep's live sessions and signs out exactly one of them", async () => {
+      const { id, tokens } = await onboard("rep@acme.test", "a long and private phrase");
+      const second = await call("POST", "/v1/auth/sign-in", {
+        body: { company: TENANT, email: "rep@acme.test", password: "a long and private phrase", device: "Rania's phone" },
+      });
+      expect(second.status).toBe(200);
+      const repPath = `/v1/admin/sign-in/reps/${id}`;
+      const listed = await call("GET", `${repPath}/sessions`, { auth: adminToken });
+      expect(listed.status).toBe(200);
+      const sessions = listed.body["sessions"] as { id: string; method: string; deviceLabel: string | null; current: boolean }[];
+      expect(sessions).toHaveLength(2);
+      expect(sessions.every((s) => s.method === "password" && !s.current)).toBe(true);
+      expect(JSON.stringify(listed.body)).not.toMatch(/token/i);
+
+      const phone = sessions.find((s) => s.id === second.body["session_id"])!;
+      expect(phone).toBeDefined();
+      const one = await call("POST", `${repPath}/sessions/${phone.id}/revoke`, { auth: adminToken, body: {} });
+      expect(one.status).toBe(200);
+      expect(one.body).toEqual({ revoked: 1 });
+      // The phone's session is over; the other one still works.
+      expect((await call("GET", "/v1/me/sign-in", { auth: second.body["access_token"] as string })).status).toBe(401);
+      expect((await call("GET", "/v1/me/sign-in", { auth: tokens["access_token"] as string })).status).toBe(200);
+      expect(((await call("GET", `${repPath}/sessions`, { auth: adminToken })).body["sessions"] as unknown[])).toHaveLength(1);
+      // Again, or an id that is not this rep's: nothing to end.
+      expect((await call("POST", `${repPath}/sessions/${phone.id}/revoke`, { auth: adminToken, body: {} })).status).toBe(404);
+      const adminSessions = await call("GET", `/v1/admin/sign-in/reps/${adminRep}/sessions`, { auth: adminToken });
+      const own = (adminSessions.body["sessions"] as { id: string; current: boolean }[])[0]!;
+      expect(own.current).toBe(true);
+      expect((await call("POST", `${repPath}/sessions/${own.id}/revoke`, { auth: adminToken, body: {} })).status).toBe(404);
+    });
+
+    /** docs/ADR-0016: the activity narrowed, and exported for an auditor. */
+    it("filters the sign-in activity and exports it as CSV", async () => {
+      const { id } = await onboard("rep@acme.test", "a long and private phrase");
+      expect((await signIn(TENANT, "rep@acme.test", "the wrong phrase entirely")).status).toBe(401);
+      const failed = await call("GET", `/v1/admin/sign-in/events?rep=${id}&outcome=failed`, { auth: adminToken });
+      expect(failed.status).toBe(200);
+      const events = failed.body["events"] as { outcome: string }[];
+      expect(events.length).toBeGreaterThan(0);
+      expect(events.every((e) => e.outcome === "failed")).toBe(true);
+      const both = await call("GET", `/v1/admin/sign-in/events?rep=${id}&outcome=failed,signed_in&method=password`, { auth: adminToken });
+      expect(new Set((both.body["events"] as { outcome: string }[]).map((e) => e.outcome))).toEqual(new Set(["failed", "signed_in"]));
+      const future = await call("GET", `/v1/admin/sign-in/events?from=2999-01-01T00:00:00Z`, { auth: adminToken });
+      expect(future.body["events"]).toEqual([]);
+      expect((await call("GET", `/v1/admin/sign-in/events?outcome=nope`, { auth: adminToken })).status).toBe(422);
+      expect((await call("GET", `/v1/admin/sign-in/events?from=yesterday`, { auth: adminToken })).status).toBe(422);
+
+      const res = await fetch(`${base}/v1/admin/sign-in/events?rep=${id}&format=csv`, { headers: { authorization: `Bearer ${adminToken}` } });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/csv");
+      expect(res.headers.get("content-disposition")).toContain("sign-in-activity.csv");
+      const csv = await res.text();
+      const lines = csv.trimEnd().split("\r\n");
+      expect(lines[0]).toBe("at,rep_profile_id,display_name,method,outcome,reason,actor_rep_profile_id,actor_display_name");
+      expect(lines.length).toBeGreaterThan(2);
+      expect(lines.slice(1).every((l) => l.includes(id))).toBe(true);
+    });
+
     it("refuses a policy that names an absent secret, an unsafe redirect, or no way in", async () => {
       const res = await setPolicy({
         allowPassword: false,
@@ -599,6 +658,15 @@ describe("the CRM's own sign-in, over HTTP", () => {
         const done = await call("POST", "/v1/auth/password/setup", { body: { ticket, newPassword: "the reset phrase here" } });
         expect(done.status).toBe(200);
         expect((await signIn("acme", "rep@acme.test", "the reset phrase here")).status).toBe(200);
+
+        // docs/ADR-0016: an address gets at most one link a minute and three an hour. The route
+        // answers 202 all the same, and the activity log says what was held back.
+        const before = sent.length;
+        expect((await post({ company: "acme", email: "rep@acme.test" })).status).toBe(202);
+        await new Promise((r) => setTimeout(r, 50));
+        expect(sent).toHaveLength(before);
+        const held = await call("GET", `/v1/admin/sign-in/events?rep=${id}&outcome=refused`, { auth: adminToken });
+        expect((held.body["events"] as { reason: string }[]).map((e) => e.reason)).toContain("reset_rate_limited");
       } finally {
         await second.close();
       }

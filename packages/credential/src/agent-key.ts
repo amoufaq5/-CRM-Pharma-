@@ -132,16 +132,39 @@ export interface TenantErpCredentialOptions {
 export class TenantErpCredential
   implements AuthorizingTenantCredential, BearerTenantCredential, CandidateTenantCredential
 {
-  constructor(private readonly opts: TenantErpCredentialOptions) {}
+  /** The ring in use; replaced whole by `replaceAgentKeys`, never edited in place. */
+  private ring: AgentKeyRing;
+
+  constructor(private readonly opts: TenantErpCredentialOptions) {
+    this.ring = opts.agentKeys;
+  }
 
   private keyFor(tenantId: string, agentId: string): AgentKeyEntry | undefined {
-    return this.opts.agentKeys.get(tenantId.toLowerCase())?.find((e) => e.agentId === agentId.toLowerCase());
+    return this.ring.get(tenantId.toLowerCase())?.find((e) => e.agentId === agentId.toLowerCase());
+  }
+
+  /** The keys in use now, for `reloadAgentKeys` to compare a new file against. */
+  currentAgentKeys(): AgentKeyRing {
+    return this.ring;
+  }
+
+  /**
+   * Swaps the whole ring in one assignment (docs/ADR-0016). A call already past `keyFor` keeps
+   * the key it read; the next call reads the new ring. Answers the tenants whose keys changed,
+   * so the caller can drop what it cached about their agent. Deciding WHETHER a new ring is safe
+   * is `reloadAgentKeys`'s job, not this method's.
+   */
+  replaceAgentKeys(next: AgentKeyRing): readonly string[] {
+    const changed = changedTenants(this.ring, next);
+    this.ring = next;
+    for (const tenantId of changed) this.invalidate(tenantId);
+    return changed;
   }
 
   async authorization(tenantId: string): Promise<ErpAuthorization> {
     const principal = await this.opts.principals.principalFor(tenantId);
     if (principal.credential === "agent_key") {
-      const held = this.opts.agentKeys.get(tenantId.toLowerCase()) ?? [];
+      const held = this.ring.get(tenantId.toLowerCase()) ?? [];
       if (held.length === 0) {
         throw new AgentKeyUnavailableError(
           tenantId,
@@ -197,6 +220,17 @@ export class TenantErpCredential
 
   /** The tenants holding a key, by id only — for the boot log. Two entries per tenant mid-rotation. */
   agentKeyIdentities(): readonly AgentKeyIdentity[] {
-    return [...this.opts.agentKeys.values()].flat().map(({ tenantId, agentId }) => ({ tenantId, agentId }));
+    return [...this.ring.values()].flat().map(({ tenantId, agentId }) => ({ tenantId, agentId }));
   }
+}
+
+/** The tenants whose set of (agent, key) differs between two rings, sorted. */
+export function changedTenants(before: AgentKeyRing, after: AgentKeyRing): readonly string[] {
+  const out: string[] = [];
+  for (const tenantId of new Set([...before.keys(), ...after.keys()])) {
+    const a = (before.get(tenantId) ?? []).map((e) => `${e.agentId}:${e.key}`).sort();
+    const b = (after.get(tenantId) ?? []).map((e) => `${e.agentId}:${e.key}`).sort();
+    if (a.length !== b.length || a.some((v, i) => v !== b[i])) out.push(tenantId);
+  }
+  return out.sort();
 }

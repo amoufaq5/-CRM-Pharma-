@@ -298,9 +298,13 @@ describe("the orphan check Q1 promised (0066)", () => {
       for (const row of unmirrored) {
         expect(row.question.length, `${row.source_table}.${row.source_column}`).toBeGreaterThan(10);
       }
-      // The contact references are the ones that matter most, and all three say so.
-      expect(unmirrored.map((r) => `${r.source_table}.${r.source_column}`)).toContain(
+      // The contact references were the ones that mattered most, and 0151 (docs/ADR-0016) answered
+      // their question with a mirror: none of the four is unmirrored any more.
+      expect(unmirrored.map((r) => `${r.source_table}.${r.source_column}`)).not.toContain(
         "visit.erp_contact_id",
+      );
+      expect(unmirrored.map((r) => `${r.source_table}.${r.source_column}`)).not.toContain(
+        "expense_claim.erp_contact_id",
       );
     });
 
@@ -571,7 +575,7 @@ describe("the orphan check Q1 promised (0066)", () => {
       await erpDeleted(TENANT, "acct-gone");
       await inTenant((tx) => runReferentialCheck(tx, TENANT, NOW));
       const first = (await inTenant((tx) => latestReferentialFindings(tx, TENANT))).find(
-        (f) => f.source_table === "visit",
+        (f) => f.source_table === "visit" && f.source_column === "erp_account_id",
       );
       expect(first?.verdict).toBe("orphans");
 
@@ -581,7 +585,7 @@ describe("the orphan check Q1 promised (0066)", () => {
       await freshen(TENANT, "account", new Date(NOW.getTime() - 2 * 86_400_000));
       await inTenant((tx) => runReferentialCheck(tx, TENANT, new Date(NOW.getTime() + 1000)));
       const second = (await inTenant((tx) => latestReferentialFindings(tx, TENANT))).find(
-        (f) => f.source_table === "visit",
+        (f) => f.source_table === "visit" && f.source_column === "erp_account_id",
       );
       expect(second?.verdict).toBe("unverifiable");
       // And the history is still there: the sweep records, it does not replace.

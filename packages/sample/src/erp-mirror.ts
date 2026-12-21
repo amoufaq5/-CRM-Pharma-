@@ -333,7 +333,9 @@ export type UnmirroredReason =
   | "counterparty_no_custody_location"
   | "no_witness"
   | "rep_not_linked"
-  | "witness_not_linked";
+  | "witness_not_linked"
+  /** An expiry write-off: unwitnessed, so it is not the ERP's `destruction` (docs/ADR-0016). */
+  | "unwitnessed_write_off";
 
 const NOT_APPLICABLE: ErpMirrorResult = {
   applicable: false,
@@ -435,6 +437,18 @@ export async function enqueueErpMirror(
         await traceFactsFor(tx, transaction, lot),
       );
       return enqueueOne(tx, tenantId, transaction, mirror);
+    }
+    case "expiry_writeoff": {
+      // docs/ADR-0016. The ERP's `destruction` (its ADR-0522) is the type for stock leaving a
+      // custody location as destroyed, and it requires a witness — a different, active employee.
+      // An expiry write-off has none, so mirroring it as a destruction would put a witness on the
+      // ERP's record that nobody was. It is named instead, so the reconciliation says why the
+      // ERP still counts the stock; the way to take it off the ERP's books is a witnessed
+      // destruction (mirrored above) or a return to the warehouse.
+      if (!(await freshOrKnown(tx, transaction))) return NOT_APPLICABLE;
+      const location = await locationOf(transaction.rep_profile_id);
+      if (location === null) return NOT_APPLICABLE;
+      return unmirrored(tx, tenantId, transaction, "unwitnessed_write_off");
     }
     case "transfer_in": {
       // An accepted transfer between reps. Mirrored at acceptance and not at sending: until the

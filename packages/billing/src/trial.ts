@@ -13,6 +13,7 @@ import {
   type BillingInterval,
 } from "./catalog.js";
 import { ensureFirstMonthCoupon, FREE_MONTH_MS } from "./free-month.js";
+import { notifyTrialStuck, trialStuckNoticeDue } from "./notices.js";
 import {
   administratorEmail,
   ensureTrialStep,
@@ -115,7 +116,11 @@ export class TrialStarter {
       } catch (err) {
         const reason = errText(err);
         const next = new Date(now.getTime() + trialBackoffMs(step.attempts));
-        await withTenantContext(client, tenantId, (tx) => markTrialFailed(tx, tenantId, reason, next));
+        const attempts = step.attempts + 1;
+        await withTenantContext(client, tenantId, async (tx) => {
+          await markTrialFailed(tx, tenantId, reason, next);
+          if (trialStuckNoticeDue(attempts)) await notifyTrialStuck(tx, tenantId, attempts, reason);
+        });
         return { outcome: "failed", reason, nextAttemptAt: next.toISOString() };
       }
     } finally {

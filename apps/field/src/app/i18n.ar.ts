@@ -3,6 +3,7 @@ import type { en } from "./i18n.en.js";
 
 export const ar: TranslationOf<typeof en> = {
   unknownAuthorNoSend: "لا يعرف هذا الجهاز بعدُ من سجّل الدخول، ولذلك لن يُرسل أي شيء باسم شخص آخر.",
+  sessionRefreshWaiting: "طلب الخادم تسجيل دخول جديد ولا توجد شبكة لتجديده. لم يُفقد شيء، وتُرسل قائمة الانتظار حين تعود إلى الاتصال.",
   sessionExpiredNothingLost: "انتهت صلاحية جلستك. سجّل الدخول مرة أخرى — لم يُفقد شيء مما على هذا الجهاز.",
   reportSent: { one: "أُرسل سجل واحد", two: "أُرسل سجلان", few: "أُرسلت {count} سجلات", many: "أُرسل {count} سجلًا", other: "أُرسل {count} سجل" },
   reportRefused: { one: "رُفض سجل واحد", two: "رُفض سجلان", few: "رُفضت {count} سجلات", many: "رُفض {count} سجلًا", other: "رُفض {count} سجل" },

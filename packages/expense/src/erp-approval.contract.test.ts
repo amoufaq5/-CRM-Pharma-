@@ -274,7 +274,35 @@ describe("the ERP approval progression", () => {
         reason: "agent proposal p-9 was rejected in the ERP: receipt is missing",
         outboxId: dead,
         secondPersonRequired: false,
+        movedInErpTo: null,
       });
+    });
+
+    /**
+     * docs/ADR-0016: somebody rejected the ERP record by hand before the CRM's `approve` ran. The
+     * relay read the record back and put the state in the dead reason; the progression says so,
+     * offers no retry link, and the withdrawal reports where the record really is.
+     */
+    it("names a record moved by hand in the ERP, and says retrying will not help", async () => {
+      const id = await postedClaim();
+      await personApproves("create");
+      await pass();
+      await personApproves("transition:submit");
+      await pass();
+      await refused(
+        "transition:approve",
+        'agent proposal p-7 was approved by a person and then refused in the ERP: 409 invalid_transition — the ERP record is now "rejected": somebody moved it [erp-state:rejected]',
+      );
+
+      const result = await pass();
+      expect(result.outcomes[0]).toMatchObject({ status: "refused", step: "transition:approve", movedInErpTo: "rejected" });
+      expect(await status(id)).toMatchObject({ stage: "refused_in_erp", movedInErpTo: "rejected", secondPersonRequired: false });
+      const repInbox = await inTenant((tx) => inbox(tx, REP));
+      expect(repInbox[0]?.subject).toContain("changed in the ERP");
+      const mgrInbox = await inTenant((tx) => inbox(tx, MGR));
+      expect(mgrInbox[0]?.body).toContain('"rejected"');
+      expect(mgrInbox[0]?.body).toContain(`/v1/expenses/${id}/withdraw`);
+      expect(mgrInbox[0]?.body).toContain("retrying will not help");
     });
 
     it("names the segregation-of-duties refusal as needing a second person", async () => {

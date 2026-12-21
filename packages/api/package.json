@@ -39,5 +39,8 @@
     "@crm/visit": "workspace:*",
     "pg": "^8.13.0",
     "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@crm/client": "workspace:*"
   }
 }

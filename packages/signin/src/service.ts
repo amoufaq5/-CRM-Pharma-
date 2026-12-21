@@ -130,6 +130,25 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const REFRESH_REUSE_GRACE_SECONDS = 10;
 const SETUP_TICKET_MINUTES = 15;
 const RESET_TICKET_MINUTES = 60;
+/**
+ * docs/ADR-0016: how many reset links one address may receive an hour, and the least time between
+ * two. Three is enough for "I asked, it went to spam, I asked again"; anything past it is not a
+ * person trying to sign in.
+ */
+export const RESET_EMAILS_PER_HOUR = 3;
+export const RESET_EMAIL_MIN_GAP_SECONDS = 60;
+
+/** One of a rep's live sessions, as an administrator reads it (docs/ADR-0016). */
+export interface LiveSession {
+  readonly id: string;
+  readonly method: "password" | "passkey" | "sso";
+  readonly device_label: string | null;
+  readonly authenticated_at: Date;
+  readonly created_at: Date;
+  readonly last_used_at: Date;
+  readonly idle_expires_at: Date;
+  readonly expires_at: Date;
+}
 
 export function normaliseEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -298,6 +317,37 @@ export class SignInService {
       rep_profile_id: input.repProfileId,
       session_id: sessionId,
     };
+  }
+
+  /**
+   * A rep's sessions that can still be used, newest first, for an administrator to read one by one
+   * (docs/ADR-0016). Never a token: the id, the method, the device label and the times.
+   */
+  async listLiveSessions(tx: PoolClient, tenantId: string, repProfileId: string): Promise<readonly LiveSession[]> {
+    const { rows } = await tx.query<LiveSession>(
+      `SELECT id::text AS id, method, device_label, authenticated_at, created_at, last_used_at,
+              idle_expires_at, expires_at
+         FROM crm.rep_session
+        WHERE tenant_id = $1 AND rep_profile_id = $2 AND revoked_at IS NULL
+          AND expires_at > $3 AND idle_expires_at > $3
+        ORDER BY last_used_at DESC, id`,
+      [tenantId, repProfileId, this.now()],
+    );
+    return rows;
+  }
+
+  /**
+   * Revokes ONE session of a rep (docs/ADR-0016): the lost phone, without signing the rep out of
+   * the laptop they are using to report it. Answers false when the session is not this rep's, or is
+   * already over — so an id from another rep or another tenant revokes nothing.
+   */
+  async revokeSession(tx: PoolClient, tenantId: string, repProfileId: string, sessionId: string): Promise<boolean> {
+    const { rowCount } = await tx.query(
+      `UPDATE crm.rep_session SET revoked_at = $4, revoked_reason = 'admin_revoked'
+        WHERE tenant_id = $1 AND rep_profile_id = $2 AND id = $3 AND revoked_at IS NULL`,
+      [tenantId, repProfileId, sessionId, this.now()],
+    );
+    return (rowCount ?? 0) > 0;
   }
 
   /** Revokes every live session of a rep, optionally sparing one (the one asking). */
@@ -765,6 +815,23 @@ export class SignInService {
       );
       const row = rows[0];
       if (row === undefined || row.address === null) return null;
+      // docs/ADR-0016: at most RESET_EMAILS_PER_HOUR links per address an hour, and none within
+      // RESET_EMAIL_MIN_GAP_SECONDS of the last. The route still answers 202 either way, so this
+      // reveals nothing a caller could not already learn; what it stops is somebody filling a
+      // rep's personal inbox with reset links from the public route. Counted from the activity
+      // log on the DATABASE clock, which is the clock `crm.sign_in_event.at` is written with.
+      const { rows: recent } = await tx.query<{ hour: string; gap: string }>(
+        `SELECT count(*)::text AS hour,
+                count(*) FILTER (WHERE at > clock_timestamp() - make_interval(secs => $3))::text AS gap
+           FROM crm.sign_in_event
+          WHERE tenant_id = $1 AND rep_profile_id = $2 AND outcome = 'reset_requested'
+            AND at > clock_timestamp() - interval '1 hour'`,
+        [tenantId, row.rep_profile_id, RESET_EMAIL_MIN_GAP_SECONDS],
+      );
+      if (Number(recent[0]?.hour ?? "0") >= RESET_EMAILS_PER_HOUR || Number(recent[0]?.gap ?? "0") > 0) {
+        await recordSignInEvent(tx, { tenantId, repProfileId: row.rep_profile_id, method: "password", outcome: "refused", reason: "reset_rate_limited" });
+        return null;
+      }
       const ticket = await this.mintTicket(tx, tenantId, row.rep_profile_id, "password_reset", RESET_TICKET_MINUTES);
       await recordSignInEvent(tx, { tenantId, repProfileId: row.rep_profile_id, method: "password", outcome: "reset_requested" });
       return { to: row.address, displayName: row.display_name, ticket };

@@ -599,6 +599,30 @@ describe("custody that starts in the ERP", () => {
       });
     });
 
+    it("names an expiry write-off at a custody location rather than inventing a witness for the ERP (docs/ADR-0016)", async () => {
+      await inTenant(async (tx) => {
+        await linkEmployee(tx, REP, "EMP-ADA");
+        await custodyLocation(tx, LOCATION, "EMP-ADA");
+        await knownItemLot(tx);
+        const issue = await confirmedIssue(tx);
+        const lot = (await getLot(tx, issue.lot_id!))!;
+        const row = await writeOff(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 1,
+          occurredAt: DAY("2026-11-01"),
+          kind: "expiry_writeoff",
+          reason: "expired in the bag",
+        });
+        expect(await enqueueErpMirror(tx, TENANT, row, lot)).toMatchObject({ enqueued: false, unmirroredReason: "unwitnessed_write_off" });
+        const findings = await compareRep(tx, REP, LOCATION, NOW);
+        const named = findings.find((f) => f.kind === "exit_not_mirrored" && f.subject_id === row.id);
+        expect(named).toMatchObject({ unmirrored_reason: "unwitnessed_write_off" });
+        expect(named?.detail).toContain("destroy it witnessed or return it");
+      });
+    });
+
     it("mirrors a witnessed destruction with both people's ERP employees", async () => {
       await inTenant(async (tx) => {
         await linkEmployee(tx, REP, "EMP-ADA");
@@ -1158,6 +1182,59 @@ describe("custody that starts in the ERP", () => {
         ]);
         expect(history[1]!.recipient_name).toBe("Dr Salma");
         expect(await onHand(tx, issue.lot_id!)).toBe("2.000");
+      });
+    });
+
+    it("reads typed serials without their stray whitespace, and never folds their case (docs/ADR-0016)", async () => {
+      await inTenant(async (tx) => {
+        await knownItemLot(tx, true);
+        // A pasted newline and a non-breaking space are not part of a label.
+        const issue = await confirmedIssue(tx, "2", [" SN-0001\n", "SN-0002\u00A0"]);
+        expect((await unitsFor(tx, { lotId: issue.lot_id! })).map((u) => u.serial).sort()).toEqual(["SN-0001", "SN-0002"]);
+
+        // A serial that matches a unit only when case is ignored is named, not taken.
+        const near = await refuses(tx, () =>
+          disburseSamples(tx, TENANT, {
+            id: randomUUID(),
+            lotId: issue.lot_id!,
+            repProfileId: REP,
+            quantity: 1,
+            occurredAt: DAY("2026-11-02"),
+            erpAccountId: "CI-ACC-1",
+            recipientName: "Dr Salma",
+            signatureSha256: SIG,
+            serials: ["sn-0002"],
+          }),
+        );
+        expect(near).toBeInstanceOf(ControlledUnitsError);
+        expect((near as Error).message).toContain("SN-0002, which differs only in case");
+
+        // Two serials in one movement differing only in case, or with a space inside, are refused.
+        for (const pair of [["SN-0001", "sn-0001"], ["SN 0001", "SN-0002"]]) {
+          const err = await refuses(tx, () =>
+            disburseSamples(tx, TENANT, {
+              id: randomUUID(),
+              lotId: issue.lot_id!,
+              repProfileId: REP,
+              quantity: 2,
+              occurredAt: DAY("2026-11-02"),
+              erpAccountId: "CI-ACC-1",
+              recipientName: "Dr Salma",
+              signatureSha256: SIG,
+              serials: pair,
+            }),
+          );
+          expect(err).toBeInstanceOf(ControlledUnitsError);
+        }
+
+        // The database refuses a second unit on the lot whose serial differs only in case (0152).
+        await tx.query("SAVEPOINT case_unit");
+        const raw = await tx
+          .query("INSERT INTO crm.sample_unit (tenant_id, lot_id, serial) VALUES ($1, $2, 'sn-0001')", [TENANT, issue.lot_id])
+          .then(() => null, (e: unknown) => e as { code?: string; message?: string });
+        await tx.query("ROLLBACK TO SAVEPOINT case_unit");
+        expect(raw?.code).toBe("23514");
+        expect(raw?.message).toContain("sample-unit-serial-case:");
       });
     });
 

@@ -55,6 +55,45 @@ const EventRow = z.object({
 });
 type EventRow = z.infer<typeof EventRow>;
 
+const SessionRow = z.object({
+  id: z.string(),
+  method: z.string(),
+  deviceLabel: z.string().nullable(),
+  authenticatedAt: z.string(),
+  lastUsedAt: z.string().nullable(),
+  expiresAt: z.string(),
+  current: z.boolean(),
+});
+type SessionRow = z.infer<typeof SessionRow>;
+
+/** What the activity list is narrowed to; every field empty means "everything recent". */
+export interface ActivityFilter {
+  readonly outcome: string;
+  readonly method: string;
+  readonly from: string;
+  readonly to: string;
+}
+
+/**
+ * The events query for a filter (docs/ADR-0016). The dates are whole days in the
+ * administrator's calendar: "to" includes the whole of that day, so it is sent as the next
+ * day's start, which is what the server's exclusive upper bound means.
+ */
+export function activityPath(filter: ActivityFilter, format: "json" | "csv"): string {
+  const q = new URLSearchParams();
+  if (filter.outcome !== "") q.set("outcome", filter.outcome);
+  if (filter.method !== "") q.set("method", filter.method);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(filter.from)) q.set("from", new Date(`${filter.from}T00:00:00`).toISOString());
+  if (/^\d{4}-\d{2}-\d{2}$/.test(filter.to)) {
+    const end = new Date(`${filter.to}T00:00:00`);
+    end.setDate(end.getDate() + 1);
+    q.set("to", end.toISOString());
+  }
+  if (format === "csv") q.set("format", "csv");
+  else q.set("limit", "30");
+  return `/v1/admin/sign-in/events?${q.toString()}`;
+}
+
 const Policy = z.object({
   companyCode: z.string().nullable(),
   allowPassword: z.boolean(),
@@ -86,7 +125,21 @@ export const admin: {
   /** The one moment a temporary password exists outside a hash. */
   issued: { readonly name: string; readonly password: string } | null;
   fieldErrors: Readonly<Record<string, string>>;
-} = { reps: null, events: [], policy: null, loading: false, error: null, busy: false, issued: null, fieldErrors: {} };
+  filter: ActivityFilter;
+  /** One rep's live sessions, opened from that rep's row. */
+  sessions: { readonly rep: string; readonly name: string; readonly rows: readonly SessionRow[] } | null;
+} = {
+  reps: null,
+  events: [],
+  policy: null,
+  loading: false,
+  error: null,
+  busy: false,
+  issued: null,
+  fieldErrors: {},
+  filter: { outcome: "", method: "", from: "", to: "" },
+  sessions: null,
+};
 
 function api(): SignInClient {
   return new SignInClient(state.config?.apiBaseUrl ?? "");
@@ -104,7 +157,7 @@ export async function loadAdmin(): Promise<void> {
   render();
   const [reps, events, policy] = await Promise.all([
     call("GET", "/v1/admin/sign-in/reps", z.object({ reps: z.array(RepRow) })),
-    call("GET", "/v1/admin/sign-in/events?limit=30", z.object({ events: z.array(EventRow) })),
+    call("GET", activityPath(admin.filter, "json"), z.object({ events: z.array(EventRow) })),
     call("GET", "/v1/admin/sign-in/policy", Policy),
   ]);
   admin.loading = false;
@@ -139,6 +192,9 @@ function renderRep(r: RepRow): string {
       ? button({ label: th("disable"), variant: "secondary", data: { signinAct: "disable", rep: r.repProfileId }, disabled: off })
       : button({ label: th("enable"), variant: "secondary", data: { signinAct: "enable", rep: r.repProfileId }, disabled: off || r.status === "departed" }),
     ...(r.lockedUntil !== null ? [button({ label: th("unlock"), variant: "secondary", data: { signinAct: "unlock", rep: r.repProfileId }, disabled: off })] : []),
+    ...(r.activeSessions > 0
+      ? [button({ label: th("listSessions"), variant: "secondary", data: { signinAct: "sessions", rep: r.repProfileId }, disabled: off })]
+      : []),
     ...(r.activeSessions > 0
       ? [button({ label: th("endSessions"), variant: "secondary", data: { signinAct: "sessions/revoke", rep: r.repProfileId }, disabled: off })]
       : []),
@@ -248,6 +304,8 @@ const REASON_KEYS: Readonly<Record<string, Key>> = {
   reset_link: "reason_reset_link",
   not_linked: "reason_not_linked",
   session_revoked: "reason_session_revoked",
+  admin_revoked_one: "reason_admin_revoked_one",
+  reset_rate_limited: "reason_reset_rate_limited",
 };
 
 export function eventMeta(e: Pick<EventRow, "method" | "reason">): string {
@@ -269,7 +327,43 @@ function renderEvents(): string {
       metaTone: e.outcome === "failed" || e.outcome === "locked" || e.outcome === "refresh_reused" ? "error" : "",
     }),
   );
-  return section({ heading: th("activityHeading"), body: rows.length > 0 ? list(rows) : emptyState(th("noActivity")) });
+  const f = admin.filter;
+  const options = (selected: string, values: readonly (readonly [string, string])[]): string =>
+    values.map(([v, label]) => `<option value="${escapeHtml(v)}"${v === selected ? " selected" : ""}>${label}</option>`).join("");
+  const filterForm = `<form id="activity-filter" novalidate>
+      ${field(th("filterOutcome"), `<select id="activity-outcome" name="activity-outcome">${options(f.outcome, [["", th("filterAny")], ...Object.entries(OUTCOME_KEYS).map(([v, k]) => [v, th(k)] as const)])}</select>`)}
+      ${field(th("filterMethod"), `<select id="activity-method" name="activity-method">${options(f.method, [["", th("filterAny")], ...Object.entries(METHOD_KEYS).map(([v, k]) => [v, th(k)] as const)])}</select>`)}
+      ${field(th("filterFrom"), inputFor("activity-from", { type: "date", value: f.from, ltr: true }))}
+      ${field(th("filterTo"), inputFor("activity-to", { type: "date", value: f.to, ltr: true }))}
+      ${actions(
+        button({ id: "activity-apply", type: "submit", label: th("filterApply"), disabled: !state.online }),
+        button({ id: "activity-export", label: th("exportCsv"), variant: "secondary", disabled: admin.busy || !state.online }),
+      )}
+      ${notice("note", th("exportNote"))}
+    </form>`;
+  return section({ heading: th("activityHeading"), body: `${filterForm}${rows.length > 0 ? list(rows) : emptyState(th("noActivity"))}` });
+}
+
+function renderSessions(): string {
+  const open = admin.sessions;
+  if (open === null) return "";
+  const off = admin.busy || !state.online;
+  const rows = open.rows.map((s) =>
+    listItem({
+      name: escapeHtml(s.deviceLabel ?? t("unknownDevice")),
+      meta: [
+        `${th("sessionSince", { date: formatDate(s.authenticatedAt) })} · ${eventMeta({ method: s.method, reason: null })}`,
+        s.lastUsedAt !== null ? th("sessionLastUsed", { date: formatDate(s.lastUsedAt) }) : th("sessionNeverUsed"),
+        ...(s.current ? [th("sessionCurrent")] : []),
+      ],
+      metaTone: "",
+      actions: button({ label: th("endOneSession"), variant: "secondary", data: { signinSession: s.id }, disabled: off }),
+    }),
+  );
+  return section({
+    heading: th("sessionsHeading", { name: open.name }),
+    body: `${rows.length > 0 ? list(rows) : emptyState(th("noSessions"))}${actions(button({ id: "sessions-close", label: th("done"), variant: "secondary" }))}`,
+  });
 }
 
 function check(id: string, label: string, on: boolean): string {
@@ -316,7 +410,7 @@ export function renderAdmin(): string {
   if (admin.error !== null) return errorState(escapeHtml(admin.error), "admin-retry");
   const reps = admin.reps;
   if (reps === null) return loadingState();
-  return `${renderIssued()}${section({
+  return `${renderIssued()}${renderSessions()}${section({
     heading: th("repsHeading", { count: reps.length }),
     body: reps.length > 0 ? list(reps.map(renderRep)) : emptyState(th("noReps")),
   })}${renderCreate()}${renderPolicy()}${renderEvents()}`;
@@ -355,7 +449,77 @@ export function policyCodeText(code: string): string {
   return code in POLICY_CODE_TEXT ? POLICY_CODE_TEXT[code as keyof typeof POLICY_CODE_TEXT]() : t("code_invalid");
 }
 
+async function openSessions(rep: RepRow): Promise<void> {
+  const answer = await call(
+    "GET",
+    `/v1/admin/sign-in/reps/${encodeURIComponent(rep.repProfileId)}/sessions`,
+    z.object({ sessions: z.array(SessionRow) }),
+  );
+  if (answer.kind === "ok") admin.sessions = { rep: rep.repProfileId, name: rep.displayName, rows: answer.value.sessions };
+  else say("error", refusal(answer));
+  render();
+}
+
+async function endOneSession(sessionId: string): Promise<void> {
+  const open = admin.sessions;
+  if (open === null) return;
+  admin.busy = true;
+  render();
+  const answer = await call(
+    "POST",
+    `/v1/admin/sign-in/reps/${encodeURIComponent(open.rep)}/sessions/${encodeURIComponent(sessionId)}/revoke`,
+    z.record(z.unknown()),
+    {},
+  );
+  admin.busy = false;
+  if (answer.kind === "ok") say("good", t("done_session_revoke", { name: open.name }));
+  else say("error", refusal(answer));
+  const rep = admin.reps?.find((r) => r.repProfileId === open.rep);
+  if (rep !== undefined) await openSessions(rep);
+  await loadAdmin();
+}
+
+function readFilter(): ActivityFilter {
+  return {
+    outcome: valueOf("activity-outcome"),
+    method: valueOf("activity-method"),
+    from: valueOf("activity-from"),
+    to: valueOf("activity-to"),
+  };
+}
+
+/** The filtered activity as a CSV file, fetched with this session and handed to the browser. */
+async function exportActivity(): Promise<void> {
+  admin.filter = readFilter();
+  admin.busy = true;
+  render();
+  await ensureFreshSession();
+  try {
+    const response = await fetch(`${state.config?.apiBaseUrl ?? ""}${activityPath(admin.filter, "csv")}`, {
+      headers: { authorization: `Bearer ${state.session?.accessToken ?? ""}`, accept: "text/csv" },
+    });
+    if (!response.ok) {
+      say("error", t("exportFailed", { status: response.status }));
+      return;
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "sign-in-activity.csv";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    say("error", t("offline"));
+  } finally {
+    admin.busy = false;
+    render();
+  }
+}
+
 async function act(action: string, rep: RepRow): Promise<void> {
+  if (action === "sessions") return openSessions(rep);
   if (action === "disable" && !confirm(t("disableConfirm", { name: rep.displayName }))) return;
   admin.busy = true;
   admin.issued = null;
@@ -478,6 +642,25 @@ export function wireAdmin(root: HTMLElement): void {
     e.preventDefault();
     void savePolicy();
   });
+  root.querySelector("#activity-filter")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    admin.filter = readFilter();
+    void loadAdmin();
+  });
+  root.querySelector("#activity-export")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    void exportActivity();
+  });
+  root.querySelector("#sessions-close")?.addEventListener("click", () => {
+    admin.sessions = null;
+    render();
+  });
+  for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-signin-session]")) {
+    b.addEventListener("click", () => {
+      const id = b.dataset["signinSession"];
+      if (id !== undefined) void endOneSession(id);
+    });
+  }
   for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-signin-act]")) {
     b.addEventListener("click", () => {
       const rep = admin.reps?.find((r) => r.repProfileId === b.dataset["rep"]);

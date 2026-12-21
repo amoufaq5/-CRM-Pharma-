@@ -1,3 +1,4 @@
+import { raiseNotification } from "@crm/notify";
 import type { PoolClient } from "pg";
 
 import {
@@ -42,9 +43,14 @@ export const WITHDRAWAL_REASON_MAX = 1000;
  * The CRM files nothing further against it — see the ADR for why the ERP's own `reject` is not
  * asked for.
  */
-export type ErpRecordLeftIn = "none" | "draft" | "submitted";
+export type ErpRecordLeftIn = "none" | "draft" | "submitted" | "moved";
 
-export function erpRecordLeftIn(refusedStep: ErpApprovalStep): ErpRecordLeftIn {
+/**
+ * docs/ADR-0016: when the relay read the record back and found it moved by hand, that state is the
+ * truth and the step arithmetic is not — the answer is `moved`, and `erpRecordState` names it.
+ */
+export function erpRecordLeftIn(refusedStep: ErpApprovalStep, movedInErpTo: string | null = null): ErpRecordLeftIn {
+  if (movedInErpTo !== null) return "moved";
   switch (refusedStep) {
     case "create":
       return "none";
@@ -66,6 +72,8 @@ export interface WithdrawalResult {
   /** The deterministic ERP record id, and where it was left. */
   readonly erpExpenseId: string | null;
   readonly erpRecordLeftIn: ErpRecordLeftIn;
+  /** The ERP record's state as the relay last read it, when it was moved by hand; else null. */
+  readonly erpRecordState: string | null;
 }
 
 /**
@@ -136,13 +144,39 @@ export async function withdrawClaim(
       [tenantId, EXPENSE_SOURCE_TABLE, claimId, now, why.slice(0, 1000)],
     );
 
+    // 0150 (docs/ADR-0016): the claimant is told, in the same transaction as the decision, so a
+    // withdrawal that commits is a withdrawal somebody heard about. Once per claim — a claim is
+    // withdrawn once, and the key says so.
+    await raiseNotification(tx, tenantId, {
+      recipientRepProfileId: withdrawn.rep_profile_id,
+      kind: "expense_withdrawn",
+      severity: "warning",
+      subject: `Your expense claim was closed: ${withdrawn.currency} ${withdrawn.amount}`,
+      body:
+        `Your ${withdrawn.currency} ${withdrawn.amount} claim from ${withdrawn.incurred_on} was refused in the ERP, ` +
+        `and your manager has closed it, so it will not be paid. Their reason: ${trimmed.slice(0, 500)} ` +
+        `If something can be corrected, file a new claim that corrects this one.`,
+      subjectTable: "crm.expense_claim",
+      subjectId: withdrawn.id,
+      dedupKey: `expense-withdrawn:${withdrawn.id}`,
+      payload: {
+        amount: withdrawn.amount,
+        currency: withdrawn.currency,
+        incurredOn: withdrawn.incurred_on,
+        refusedStep: status.step,
+        withdrawnBy: withdrawnBy,
+        ...(status.movedInErpTo !== null ? { erpRecordState: status.movedInErpTo } : {}),
+      },
+    });
+
     return {
       claim: withdrawn,
       refusedStep: status.step,
       refusedReason: status.reason,
       abandonedWrites: rowCount ?? 0,
       erpExpenseId: withdrawn.erp_expense_id,
-      erpRecordLeftIn: erpRecordLeftIn(status.step),
+      erpRecordLeftIn: erpRecordLeftIn(status.step, status.movedInErpTo),
+      erpRecordState: status.movedInErpTo,
     };
   } catch (err) {
     throw translateExpenseClaimError(err);

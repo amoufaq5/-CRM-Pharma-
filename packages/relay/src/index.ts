@@ -52,6 +52,16 @@ export {
   type AgentProposalDesk,
 } from "./approval.js";
 export { shortfallOf, type StockShortfall } from "./stock-shortfall.js";
+export {
+  ERP_LIFECYCLES,
+  ERP_STATE_MARKER,
+  movedMarker,
+  movedStateOf,
+  transitionReach,
+  type EntityLifecycle,
+  type TransitionReach,
+  type TransitionShape,
+} from "./transition-reach.js";
 export { OutboxRelay, type RelayEvent, type RelayOptions, type RelayResult } from "./relay.js";
 export {
   HOLDING_STANDINGS,

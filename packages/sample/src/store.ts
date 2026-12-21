@@ -8,6 +8,7 @@ import {
   SampleLotNotFoundError,
   translateSampleError,
 } from "./errors.js";
+import { caseOnlyCollisions, describeUnknownSerials, normaliseSerial, serialSpaceProblem } from "./serials.js";
 
 /**
  * Sample and promotional-material custody.
@@ -253,9 +254,20 @@ function checkSerials(
       `lot ${row.lotId} is controlled: a ${row.kind} of ${qty} must name the serial of every unit`,
     );
   }
-  const distinct = new Set(serials.map((s) => s.trim()));
+  const distinct = new Set(serials.map(normaliseSerial));
   if (distinct.size !== serials.length) {
     throw new ControlledUnitsError(`lot ${row.lotId}: a serial is named twice`);
+  }
+  const spaced = serialSpaceProblem([...distinct]);
+  if (spaced !== null) {
+    throw new ControlledUnitsError(`lot ${row.lotId}: serial "${spaced}" has a space inside it, and a serial has none; type it as printed`);
+  }
+  const collision = caseOnlyCollisions([...distinct])[0];
+  if (collision !== undefined) {
+    throw new ControlledUnitsError(
+      `lot ${row.lotId}: ${collision[0]} and ${collision[1]} differ only in case. Serials are case-sensitive, so these would be ` +
+        `two units; re-read the labels`,
+    );
   }
   if (distinct.size !== qty) {
     throw new ControlledUnitsError(
@@ -294,7 +306,13 @@ async function moveUnits(
     if (rows.length !== serials.length) {
       const known = new Set(rows.map((r) => r.serial));
       const unknown = serials.filter((s) => !known.has(s));
-      throw new ControlledUnitsError(`lot ${movement.lot_id} has no unit with serial ${unknown.join(", ")}`);
+      const { rows: lot } = await tx.query<{ serial: string }>(
+        `SELECT serial FROM crm.sample_unit WHERE lot_id = $1 AND lower(serial) = ANY($2::text[])`,
+        [movement.lot_id, unknown.map((s) => s.toLowerCase())],
+      );
+      throw new ControlledUnitsError(
+        `lot ${movement.lot_id} has no unit with serial ${describeUnknownSerials(unknown, lot.map((r) => r.serial))}`,
+      );
     }
     await tx.query(
       `INSERT INTO crm.sample_unit_movement
@@ -800,7 +818,7 @@ export async function recordCountUnits(
   if (!(await lotIsControlled(tx, input.lotId))) {
     throw new ControlledUnitsError(`lot ${input.lotId} is not controlled: count it by quantity`);
   }
-  const serials = [...new Set(input.serials.map((s) => s.trim()))];
+  const serials = [...new Set(input.serials.map(normaliseSerial))];
   const count = await getCount(tx, input.countId);
   if (count === null) throw new SampleCountError(`no sample count ${input.countId}`);
   if (count.status !== "open") throw new SampleCountError(`sample count ${input.countId} is ${count.status}, not open`);
@@ -813,7 +831,7 @@ export async function recordCountUnits(
   const strangers = serials.filter((s) => !bySerial.has(s));
   if (strangers.length > 0) {
     throw new ControlledUnitsError(
-      `serial ${strangers.join(", ")} is not a unit this rep is accountable for on lot ${input.lotId}; a count cannot add a controlled unit`,
+      `serial ${describeUnknownSerials(strangers, bySerial.keys())} is not a unit this rep is accountable for on lot ${input.lotId}; a count cannot add a controlled unit`,
     );
   }
   try {

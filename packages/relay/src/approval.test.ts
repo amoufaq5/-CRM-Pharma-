@@ -258,3 +258,47 @@ describe("findRowProposal", () => {
     expect(findRowProposal({ pending: [other, otherOp], decided: [] }, row(), op, "expense.reimburse")).toBeNull();
   });
 });
+
+/**
+ * docs/ADR-0016: a person moved the ERP record by hand between the CRM asking and the ERP running
+ * the CRM's request. The relay reads the record back on a terminal answer and says which.
+ */
+describe("a record somebody moved in the ERP outside the CRM", () => {
+  const moved = (state: string | null, answer: Partial<AgentProposal>): ErpWriteTarget & { filed: AgentProposalRequest[] } => {
+    const t = target({ operationId: "expense.approve", listed: { pending: [], decided: [proposal({ operationId: "expense.approve", ...answer })] } });
+    return { ...t, get: () => Promise.resolve(state === null ? null : { id: "crm-exp-1", state }) };
+  };
+  const approveRow = row({ operation: "transition:approve" });
+
+  it("settles as a read-back when the record is already past the step (approved by hand)", async () => {
+    const outcome = await outcomeOf(moved("approved", { status: "failed", resultStatus: 409, resultError: "invalid_transition" }), approveRow);
+    expect(outcome).toMatchObject({ kind: "already_delivered", settledBy: "read_back" });
+    expect(outcome.reason).toMatch(/already "approved"/);
+  });
+
+  it("settles a REJECTED request too when somebody did the step by hand anyway", async () => {
+    const outcome = await outcomeOf(moved("reimbursed", { status: "rejected", decisionNote: "done it myself" }), approveRow);
+    expect(outcome).toMatchObject({ kind: "already_delivered", settledBy: "read_back" });
+  });
+
+  it("dead-letters with the state and the marker when the record was rejected by hand", async () => {
+    const outcome = await outcomeOf(moved("rejected", { status: "failed", resultStatus: 409, resultError: "invalid_transition" }), approveRow);
+    expect(outcome).toMatchObject({ kind: "dead" });
+    expect(outcome.reason).toMatch(/now "rejected"/);
+    expect(outcome.reason).toContain("[erp-state:rejected]");
+    // The generic invalid_transition hint is replaced by the specific sentence, not added to it.
+    expect(outcome.reason).not.toMatch(/check the record in the ERP/);
+  });
+
+  it("keeps a person's plain no as it was when the record is where the step starts", async () => {
+    const outcome = await outcomeOf(moved("submitted", { status: "rejected", decisionNote: "wrong amount" }), approveRow);
+    expect(outcome).toMatchObject({ kind: "dead" });
+    expect(outcome.reason).toMatch(/wrong amount$/);
+  });
+
+  it("falls back to the old hint when the record cannot be read", async () => {
+    const outcome = await outcomeOf(moved(null, { status: "failed", resultStatus: 409, resultError: "invalid_transition" }), approveRow);
+    expect(outcome).toMatchObject({ kind: "dead" });
+    expect(outcome.reason).toMatch(/check the record in the ERP/);
+  });
+});

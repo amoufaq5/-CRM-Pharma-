@@ -4,6 +4,7 @@ import type { ParsedOperation } from "./dispatch.js";
 import { TargetAlreadyPresentError } from "./outcome.js";
 import { probeTargetRecord, type ProbeReader } from "./probe.js";
 import type { OutboxRow } from "./store.js";
+import { movedMarker, transitionReach } from "./transition-reach.js";
 
 /**
  * When the ERP says a PERSON must do it (docs/ADR-0002, CrossEngin ADR-0502).
@@ -166,6 +167,25 @@ export class ApprovalRefusedError extends Error {
   }
 }
 
+/**
+ * The proposal was not run, but the record is already where it would have left it — somebody moved
+ * it there in the ERP by hand (docs/ADR-0016). The write's effect is at the ERP; it settles as a
+ * read-back, because the relay saw the record, not a decision.
+ */
+export class TransitionReachedError extends Error {
+  constructor(
+    readonly proposalId: string,
+    readonly recordId: string,
+    readonly state: string,
+  ) {
+    super(
+      `the ERP record ${recordId} is already "${state}", where this transition takes it — somebody moved it in ` +
+        `the ERP outside the CRM; agent proposal ${proposalId} was not needed`,
+    );
+    this.name = "TransitionReachedError";
+  }
+}
+
 /** The ERP refused to take the proposal at all. `retryable` says whether waiting can help. */
 export class ProposalFilingRefusedError extends Error {
   constructor(
@@ -280,19 +300,50 @@ export async function resolveAgentApproval(
       return new ApprovedByPersonError(proposal.id, proposal.resultRecordId);
     case "failed": {
       const code = proposal.resultError;
+      const moved = await movedOutsideCrm(desk, row, op);
+      if (moved?.kind === "reached") return new TransitionReachedError(proposal.id, row.target_record_id, moved.state);
       const hint = code !== null ? EXECUTION_REFUSAL_HINTS[code] : undefined;
       return new ApprovalRefusedError(
         proposal.id,
         "approved by a person and then refused",
         `${String(proposal.resultStatus ?? "?")} ${code ?? "no reason recorded"}` +
-          (hint !== undefined ? ` — ${hint}` : ""),
+          (moved?.kind === "moved" ? ` — ${movedSentence(moved.state)}` : hint !== undefined ? ` — ${hint}` : ""),
       );
     }
-    default:
+    default: {
+      const moved = await movedOutsideCrm(desk, row, op);
+      if (moved?.kind === "reached") return new TransitionReachedError(proposal.id, row.target_record_id, moved.state);
       return new ApprovalRefusedError(
         proposal.id,
         proposal.status,
-        proposal.decisionNote ?? (proposal.status === "expired" ? "nobody decided it before it expired" : "no note given"),
+        (proposal.decisionNote ?? (proposal.status === "expired" ? "nobody decided it before it expired" : "no note given")) +
+          (moved?.kind === "moved" ? ` — ${movedSentence(moved.state)}` : ""),
       );
+    }
   }
+}
+
+/**
+ * The record's own state against the transition this row asked for, read back once on a terminal
+ * answer (docs/ADR-0016). Null when the row is not a transition, the record could not be read, or
+ * the relay knows no lifecycle for it — the answer is then reported exactly as before.
+ */
+async function movedOutsideCrm(
+  desk: ProbeReader,
+  row: OutboxRow,
+  op: ParsedOperation,
+): Promise<{ readonly kind: "reached" | "moved"; readonly state: string } | null> {
+  if (op.kind !== "transition") return null;
+  const probe = await probeTargetRecord(desk, { tenantId: row.tenant_id, entity: row.entity, recordId: row.target_record_id });
+  if (probe.kind !== "present") return null;
+  const reach = transitionReach(row.entity, op.name, probe.record);
+  return reach.kind === "reached" || reach.kind === "moved" ? reach : null;
+}
+
+function movedSentence(state: string): string {
+  return (
+    `the ERP record is now "${state}": somebody moved it in the ERP outside the CRM, so this step can ` +
+    `never run against it. Retrying will not help; withdraw the claim, or put the record right in the ERP ` +
+    movedMarker(state)
+  );
 }

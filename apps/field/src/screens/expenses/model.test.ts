@@ -219,6 +219,22 @@ describe("erpLines", () => {
     expect(r.lines.map((l) => l.key)).toEqual(["erp_refused", "erp_refused_reason", "erp_refused_next"]);
   });
 
+  it("says a record moved by hand in the ERP instead of quoting the raw reason (docs/ADR-0016)", () => {
+    const r = erpLines({
+      stage: "refused_in_erp",
+      step: "transition:approve",
+      reason: 'x [erp-state:rejected]',
+      outboxId: "o",
+      secondPersonRequired: false,
+      movedInErpTo: "rejected",
+    });
+    expect(r.lines).toEqual([
+      { key: "erp_refused", step: "transition:approve" },
+      { key: "erp_moved_by_hand", state: "rejected" },
+      { key: "erp_refused_next" },
+    ]);
+  });
+
   it("omits a reason the ERP did not give", () => {
     const r = erpLines({ stage: "refused_in_erp", step: "create", reason: null, outboxId: "o", secondPersonRequired: true });
     expect(r.lines.map((l) => l.key)).toEqual(["erp_refused", "erp_refused_second"]);

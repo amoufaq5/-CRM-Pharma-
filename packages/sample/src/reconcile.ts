@@ -497,6 +497,8 @@ const UNMIRRORED_SENTENCE: Readonly<Record<string, string>> = {
   no_witness: "the destruction had no witness, and the ERP records a destruction only with one",
   rep_not_linked: "the rep is not linked to an ERP employee",
   witness_not_linked: "the witness is not linked to an ERP employee",
+  unwitnessed_write_off:
+    "an expiry write-off has no witness, and the ERP records stock destroyed only with one; destroy it witnessed or return it to the warehouse",
 };
 
 export function findingsFingerprint(findings: readonly Finding[]): string {

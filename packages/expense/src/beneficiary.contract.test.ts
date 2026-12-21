@@ -270,6 +270,61 @@ describe("who a claim's spend was for", () => {
     });
   });
 
+  /**
+   * 0151 (docs/ADR-0016): once the contact mirror has synced, a named contact must be one the ERP
+   * published, at the account the claim names. Before it has, nothing is refused — the mirror's
+   * absence is the deployment's, not the rep's.
+   */
+  describe("the contact mirror", () => {
+    const mirror = (synced: boolean, contacts: ReadonlyArray<readonly [string, string]>) =>
+      inTenant(async (tx) => {
+        await tx.query("DELETE FROM crm.contact_snapshot WHERE tenant_id = $1", [TENANT]);
+        await tx.query("DELETE FROM crm.snapshot_freshness WHERE tenant_id = $1 AND snapshot = 'contact'", [TENANT]);
+        for (const [contact, account] of contacts) {
+          await tx.query(
+            "INSERT INTO crm.contact_snapshot (tenant_id, erp_contact_id, erp_account_id) VALUES ($1, $2, $3)",
+            [TENANT, contact, account],
+          );
+        }
+        if (synced) {
+          await tx.query(
+            `INSERT INTO crm.snapshot_freshness (tenant_id, snapshot, last_refresh_at, last_success_at, rows_synced)
+             VALUES ($1, 'contact', $2, $2, $3)`,
+            [TENANT, NOW, contacts.length],
+          );
+        }
+      });
+    afterAll(() => mirror(false, []));
+
+    it("accepts any contact while the mirror has never synced", async () => {
+      await mirror(false, []);
+      await expect(create({ erpAccountId: ACCOUNT, erpContactId: "contact_unseen", hcpName: "Dr. Unseen" })).resolves.toMatchObject({
+        erp_contact_id: "contact_unseen",
+      });
+    });
+
+    it("accepts a contact the ERP published at the claim's account", async () => {
+      await mirror(true, [["contact_dr_hana", ACCOUNT]]);
+      await expect(create({ erpAccountId: ACCOUNT, erpContactId: "contact_dr_hana", hcpName: "Dr. Hana Saleh" })).resolves.toMatchObject({
+        erp_contact_id: "contact_dr_hana",
+      });
+    });
+
+    it("refuses a contact the ERP has not published, naming the id", async () => {
+      await mirror(true, [["contact_dr_hana", ACCOUNT]]);
+      const err = await create({ erpAccountId: ACCOUNT, erpContactId: "contact_typo", hcpName: "Dr. Typo" }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InvalidBeneficiaryError);
+      expect((err as Error).message).toContain("contact_typo");
+    });
+
+    it("refuses a contact who is at another account", async () => {
+      await mirror(true, [["contact_dr_far", OTHER_ACCOUNT]]);
+      const err = await create({ erpAccountId: ACCOUNT, erpContactId: "contact_dr_far", hcpName: "Dr. Far" }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InvalidBeneficiaryError);
+      expect((err as Error).message).toContain(OTHER_ACCOUNT);
+    });
+  });
+
   describe("the categories a rep can claim", () => {
     it("lists the active mappings", async () => {
       await inTenant((tx) =>

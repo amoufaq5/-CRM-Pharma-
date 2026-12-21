@@ -244,6 +244,20 @@ describe("withdrawing an ERP-refused claim, and correcting it", () => {
       expect(out.abandonedWrites).toBe(1);
       expect(out.erpExpenseId).toBe(expenseRecordId(id));
       expect(out.erpRecordLeftIn).toBe("draft");
+      expect(out.erpRecordState).toBeNull();
+
+      // 0150 (docs/ADR-0016): the claimant hears about it, once, with the reason.
+      const told = await inTenant(async (tx) => {
+        const { rows } = await tx.query<{ kind: string; body: string; recipient: string }>(
+          `SELECT kind, body, recipient_rep_profile_id::text AS recipient FROM crm.notification
+            WHERE tenant_id = $1 AND kind = 'expense_withdrawn' AND subject_id = $2`,
+          [TENANT, id],
+        );
+        return rows;
+      });
+      expect(told).toHaveLength(1);
+      expect(told[0]!.recipient).toBe(REP);
+      expect(told[0]!.body).toContain(REASON);
 
       const rows = await outbox(id);
       expect(rows.map((r) => [r.operation, r.state])).toEqual([
@@ -260,6 +274,20 @@ describe("withdrawing an ERP-refused claim, and correcting it", () => {
       expect((await pass()).considered).toBe(0);
       const status = await inTenant(async (tx) => erpApprovalStatus(tx, TENANT, (await getClaim(tx, TENANT, id))!));
       expect(status).toEqual({ stage: "withdrawn", at: NOW, by: MGR, reason: REASON });
+    });
+
+    it("reports where the record really is when somebody moved it in the ERP by hand (docs/ADR-0016)", async () => {
+      const id = await postedClaim();
+      await personApproves("create");
+      await pass();
+      await refused(
+        "transition:submit",
+        'agent proposal p-4 was rejected in the ERP: no note given — the ERP record is now "rejected" [erp-state:rejected]',
+      );
+      const out = await withdraw(id);
+      expect(out.erpRecordLeftIn).toBe("moved");
+      expect(out.erpRecordState).toBe("rejected");
+      expect(out.abandonedWrites).toBe(1);
     });
 
     it("is terminal and its record is write-once", async () => {
@@ -292,6 +320,7 @@ describe("withdrawing an ERP-refused claim, and correcting it", () => {
       expect(erpRecordLeftIn("create")).toBe("none");
       expect(erpRecordLeftIn("transition:submit")).toBe("draft");
       expect(erpRecordLeftIn("transition:approve")).toBe("submitted");
+      expect(erpRecordLeftIn("transition:approve", "rejected")).toBe("moved");
     });
   });
 

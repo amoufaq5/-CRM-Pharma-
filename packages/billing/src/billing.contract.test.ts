@@ -20,6 +20,7 @@ import { BillingPortalUnavailableError, BillingService } from "./service.js";
 import { countBillableUsers, readBillingAccount, readFreeMonth, readTrialStep, recordSnapshot } from "./store.js";
 import { mapSubscription, signStripePayload, StripePriceDirectory } from "./stripe.js";
 import { freeMonthApplies, TrialStarter, TRIAL_RETRY_BASE_MS } from "./trial.js";
+import { TRIAL_STUCK_AFTER_ATTEMPTS, TRIAL_STUCK_REPEAT_ATTEMPTS, trialStuckNoticeDue } from "./notices.js";
 
 /**
  * The CRM's billing against a real Postgres (0120), as `crm_app`, with Stripe replaced by the
@@ -75,7 +76,7 @@ describe("CRM billing", () => {
       await tx.query("DELETE FROM crm.billing_account WHERE tenant_id = $1", [tenant]);
       await tx.query("DELETE FROM crm.billing_trial_start WHERE tenant_id = $1", [tenant]);
       await tx.query("DELETE FROM crm.billing_free_month WHERE tenant_id = $1", [tenant]);
-      await tx.query("DELETE FROM crm.notification WHERE tenant_id = $1 AND kind = 'billing_band_changed'", [tenant]);
+      await tx.query("DELETE FROM crm.notification WHERE tenant_id = $1 AND kind IN ('billing_band_changed', 'billing_trial_stuck')", [tenant]);
       await tx.query("UPDATE crm.rep_profile SET status = 'suspended' WHERE tenant_id = $1 AND subject LIKE 'billing-user-%'", [tenant]);
     });
   }
@@ -159,6 +160,7 @@ describe("CRM billing", () => {
         "SELECT crm.notification_kinds() AS kinds, crm.scheduled_jobs() AS jobs",
       );
       expect(rows[0]!.kinds).toContain("billing_band_changed");
+      expect(rows[0]!.kinds).toContain("billing_trial_stuck");
       expect(rows[0]!.kinds).toContain("erp_tenant_standing_changed");
       expect(rows[0]!.jobs).toEqual(expect.arrayContaining(["billing_trial", "billing_reconcile"]));
     });
@@ -368,6 +370,33 @@ describe("CRM billing", () => {
       expect(step).toMatchObject({ status: "started", attempts: 1, lastError: null });
       expect(model.customers.size).toBe(1);
       expect(model.subscriptions.size).toBe(1);
+    });
+
+    it("tells the administrators when the trial step keeps failing, once at the threshold and not on every retry (docs/ADR-0016)", async () => {
+      model.reachable = false;
+      const stuck = async (): Promise<{ recipient: string; dedup_key: string; body: string }[]> =>
+        inTenant(TENANT, async (tx) => {
+          const { rows } = await tx.query<{ recipient: string; dedup_key: string; body: string }>(
+            `SELECT recipient_rep_profile_id::text AS recipient, dedup_key, body FROM crm.notification
+              WHERE tenant_id = $1 AND kind = 'billing_trial_stuck' ORDER BY created_at, id`,
+            [TENANT],
+          );
+          return rows;
+        });
+      for (let attempt = 1; attempt <= TRIAL_STUCK_AFTER_ATTEMPTS + 1; attempt += 1) {
+        const step = await readTrialStepOf(TENANT);
+        if (step !== null) now = new Date(Date.parse(step.nextAttemptAt) + 1);
+        expect(await starter().run(TENANT)).toMatchObject({ outcome: "failed" });
+        if (attempt === TRIAL_STUCK_AFTER_ATTEMPTS - 1) expect(await stuck()).toEqual([]);
+      }
+      const raised = await stuck();
+      // Every administrator once, at the threshold; the attempt after it adds nothing.
+      expect(raised.length).toBeGreaterThan(0);
+      expect(new Set(raised.map((r) => r.dedup_key))).toEqual(new Set([`billing-trial-stuck:${String(TRIAL_STUCK_AFTER_ATTEMPTS)}`]));
+      expect(raised[0]!.body).toMatch(/could not be reached/);
+      expect(trialStuckNoticeDue(TRIAL_STUCK_AFTER_ATTEMPTS + TRIAL_STUCK_REPEAT_ATTEMPTS)).toBe(true);
+      expect(trialStuckNoticeDue(TRIAL_STUCK_AFTER_ATTEMPTS + 1)).toBe(false);
+      model.reachable = true;
     });
 
     it("creates nothing with no Stripe key, and says so without counting it as a failure", async () => {

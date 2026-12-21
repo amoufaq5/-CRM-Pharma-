@@ -6,6 +6,7 @@ import {
   PROJECTIONS,
   REP_PROJECTION,
   WAREHOUSE_PROJECTION,
+  CONTACT_PROJECTION,
 } from "./projection.js";
 import { CoercionError } from "./coerce.js";
 
@@ -133,10 +134,10 @@ describe("warehouse projection", () => {
 
 describe("the projection registry", () => {
   it("covers each snapshot exactly once, with a distinct table and entity", () => {
-    expect(PROJECTIONS).toHaveLength(4);
-    expect(new Set(PROJECTIONS.map((p) => p.table)).size).toBe(4);
-    expect(new Set(PROJECTIONS.map((p) => p.entity)).size).toBe(4);
-    expect(new Set(PROJECTIONS.map((p) => p.name)).size).toBe(4);
+    expect(PROJECTIONS).toHaveLength(5);
+    expect(new Set(PROJECTIONS.map((p) => p.table)).size).toBe(5);
+    expect(new Set(PROJECTIONS.map((p) => p.entity)).size).toBe(5);
+    expect(new Set(PROJECTIONS.map((p) => p.name)).size).toBe(5);
   });
 
   it("declares its id column among its columns", () => {
@@ -147,7 +148,25 @@ describe("the projection registry", () => {
     // The scheduler's only all-snapshots job used to enumerate the names a second time,
     // which meant a fourth snapshot could be declared, migrated and tested and still never
     // be refreshed. Asserting the source of that list here keeps the two from parting.
-    expect(PROJECTIONS.map((p) => p.name)).toEqual(["product", "rep", "account", "warehouse"]);
+    expect(PROJECTIONS.map((p) => p.name)).toEqual(["product", "rep", "account", "warehouse", "contact"]);
+  });
+
+  it("mirrors a contact's id and account, and never its names, email or phone (0151)", () => {
+    const row = CONTACT_PROJECTION.project({
+      id: "ct_1",
+      account_id: "acc_1",
+      given_name: "Amira",
+      family_name: "Haddad",
+      email: "a@example.org",
+      phone: "+971500000000",
+      title: "Consultant",
+      is_primary: true,
+      updated_at: "2026-12-01T10:00:00Z",
+    });
+    expect(Object.keys(row).sort()).toEqual([...CONTACT_PROJECTION.columns].sort());
+    expect(row).toMatchObject({ erp_contact_id: "ct_1", erp_account_id: "acc_1", title: "Consultant", is_primary: true });
+    expect(JSON.stringify(row)).not.toMatch(/Amira|Haddad|example\.org|\+971/);
+    expect(() => CONTACT_PROJECTION.project({ id: "ct_2" })).toThrow(/account_id/);
   });
 
   it("looks up by name and refuses an unknown one", () => {

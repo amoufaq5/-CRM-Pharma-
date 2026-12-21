@@ -221,6 +221,9 @@ export function translateSampleError(err: unknown): Error {
   const e = err as PgErrorShape;
   const message = e?.message ?? "";
 
+  if (message.startsWith("sample-unit-serial-case:")) {
+    return new ControlledUnitsError(message.slice("sample-unit-serial-case:".length).trim());
+  }
   if (e?.constraint !== undefined && e.constraint in CONSTRAINT_MESSAGES) {
     return new IncompleteRecordError(`${CONSTRAINT_MESSAGES[e.constraint]!} (${e.constraint})`);
   }

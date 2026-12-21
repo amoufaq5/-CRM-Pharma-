@@ -2,6 +2,7 @@ import { AGENT_REFUSAL, ErpError } from "@crm/acl";
 
 import {
   ApprovalRefusedError,
+  TransitionReachedError,
   ApprovalUnresolvedError,
   ApprovedByPersonError,
   AwaitingApprovalError,
@@ -324,6 +325,9 @@ function classifyApproval(error: unknown): Outcome | null {
       reason: `${error.message}${error.recordId !== null ? ` (record ${error.recordId})` : ""}`,
       settledBy: "person_approved",
     };
+  }
+  if (error instanceof TransitionReachedError) {
+    return { kind: "already_delivered", reason: error.message, settledBy: "read_back" };
   }
   if (error instanceof ApprovalRefusedError) {
     return { kind: "dead", reason: error.message };

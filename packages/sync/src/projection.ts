@@ -10,7 +10,7 @@ import {
   coerceTimestamp,
 } from "./coerce.js";
 
-export type SnapshotName = "product" | "rep" | "account" | "warehouse";
+export type SnapshotName = "product" | "rep" | "account" | "warehouse" | "contact";
 
 /**
  * One snapshot's contract: which ERP entity feeds it, which table it fills, and
@@ -207,11 +207,40 @@ export const WAREHOUSE_PROJECTION: SnapshotProjection = {
   },
 };
 
+/**
+ * The ERP's contacts (0151, docs/ADR-0016).
+ *
+ * Read to VALIDATE an id, like the warehouse mirror: an expense claim names the healthcare
+ * professional it benefited, and until this mirror existed any id of the right shape was accepted
+ * and grouped on in the transparency report. What is copied is what that check needs — the id and
+ * the account the contact belongs to — plus title and the primary flag for a reader. The names,
+ * email and phone are `pii` at the ERP, are not shown to the CRM's agent, and are deliberately not
+ * read here: a field not copied cannot leak.
+ */
+export const CONTACT_PROJECTION: SnapshotProjection = {
+  name: "contact",
+  entity: "Contact",
+  table: "crm.contact_snapshot",
+  idColumn: "erp_contact_id",
+  columns: ["erp_contact_id", "erp_account_id", "title", "is_primary", "erp_updated_at"],
+  project(r) {
+    return {
+      erp_contact_id: coerceRequiredRecordId("id", r["id"]),
+      // Required at the ERP and load-bearing here: the rule is "a contact AT the claim's account".
+      erp_account_id: coerceRequiredRecordId("account_id", r["account_id"]),
+      title: coerceText("title", r["title"]),
+      is_primary: coerceBoolean("is_primary", r["is_primary"]),
+      erp_updated_at: coerceTimestamp("updated_at", r["updated_at"]),
+    };
+  },
+};
+
 export const PROJECTIONS: readonly SnapshotProjection[] = [
   PRODUCT_PROJECTION,
   REP_PROJECTION,
   ACCOUNT_PROJECTION,
   WAREHOUSE_PROJECTION,
+  CONTACT_PROJECTION,
 ];
 
 export function projectionFor(name: SnapshotName): SnapshotProjection {
