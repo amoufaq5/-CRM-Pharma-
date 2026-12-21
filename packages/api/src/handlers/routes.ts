@@ -197,6 +197,7 @@ import { registerDirectoryRoutes } from "./directory.js";
 import { registerSampleCustodyRoutes } from "./sample-custody.js";
 import { addMobileRoutes, applyOfflinePolicyProposal } from "./mobile-routes.js";
 import { registerErpConnectionRoutes, registerTaxonomyRoutes, type RouteHelpers } from "./taxonomy-routes.js";
+import { registerContentRoutes } from "./content-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 import { addSignInRoutes, type SignInDeps } from "./signin.js";
@@ -4383,6 +4384,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   };
   registerTaxonomyRoutes(router, helpers);
   registerErpConnectionRoutes(router, helpers);
+  // The content library (0140-0143): brochures a rep presents at a visit; docs/ADR-0014.
+  registerContentRoutes(router, helpers);
 
   return router;
 }

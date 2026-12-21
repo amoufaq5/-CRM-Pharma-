@@ -14,6 +14,7 @@ import {
   type VisitBody,
   type WriteOffBody,
 } from "./api.js";
+import type { PresentationBody } from "./content.js";
 import type { ExpenseBody, ExpenseReceiptBody } from "./expenses.js";
 import {
   applyBatchFailure,
@@ -99,6 +100,8 @@ export interface SyncTransport {
   postExpense(body: ExpenseBody): Promise<TransportResult>;
   postExpenseReceipt(claimId: string, body: ExpenseReceiptBody): Promise<TransportResult>;
   postExpenseSubmit(claimId: string): Promise<TransportResult>;
+  /** What was shown at a visit (docs/ADR-0014). Replayed by id: a resend of the same body is 200. */
+  postPresentation(body: PresentationBody): Promise<TransportResult>;
 }
 
 export interface SyncDeps {
@@ -328,6 +331,11 @@ export const SEND_PLANS: Readonly<Record<OutboxKind, KindPlan>> = {
     reply: "single",
     send: (batch, transport) => transport.postExpenseSubmit(only(batch, "expense_submit").claimOf),
   },
+  presentation: {
+    batchMax: 1,
+    reply: "single",
+    send: (batch, transport) => transport.postPresentation(only(batch, "presentation").body),
+  },
 };
 
 /**
@@ -367,6 +375,8 @@ const SEND_ORDER: readonly OutboxKind[] = [
   "expense",
   "expense_receipt",
   "expense_submit",
+  // After its visit, which a queued presentation depends on when the visit was recorded offline too.
+  "presentation",
 ];
 
 /**

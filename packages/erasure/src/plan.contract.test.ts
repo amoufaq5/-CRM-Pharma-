@@ -350,11 +350,14 @@ describe("retention dispositions and the erasure plan (0051)", () => {
     // the prescriber pseudonym the ERP holds (`hcp_reference`, whose erasure is exactly what severs
     // the ERP's disbursement rows from a person) and the record of a custody exit the CRM could not
     // mirror (`sample_movement_unmirrored`, which answers to the same retention rule as the
-    // movement it explains) are questions for the same people.
+    // movement it explains) are questions for the same people. Forty-one since 0143
+    // (docs/ADR-0014): the content library's nine tables — the certified material, its review
+    // log and what was shown at a visit — answer to promotional-material retention rules and to
+    // the visit decision, neither of which this CRM may decide for Compliance.
     const { rows } = await client.query<{ n: string }>(
       "SELECT count(*)::text AS n FROM crm.data_disposition WHERE disposition = 'undecided'",
     );
-    expect(rows[0]!.n).toBe("32");
+    expect(rows[0]!.n).toBe("41");
   });
 
   it("counts real rows, in one snapshot", async () => {

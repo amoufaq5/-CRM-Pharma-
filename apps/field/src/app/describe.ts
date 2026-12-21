@@ -58,5 +58,7 @@ export function describeEntry(entry: OutboxEntry): string {
       return t("entryExpenseReceipt", { id: entry.claimOf.slice(0, 8) });
     case "expense_submit":
       return t("entryExpenseSubmit", { id: entry.claimOf.slice(0, 8) });
+    case "presentation":
+      return t("entryPresentation", { count: new Set(entry.body.slides.map((s) => s.versionId)).size });
   }
 }

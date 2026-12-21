@@ -40,6 +40,7 @@ export const en = {
   entryExpense: "Expense claim of {amount}",
   entryExpenseReceipt: "Receipt photo for expense claim {id}",
   entryExpenseSubmit: "Submitting expense claim {id}",
+  entryPresentation: "Materials shown at a visit ({count} item(s))",
   entryIssueConfirmation: "Confirmed receipt of {quantity} of {lot}",
   entryIssueDiscrepancy: "Reported a delivery problem ({quantity} received)",
 } satisfies Catalog;

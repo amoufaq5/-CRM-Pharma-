@@ -454,6 +454,14 @@ export const TENANT_BILLING_OTHER = "fa120003-0000-4000-8000-000000000120";
 export const TENANT_API_BILLING = "fa120004-0000-4000-8000-000000000120";
 
 /**
+ * packages/api — content.contract (0140-0143, docs/ADR-0014): the content library, its review and
+ * what was shown at a visit. Its own pair: the library and the usage report read every approved
+ * item and every presentation in the tenant, so another suite's rows would move every count.
+ */
+export const TENANT_CONTENT = "fb140000-0000-4000-8000-000000000140";
+export const TENANT_CONTENT_OTHER = "fb140001-0000-4000-8000-000000000140";
+
+/**
  * A rep to attribute a fixture's configuration write to.
  *
  * Two rules need one. 0060 refuses a notification endpoint that names nobody, because adding

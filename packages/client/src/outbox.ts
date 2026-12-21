@@ -13,6 +13,7 @@ import type {
   VisitBody,
 } from "./api.js";
 import { SYNC_BATCH_MAX } from "./api.js";
+import type { PresentationBody } from "./content.js";
 import type { ExpenseBody, ExpenseReceiptBody } from "./expenses.js";
 import { classifyRowOutcome, type Disposition, type RowOutcome } from "./outcome.js";
 
@@ -73,6 +74,9 @@ export const OUTBOX_KINDS = [
   "expense",
   "expense_receipt",
   "expense_submit",
+  // What approved material a rep showed at a visit (docs/ADR-0014). Waits for its visit only
+  // when the visit is itself still queued here; nothing waits for it.
+  "presentation",
 ] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 
@@ -319,7 +323,17 @@ export interface ExpenseSubmitEntry extends OutboxEntryBase {
   readonly claimOf: string;
 }
 
+/**
+ * A detailing record: the approved material shown at a visit, page by page (docs/ADR-0014).
+ * `dependsOn` names the visit only when the visit is itself still unsent on this device.
+ */
+export interface PresentationEntry extends OutboxEntryBase {
+  readonly kind: "presentation";
+  readonly body: PresentationBody;
+}
+
 export type OutboxEntry =
+  | PresentationEntry
   | VisitEntry
   | IssueConfirmationEntry
   | IssueDiscrepancyEntry
@@ -388,6 +402,7 @@ export function enqueue(
 type OutboxEntryStatus = Pick<OutboxEntryBase, "state" | "attempts" | "nextAttemptAt" | "queuedAt">;
 
 export type NewOutboxEntry =
+  | Omit<PresentationEntry, keyof OutboxEntryStatus>
   | Omit<VisitEntry, keyof OutboxEntryStatus>
   | Omit<IssueConfirmationEntry, keyof OutboxEntryStatus>
   | Omit<IssueDiscrepancyEntry, keyof OutboxEntryStatus>
@@ -414,6 +429,25 @@ export type NewOutboxEntry =
 export interface Attribution {
   /** `/v1/me`'s `repProfileId` for the signed-in rep. */
   readonly createdBy: string;
+}
+
+/**
+ * Queue what was shown at a visit. Waits for the visit when the visit is still in this queue —
+ * the server answers 404 for a presentation at a visit it has never heard of — and for nothing
+ * otherwise.
+ */
+export function enqueuePresentation(
+  entries: readonly OutboxEntry[],
+  body: PresentationBody,
+  now: number,
+  opts: Attribution,
+): readonly OutboxEntry[] {
+  const visitQueued = entries.some((e) => e.kind === "visit" && e.id === body.visitId);
+  return enqueue(
+    entries,
+    { id: body.id, kind: "presentation", body, createdBy: opts.createdBy, ...(visitQueued ? { dependsOn: [body.visitId] } : {}) },
+    now,
+  );
 }
 
 export function enqueueVisit(

@@ -201,6 +201,11 @@ function recordingTransport(answers: readonly TransportResult[]): SyncTransport 
       calls.push(`submit:${claimId}`);
       return next();
     },
+
+    postPresentation: async (body) => {
+      calls.push(`presentation:${body.id}`);
+      return next();
+    },
   };
 }
 
