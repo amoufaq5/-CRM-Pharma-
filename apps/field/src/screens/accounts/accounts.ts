@@ -6,6 +6,7 @@ import { render } from "../../shell/render.js";
 import { actions, button, list, listItem, notice, section } from "../../ui/components.js";
 import { escapeHtml, text } from "../../ui/html.js";
 import { clearMessage } from "../../ui/toast.js";
+import { placesLinkFor } from "../places/links.js";
 import { th } from "./i18n.js";
 
 /**
@@ -29,7 +30,7 @@ export function renderAccounts(now: number): string {
         listItem({
           name: escapeHtml(text(a.name, a.erp_account_id)),
           meta: `${escapeHtml(a.erp_account_id)}${a.country !== null ? ` · ${escapeHtml(a.country)}` : ""}${a.name === null ? th("notInSnapshot") : ""}`,
-          actions: button({ label: th("recordVisit"), data: { visit: a.erp_account_id } }),
+          actions: actions(button({ label: th("recordVisit"), data: { visit: a.erp_account_id } }), placesLinkFor(a.erp_account_id)),
         }),
       ),
     )}${refresh}`,

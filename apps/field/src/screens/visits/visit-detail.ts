@@ -6,6 +6,7 @@ import { render } from "../../shell/render.js";
 import { actions, button, emptyState, list, listItem, notice, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
+import { loadVisitPlaceCheck, renderVisitPlaceCheck } from "../places/review.js";
 import { seg, sendJson, VisitOnly, type LedgerRow, type VisitLine } from "./api.js";
 import { t, th } from "./i18n.js";
 import { fromServer, isFinalVisit, queuedVisits, visitActions, type ViewVisit } from "./model.js";
@@ -73,6 +74,7 @@ function renderBody(v: ViewVisit, lines: readonly VisitLine[], now: number): str
 
   return [
     section({ heading: escapeHtml(accountName(v.accountId)), body: factList }),
+    v.queued ? "" : renderVisitPlaceCheck(v.id),
     renderActions(v),
     section({ heading: th("productsDetailed"), body: detailed }),
     renderSamples(v, now),
@@ -219,5 +221,5 @@ async function addNote(id: string, note: string): Promise<void> {
 /** Entering the screen: the visit, and the ledger for what was handed over during it. */
 export async function enterVisitDetail(id: string): Promise<void> {
   const queued = queuedVisits(state.outbox, authorId()).some((v) => v.id === id);
-  await Promise.all([queued ? Promise.resolve() : loadVisit(id), loadLedger()]);
+  await Promise.all([queued ? Promise.resolve() : loadVisit(id), loadLedger(), queued ? Promise.resolve() : loadVisitPlaceCheck(id)]);
 }
