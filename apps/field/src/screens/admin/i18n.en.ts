@@ -39,6 +39,7 @@ export const en = {
   showEnded: "Include ended",
   role_administrator: "Administrator",
   role_compliance: "Compliance",
+  role_sales_operations: "Sales operations",
   inForce: "In force",
   notInForce: "Not in force",
   validFromTo: "from {from} to {to}",

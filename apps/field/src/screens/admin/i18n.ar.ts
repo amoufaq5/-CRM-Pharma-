@@ -40,6 +40,7 @@ export const ar: TranslationOf<typeof en> = {
   showEnded: "مع المنتهية",
   role_administrator: "مسؤول النظام",
   role_compliance: "الامتثال",
+  role_sales_operations: "عمليات المبيعات",
   inForce: "سارٍ",
   notInForce: "غير سارٍ",
   validFromTo: "من {from} إلى {to}",

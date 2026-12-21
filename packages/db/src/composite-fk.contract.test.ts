@@ -248,6 +248,14 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   // a retired area or class is retired (`active = false`), never deleted out from under a product.
   therapeutic_class_area_id_fkey: { table: "therapeutic_class", column: "area_id", parent: "therapeutic_area", onDelete: "RESTRICT" },
   product_classification_class_id_fkey: { table: "product_classification", column: "class_id", parent: "therapeutic_class", onDelete: "RESTRICT" },
+  // 0131/0132 (docs/ADR-0012): a dated move names its territory and both parents, and a
+  // territory and a line's product listing name their sales line. RESTRICT throughout: a move
+  // is history, territories are closed rather than deleted, and a line outlives its tree.
+  territory_move_territory_fkey: { table: "territory_move", column: "territory_id", parent: "territory", onDelete: "RESTRICT" },
+  territory_move_from_parent_fkey: { table: "territory_move", column: "from_parent_id", parent: "territory", onDelete: "RESTRICT" },
+  territory_move_to_parent_fkey: { table: "territory_move", column: "to_parent_id", parent: "territory", onDelete: "RESTRICT" },
+  territory_sales_line_fkey: { table: "territory", column: "sales_line_id", parent: "sales_line", onDelete: "RESTRICT" },
+  sales_line_product_line_fkey: { table: "sales_line_product", column: "sales_line_id", parent: "sales_line", onDelete: "RESTRICT" },
 };
 
 /**
@@ -328,6 +336,8 @@ interface Fixture {
   /** 0094's therapeutic area and the class under it. */
   readonly area: string;
   readonly klass: string;
+  /** 0132's sales line, the parent a territory and a line's product listing reference. */
+  readonly line: string;
 }
 
 const fixture = (p: "a" | "b"): Fixture => ({
@@ -358,6 +368,7 @@ const fixture = (p: "a" | "b"): Fixture => ({
   erpTomb: `tomb_${p}${"0".repeat(31)}`,
   area: `${p}0000000-0000-4000-8000-0000000000e1`,
   klass: `${p}0000000-0000-4000-8000-0000000000e2`,
+  line: `${p}0000000-0000-4000-8000-0000000000e3`,
 });
 
 const A = fixture("a");
@@ -994,6 +1005,37 @@ const PROBES: Readonly<Record<string, Probe>> = {
           VALUES ($1, $2, 'FK-PROBE', 'Probe', 'اختبار')`,
     params: [TENANT_FK_B, A.area],
   },
+  // 0131/0132. User triggers are off in a probe, so the move's own validation (which stamps
+  // `from_parent_id`) does not answer first; the composite keys are what refuse.
+  territory_move_territory_fkey: {
+    what: "a move recorded for another tenant's territory",
+    sql: `INSERT INTO crm.territory_move (tenant_id, territory_id, to_parent_id, effective_from)
+          VALUES ($1, $2, NULL, DATE '2026-05-01')`,
+    params: [TENANT_FK_B, A.terr2],
+  },
+  territory_move_from_parent_fkey: {
+    what: "a move recorded as leaving another tenant's territory",
+    sql: `INSERT INTO crm.territory_move (tenant_id, territory_id, from_parent_id, to_parent_id, effective_from)
+          VALUES ($1, $2, $3, NULL, DATE '2026-05-01')`,
+    params: [TENANT_FK_B, B.terr2, A.terr1],
+  },
+  territory_move_to_parent_fkey: {
+    what: "a territory moved under another tenant's territory",
+    sql: `INSERT INTO crm.territory_move (tenant_id, territory_id, to_parent_id, effective_from)
+          VALUES ($1, $2, $3, DATE '2026-05-01')`,
+    params: [TENANT_FK_B, B.terr2, A.terr1],
+  },
+  territory_sales_line_fkey: {
+    what: "a territory put in another tenant's sales line",
+    sql: `INSERT INTO crm.territory (tenant_id, code, name, sales_line_id) VALUES ($1, 'FK-LINE-T', 'Probe', $2)`,
+    params: [TENANT_FK_B, A.line],
+  },
+  sales_line_product_line_fkey: {
+    what: "a product listed in another tenant's sales line",
+    sql: `INSERT INTO crm.sales_line_product (tenant_id, sales_line_id, erp_item_id, valid_from)
+          VALUES ($1, $2, 'item-fk-probe', DATE '2026-01-01')`,
+    params: [TENANT_FK_B, A.line],
+  },
   product_classification_class_id_fkey: {
     what: "a product classified under another tenant's class",
     sql: `INSERT INTO crm.product_classification (tenant_id, erp_item_id, class_id)
@@ -1035,6 +1077,13 @@ describe("a cross-tenant reference is refused by the database", () => {
         `INSERT INTO crm.territory (id, tenant_id, code, name, parent_id)
          VALUES ($1, $2, 'FK-T2', 'FK Terr Two', $3)`,
         [f.terr2, tenant, f.terr1],
+      );
+      // 0132's sales line: a parent for the two references into it. Unattributed, like the
+      // territories above, because a fixture tenant whose organisation was never changed from the
+      // app is unmanaged (0133) and its provisioning writes are the pre-app world.
+      await tx.query(
+        `INSERT INTO crm.sales_line (id, tenant_id, code, name_en, name_ar) VALUES ($1, $2, 'FK-LINE', 'FK Line', 'خط اختبار')`,
+        [f.line, tenant],
       );
       // The visit fixture needs the rep to actually cover the account, because
       // `visit_check_territory` asks — so the coverage graph is real rather than bypassed.
@@ -1244,7 +1293,7 @@ describe("a cross-tenant reference is refused by the database", () => {
         // which is what `SILENCED` is for.
         "config_change", "disposal_policy_change", "config_proposal",
         "expense_claim", "outbox", "rep_role",
-        "account_assignment", "territory_assignment",
+        "account_assignment", "territory_assignment", "territory_move", "sales_line_product",
         "tenant_tombstone_attestation", "tenant_tombstone",
         "product_classification", "therapeutic_class", "therapeutic_area",
       ]) {
@@ -1253,6 +1302,7 @@ describe("a cross-tenant reference is refused by the database", () => {
       // Children first: `parent_id` is RESTRICT, so the root goes last.
       await tx.query("DELETE FROM crm.territory WHERE tenant_id = $1 AND parent_id IS NOT NULL", [tenant]);
       await tx.query("DELETE FROM crm.territory WHERE tenant_id = $1", [tenant]);
+      await tx.query("DELETE FROM crm.sales_line WHERE tenant_id = $1", [tenant]);
       await tx.query("DELETE FROM crm.rep_profile WHERE tenant_id = $1", [tenant]);
       // THE REGISTRY ROW STAYS, since 0075. It used to be deleted here — with
       // `withRegistryTriggersOff`, because this suite stops its tenants to seed a 0052 receipt

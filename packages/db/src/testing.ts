@@ -454,6 +454,16 @@ export const TENANT_BILLING_OTHER = "fa120003-0000-4000-8000-000000000120";
 export const TENANT_API_BILLING = "fa120004-0000-4000-8000-000000000120";
 
 /**
+ * packages/territory — organisation.contract, and packages/api — organisation.contract
+ * (0130–0133, docs/ADR-0012). Own blocks, because a tenant whose organisation has been changed
+ * from the app is MANAGED (0133) and refuses an unattributed write to its tree — a fixture in
+ * another file sharing one of these would start failing for a reason it could not see.
+ */
+export const TENANT_ORGANISATION = "fb120000-0000-4000-8000-000000000130";
+export const TENANT_ORGANISATION_OTHER = "fb120001-0000-4000-8000-000000000130";
+export const TENANT_API_ORGANISATION = "fb120002-0000-4000-8000-000000000130";
+
+/**
  * A rep to attribute a fixture's configuration write to.
  *
  * Two rules need one. 0060 refuses a notification endpoint that names nobody, because adding
@@ -546,7 +556,7 @@ export async function withFixtureAttribution<T>(
 export async function fixtureApprovers(
   tx: PoolClient,
   tenantId: string,
-  role: "administrator" | "compliance",
+  role: "administrator" | "compliance" | "sales_operations",
 ): Promise<{ readonly proposer: string; readonly approver: string }> {
   const ids: string[] = [];
   for (const which of ["proposer", "approver"] as const) {
@@ -609,7 +619,7 @@ export async function withFourEyes<T>(
     readonly tableName: string;
     readonly rowKey: Readonly<Record<string, unknown>>;
     readonly changes: Readonly<Record<string, unknown>>;
-    readonly role: "administrator" | "compliance";
+    readonly role: "administrator" | "compliance" | "sales_operations";
   },
   fn: (tx: PoolClient) => Promise<T>,
 ): Promise<T> {

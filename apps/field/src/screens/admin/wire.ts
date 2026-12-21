@@ -10,7 +10,7 @@ import { z } from "zod";
  * must not make an older app refuse the whole answer.
  */
 
-export const ROLE_NAMES = ["administrator", "compliance"] as const;
+export const ROLE_NAMES = ["administrator", "compliance", "sales_operations"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
 
 /** A row of `GET /v1/admin/roles`: one dated grant, both parties named. */
