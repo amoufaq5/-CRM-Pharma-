@@ -199,6 +199,7 @@ import { addMobileRoutes, applyOfflinePolicyProposal } from "./mobile-routes.js"
 import { registerErpConnectionRoutes, registerTaxonomyRoutes, type RouteHelpers } from "./taxonomy-routes.js";
 import { applyOrganisationProposal, registerOrganisationRoutes } from "./organisation-routes.js";
 import { registerPlaceRoutes } from "./places-routes.js";
+import { registerContentRoutes } from "./content-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 import { addSignInRoutes, type SignInDeps } from "./signin.js";
@@ -4402,6 +4403,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   // Places: pins, the pharmacy register, doctor-pharmacy links and check-in verification
   // (0135-0137, docs/ADR-0013).
   registerPlaceRoutes(router, helpers);
+  // The content library (0140-0143): brochures a rep presents at a visit; docs/ADR-0014.
+  registerContentRoutes(router, helpers);
 
   return router;
 }

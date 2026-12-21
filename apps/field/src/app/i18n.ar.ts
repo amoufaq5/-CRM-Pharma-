@@ -49,6 +49,7 @@ export const ar: TranslationOf<typeof en> = {
   entryExpense: "مطالبة مصروفات بمبلغ {amount}",
   entryExpenseReceipt: "صورة إيصال لمطالبة المصروفات {id}",
   entryExpenseSubmit: "تقديم مطالبة المصروفات {id}",
+  entryPresentation: "المواد المعروضة في زيارة ({count} مادة)",
   entryIssueConfirmation: "تأكيد استلام {quantity} من {lot}",
   entryIssueDiscrepancy: "إبلاغ عن مشكلة في التسليم (المستلَم {quantity})",
 };

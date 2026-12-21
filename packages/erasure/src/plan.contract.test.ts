@@ -352,11 +352,14 @@ describe("retention dispositions and the erasure plan (0051)", () => {
     // mirror (`sample_movement_unmirrored`, which answers to the same retention rule as the
     // movement it explains) are questions for the same people. Thirty-three since 0136 (ADR-0013):
     // a visit's check-in verdict is derived from the rep's position and follows whatever is
-    // decided for the visit itself, which is still open.
+    // decided for the visit itself, which is still open. Forty-two since 0143 (docs/ADR-0014):
+    // the content library's nine tables — the certified material, its review log and what was
+    // shown at a visit — answer to promotional-material retention rules and to the visit
+    // decision, neither of which this CRM may decide for Compliance.
     const { rows } = await client.query<{ n: string }>(
       "SELECT count(*)::text AS n FROM crm.data_disposition WHERE disposition = 'undecided'",
     );
-    expect(rows[0]!.n).toBe("33");
+    expect(rows[0]!.n).toBe("42");
   });
 
   it("counts real rows, in one snapshot", async () => {

@@ -270,7 +270,7 @@ describe("every unique index on a tenant-scoped table (0035, 0032, 0043)", () =>
    * cannot be classified mechanically: what matters is that each one's key is already confined,
    * which the rule above covers, and that somebody has looked at the predicate.
    */
-  it("has fourteen partial unique indexes, none of them confined by their predicate", async () => {
+  it("has sixteen partial unique indexes, none of them confined by their predicate", async () => {
     const { rows } = await client.query<{ index: string; pred: string }>(
       `SELECT i.relname AS index, pg_get_expr(ix.indpred, ix.indrelid) AS pred
          FROM pg_index ix
@@ -287,6 +287,10 @@ describe("every unique index on a tenant-scoped table (0035, 0032, 0043)", () =>
     expect(rows.map((r) => r.index)).toEqual([
       "uq_attachment_current",
       "uq_call_plan_live",
+      // 0140 (docs/ADR-0014): one approved version per content item, and one being worked on.
+      // Both keys are (tenant_id, item_id); the predicates are the version's status only.
+      "uq_content_version_approved",
+      "uq_content_version_open",
       "uq_disposal_obligation_live",
       // 0105 (ADR-0009): one stable recipient reference per HCP, keyed by the ERP contact when
       // there is one and by account plus normalised name when there is not. Both keys carry

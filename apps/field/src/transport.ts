@@ -20,6 +20,7 @@ import {
   type ExpenseBody,
   type ExpenseMappingBody,
   type ExpenseReceiptBody,
+  type PresentationBody,
 } from "@crm/client";
 import type { SyncTransport, TransportResult } from "@crm/client";
 
@@ -212,6 +213,11 @@ export class ApiTransport implements SyncTransport {
     return claim.success && claim.data.state !== "draft"
       ? { kind: "ok", status: 200, body: claim.data }
       : result;
+  }
+
+  /** What approved material was shown at a visit (docs/ADR-0014). Replayed by id on the server. */
+  async postPresentation(body: PresentationBody): Promise<TransportResult> {
+    return this.request("POST", "/v1/content/presentations", body);
   }
 
   /**

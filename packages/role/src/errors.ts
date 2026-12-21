@@ -1,7 +1,7 @@
 /** A role name that is not one of ROLES. */
 export class UnknownRoleError extends Error {
   constructor(readonly role: string) {
-    super(`${JSON.stringify(role)} is not a role; expected one of administrator, compliance`);
+    super(`${JSON.stringify(role)} is not a role; expected one of administrator, compliance, marketing`);
     this.name = "UnknownRoleError";
   }
 }

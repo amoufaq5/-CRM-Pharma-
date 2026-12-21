@@ -3,6 +3,7 @@ import { state } from "../../app/state.js";
 import { formatDateTime, formatDecimal } from "../../i18n/format.js";
 import { href } from "../../router.js";
 import { render } from "../../shell/render.js";
+import { renderVisitSections } from "../../shell/visit-sections.js";
 import { actions, button, emptyState, list, listItem, notice, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
@@ -78,6 +79,7 @@ function renderBody(v: ViewVisit, lines: readonly VisitLine[], now: number): str
     renderActions(v),
     section({ heading: th("productsDetailed"), body: detailed }),
     renderSamples(v, now),
+    renderVisitSections(v, now),
     section({ heading: th("notesHeading"), body: `${notes}${v.queued ? "" : renderNoteForm(v)}` }),
   ].join("");
 }

@@ -141,6 +141,7 @@ export {
   enqueueExpense,
   enqueueExpenseReceipt,
   enqueueExpenseSubmit,
+  enqueuePresentation,
   expenseSubmitKey,
   partsOfExpense,
   discardExpense,
@@ -177,6 +178,7 @@ export {
   type ExpenseEntry,
   type ExpenseReceiptEntry,
   type ExpenseSubmitEntry,
+  type PresentationEntry,
   type OutboxSummary,
 } from "./outbox.js";
 export type { CachedReference, ClientStore } from "./store.js";
@@ -218,3 +220,22 @@ export {
   thousandths,
   type HandOutRefusal,
 } from "./custody.js";
+export {
+  CONTENT_CHUNK_SIZE,
+  CONTENT_FILE_ROLES,
+  CONTENT_FILE_TYPES,
+  CONTENT_KINDS,
+  CONTENT_STANDINGS,
+  ContentChunk,
+  ContentFile,
+  ContentLibrary,
+  LibraryEntry,
+  PresentationBody,
+  PresentationList,
+  PresentationView,
+  contentMaxBytes,
+  type ContentFileRole,
+  type ContentFileType,
+  type ContentKind,
+  type ContentStanding,
+} from "./content.js";

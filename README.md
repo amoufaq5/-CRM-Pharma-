@@ -221,6 +221,15 @@ sign-in routes need a CRM session.
 | `GET /v1/reports/detailing-by-area` | completed detailing by area, `?from&to`, `?scope=own\|team` |
 | `POST\|PATCH /v1/admin/taxonomy/areas[/:id]`, `…/classes[/:id]` | add, rename or retire (**administrator**, with a reason); retired, never deleted |
 | `PUT /v1/admin/taxonomy/products/:erpItemId` | file an ERP item under a class, or `null` to unfile (**administrator**, with a reason) |
+| `GET /v1/content/library` | the approved, in-date material a rep may show today, each marked `relevant` to their call-plan products (docs/ADR-0014) |
+| `GET /v1/content/files/:id/chunks/:n` | one 512 KiB chunk of a file, base64; a rep reads only approved, in-date material |
+| `POST /v1/content/presentations` | what was shown at the caller's visit, page by page (outbox; replayed by id, a different body is 409) |
+| `GET /v1/visits/:id/presentations` | the materials shown at a visit, for its rep and whoever supervises them |
+| `GET /v1/reports/content-usage` | material use by item, page, product and territory, `?from&to`, `?scope=own\|team\|all` (`all`: **marketing** or **compliance**) |
+| `GET\|POST /v1/content/items`, `GET /v1/content/items/:id` | material and its versions (**marketing** writes; **compliance** reads) |
+| `POST /v1/content/items/:id/versions`, `PATCH /v1/content/versions/:id` | a new draft version, and editing a draft (**marketing**) |
+| `POST /v1/content/versions/:id/files`, `PUT …/files/:id/chunks/:n`, `POST …/files/:id/complete` | declare a file with its SHA-256, send it in chunks, and complete it once the bytes hash right |
+| `POST /v1/content/versions/:id/{submit,approve,return,withdraw}` | the review lifecycle; approval is **compliance** and never by the author or submitter |
 | `GET /v1/admin/erp-connection` | the tenant's ERP agent, any staged rotation, the tenant's standing in the ERP and both histories (**administrator**) |
 | `POST /v1/admin/erp-connection/rotation` | stage the next ERP agent (**administrator**, with a reason); `202` — the scheduler verifies it |
 | `POST /v1/admin/erp-connection/rotation/switch` | make the verified next agent current; refused without a fresh clean verification |
@@ -243,12 +252,13 @@ handful of routes that configure a *tenant* need something else, because supervi
 wrong gate: a district manager reads their team's numbers and must not be able to change the
 SOP parameter those numbers are measured against.
 
-So there are two roles, held by nobody implicitly, each a **dated grant** on a rep profile:
+So there are three roles, held by nobody implicitly, each a **dated grant** on a rep profile:
 
 | | |
 |---|---|
 | `administrator` | configures the tenant: notification endpoints, inbox retention and its volume guard, the expense category-to-account map, and who holds roles |
-| `compliance` | the SOP parameters reps are held to: the disposal grace period, the promo auto-write-off switch |
+| `compliance` | the SOP parameters reps are held to: the disposal grace period, the promo auto-write-off switch; and approving promotional material before any rep may show it (docs/ADR-0014) |
+| `marketing` | writes promotional material and uploads its files; may withdraw it, never approve it (docs/ADR-0014) |
 
 The split is not arbitrary. A `compliance` parameter is one reps are **measured against**;
 an `administrator` one is a statement about the system itself. Retention is the second

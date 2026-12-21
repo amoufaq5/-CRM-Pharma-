@@ -275,6 +275,26 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   prescriber_pharmacy_link_pharmacy_id_fkey: { table: "prescriber_pharmacy_link", column: "pharmacy_id", parent: "pharmacy", onDelete: "RESTRICT" },
   prescriber_pharmacy_link_created_by_fkey: { table: "prescriber_pharmacy_link", column: "created_by", parent: "rep_profile", onDelete: "RESTRICT" },
   prescriber_pharmacy_link_ended_by_fkey: { table: "prescriber_pharmacy_link", column: "ended_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  // 0140-0142 (docs/ADR-0014): the content library. RESTRICT wherever the child is the record —
+  // a version, its review log, its files, what was shown at a visit — and CASCADE only for the
+  // parts of a version that ARE the version (its products and areas) and the bytes of a file.
+  content_item_created_by_fkey: { table: "content_item", column: "created_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  content_version_item_id_fkey: { table: "content_version", column: "item_id", parent: "content_item", onDelete: "RESTRICT" },
+  content_version_created_by_fkey: { table: "content_version", column: "created_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  content_version_submitted_by_fkey: { table: "content_version", column: "submitted_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  content_version_decided_by_fkey: { table: "content_version", column: "decided_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  content_version_withdrawn_by_fkey: { table: "content_version", column: "withdrawn_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  content_version_product_version_id_fkey: { table: "content_version_product", column: "version_id", parent: "content_version", onDelete: "CASCADE" },
+  content_version_area_version_id_fkey: { table: "content_version_area", column: "version_id", parent: "content_version", onDelete: "CASCADE" },
+  content_version_area_area_id_fkey: { table: "content_version_area", column: "area_id", parent: "therapeutic_area", onDelete: "RESTRICT" },
+  content_review_event_version_id_fkey: { table: "content_review_event", column: "version_id", parent: "content_version", onDelete: "RESTRICT" },
+  content_review_event_actor_fkey: { table: "content_review_event", column: "actor", parent: "rep_profile", onDelete: "RESTRICT" },
+  content_file_version_id_fkey: { table: "content_file", column: "version_id", parent: "content_version", onDelete: "RESTRICT" },
+  content_chunk_file_id_fkey: { table: "content_chunk", column: "file_id", parent: "content_file", onDelete: "CASCADE" },
+  content_presentation_rep_profile_id_fkey: { table: "content_presentation", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  content_presentation_visit_id_fkey: { table: "content_presentation", column: "visit_id", parent: "visit", onDelete: "RESTRICT" },
+  content_presentation_slide_presentation_id_fkey: { table: "content_presentation_slide", column: "presentation_id", parent: "content_presentation", onDelete: "RESTRICT" },
+  content_presentation_slide_version_id_fkey: { table: "content_presentation_slide", column: "version_id", parent: "content_version", onDelete: "RESTRICT" },
 };
 
 /**
@@ -360,6 +380,14 @@ interface Fixture {
   /** 0135's pharmacy and its pin, the parents the place references need. */
   readonly pharm: string;
   readonly place: string;
+  /** 0140-0142's content library: an item with a draft version, a file of it, a second item
+   * with no version (so a version probe meets no open-version index first), and a
+   * presentation at the visit above. */
+  readonly citem: string;
+  readonly citem2: string;
+  readonly cver: string;
+  readonly cfile: string;
+  readonly cpres: string;
 }
 
 const fixture = (p: "a" | "b"): Fixture => ({
@@ -393,6 +421,11 @@ const fixture = (p: "a" | "b"): Fixture => ({
   line: `${p}0000000-0000-4000-8000-0000000000e3`,
   pharm: `${p}0000000-0000-4000-8000-000000000135`,
   place: `${p}0000000-0000-4000-8000-000000001135`,
+  citem: `${p}0000000-0000-4000-8000-000000000141`,
+  citem2: `${p}0000000-0000-4000-8000-000000000142`,
+  cver: `${p}0000000-0000-4000-8000-000000000143`,
+  cfile: `${p}0000000-0000-4000-8000-000000000144`,
+  cpres: `${p}0000000-0000-4000-8000-000000000145`,
 });
 
 const A = fixture("a");
@@ -1160,6 +1193,106 @@ const PROBES: Readonly<Record<string, Probe>> = {
           VALUES (gen_random_uuid(), $1, 'acct-fk', $2, DATE '2026-01-01', DATE '2026-02-01', $3, $4)`,
     params: [TENANT_FK_B, B.pharm, B.rep1, A.rep1],
   },
+  // 0140-0142 (docs/ADR-0014). Version probes name B's SECOND item, which has no version, so the
+  // one-open-version index cannot answer before the key does.
+  content_item_created_by_fkey: {
+    what: "a content item authored by another tenant's rep",
+    sql: `INSERT INTO crm.content_item (tenant_id, code, kind, language, created_by) VALUES ($1, 'FK-PROBE', 'pdf', 'en', $2)`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  content_version_item_id_fkey: {
+    what: "a version of another tenant's content item",
+    sql: `INSERT INTO crm.content_version (tenant_id, item_id, version_no, title, valid_from, valid_until, created_by)
+          VALUES ($1, $2, 9, 'probe', DATE '2026-01-01', DATE '2026-12-31', $3)`,
+    params: [TENANT_FK_B, A.citem, B.rep1],
+  },
+  content_version_created_by_fkey: {
+    what: "a version written by another tenant's rep",
+    sql: `INSERT INTO crm.content_version (tenant_id, item_id, version_no, title, valid_from, valid_until, created_by)
+          VALUES ($1, $2, 9, 'probe', DATE '2026-01-01', DATE '2026-12-31', $3)`,
+    params: [TENANT_FK_B, B.citem2, A.rep1],
+  },
+  content_version_submitted_by_fkey: {
+    what: "a version submitted by another tenant's rep",
+    sql: `INSERT INTO crm.content_version (tenant_id, item_id, version_no, title, valid_from, valid_until, created_by, submitted_by, submitted_at)
+          VALUES ($1, $2, 9, 'probe', DATE '2026-01-01', DATE '2026-12-31', $3, $4, now())`,
+    params: [TENANT_FK_B, B.citem2, B.rep1, A.rep1],
+  },
+  content_version_decided_by_fkey: {
+    what: "a version reviewed by another tenant's rep",
+    sql: `INSERT INTO crm.content_version (tenant_id, item_id, version_no, title, valid_from, valid_until, created_by, decided_by, decided_at)
+          VALUES ($1, $2, 9, 'probe', DATE '2026-01-01', DATE '2026-12-31', $3, $4, now())`,
+    params: [TENANT_FK_B, B.citem2, B.rep1, A.rep1],
+  },
+  content_version_withdrawn_by_fkey: {
+    what: "a version withdrawn by another tenant's rep",
+    sql: `INSERT INTO crm.content_version (tenant_id, item_id, version_no, title, valid_from, valid_until, created_by,
+                                           status, submitted_by, submitted_at, decided_by, decided_at, approved_at,
+                                           withdrawn_by, withdrawn_at, withdrawn_reason)
+          VALUES ($1, $2, 9, 'probe', DATE '2026-01-01', DATE '2026-12-31', $3,
+                  'withdrawn', $3, now(), $4, now(), now(), $5, now(), 'the composite-key probe')`,
+    params: [TENANT_FK_B, B.citem2, B.rep1, B.rep2, A.rep1],
+  },
+  content_version_product_version_id_fkey: {
+    what: "a product filed under another tenant's version",
+    sql: `INSERT INTO crm.content_version_product (tenant_id, version_id, erp_item_id) VALUES ($1, $2, 'item-fk')`,
+    params: [TENANT_FK_B, A.cver],
+  },
+  content_version_area_version_id_fkey: {
+    what: "an area filed under another tenant's version",
+    sql: `INSERT INTO crm.content_version_area (tenant_id, version_id, area_id) VALUES ($1, $2, $3)`,
+    params: [TENANT_FK_B, A.cver, B.area],
+  },
+  content_version_area_area_id_fkey: {
+    what: "a version filed under another tenant's therapeutic area",
+    sql: `INSERT INTO crm.content_version_area (tenant_id, version_id, area_id) VALUES ($1, $2, $3)`,
+    params: [TENANT_FK_B, B.cver, A.area],
+  },
+  content_review_event_version_id_fkey: {
+    what: "a review event on another tenant's version",
+    sql: `INSERT INTO crm.content_review_event (tenant_id, version_id, event) VALUES ($1, $2, 'submitted')`,
+    params: [TENANT_FK_B, A.cver],
+  },
+  content_review_event_actor_fkey: {
+    what: "a review event by another tenant's rep",
+    sql: `INSERT INTO crm.content_review_event (tenant_id, version_id, event, actor) VALUES ($1, $2, 'submitted', $3)`,
+    params: [TENANT_FK_B, B.cver, A.rep1],
+  },
+  content_file_version_id_fkey: {
+    what: "a file of another tenant's version",
+    sql: `INSERT INTO crm.content_file (tenant_id, version_id, role, content_type, byte_size, sha256)
+          VALUES ($1, $2, 'page', 'image/png', 10, $3)`,
+    params: [TENANT_FK_B, A.cver, SIG],
+  },
+  content_chunk_file_id_fkey: {
+    what: "a chunk of another tenant's file",
+    sql: `INSERT INTO crm.content_chunk (tenant_id, file_id, n, bytes) VALUES ($1, $2, 0, '\\x00'::bytea)`,
+    params: [TENANT_FK_B, A.cfile],
+  },
+  content_presentation_rep_profile_id_fkey: {
+    what: "a presentation by another tenant's rep",
+    sql: `INSERT INTO crm.content_presentation (id, tenant_id, rep_profile_id, visit_id, started_at, ended_at, body_sha256)
+          VALUES (gen_random_uuid(), $1, $2, $3, now(), now(), $4)`,
+    params: [TENANT_FK_B, A.rep1, B.vis, SIG],
+  },
+  content_presentation_visit_id_fkey: {
+    what: "a presentation at another tenant's visit",
+    sql: `INSERT INTO crm.content_presentation (id, tenant_id, rep_profile_id, visit_id, started_at, ended_at, body_sha256)
+          VALUES (gen_random_uuid(), $1, $2, $3, now(), now(), $4)`,
+    params: [TENANT_FK_B, B.rep1, A.vis, SIG],
+  },
+  content_presentation_slide_presentation_id_fkey: {
+    what: "a slide of another tenant's presentation",
+    sql: `INSERT INTO crm.content_presentation_slide (tenant_id, presentation_id, position, version_id, shown_ms, standing)
+          VALUES ($1, $2, 1, $3, 0, 'approved')`,
+    params: [TENANT_FK_B, A.cpres, B.cver],
+  },
+  content_presentation_slide_version_id_fkey: {
+    what: "a slide showing another tenant's version",
+    sql: `INSERT INTO crm.content_presentation_slide (tenant_id, presentation_id, position, version_id, shown_ms, standing)
+          VALUES ($1, $2, 1, $3, 0, 'approved')`,
+    params: [TENANT_FK_B, B.cpres, A.cver],
+  },
 };
 
 /** Thrown when a probe's row was NOT refused, to force the probe transaction to roll back. */
@@ -1350,6 +1483,31 @@ describe("a cross-tenant reference is refused by the database", () => {
         [f.place, tenant, f.pharm, f.rep1],
       );
 
+      // 0140-0142's content library: an item with a draft version and one file of it, a second
+      // item with none, and a presentation at the visit above (rep1's own, so the guard admits
+      // it). Seeded with the triggers live: a draft is what a version starts as, and a file may
+      // be added only to a draft.
+      await tx.query(
+        `INSERT INTO crm.content_item (id, tenant_id, code, kind, language, created_by)
+         VALUES ($1, $3, 'FK-ITEM', 'pdf', 'en', $4), ($2, $3, 'FK-ITEM-2', 'pdf', 'en', $4)`,
+        [f.citem, f.citem2, tenant, f.rep1],
+      );
+      await tx.query(
+        `INSERT INTO crm.content_version (id, tenant_id, item_id, version_no, title, valid_from, valid_until, created_by)
+         VALUES ($1, $2, $3, 1, 'FK fixture', DATE '2026-01-01', DATE '2026-12-31', $4)`,
+        [f.cver, tenant, f.citem, f.rep1],
+      );
+      await tx.query(
+        `INSERT INTO crm.content_file (id, tenant_id, version_id, role, content_type, byte_size, sha256)
+         VALUES ($1, $2, $3, 'document', 'application/pdf', 10, $4)`,
+        [f.cfile, tenant, f.cver, SIG],
+      );
+      await tx.query(
+        `INSERT INTO crm.content_presentation (id, tenant_id, rep_profile_id, visit_id, started_at, ended_at, body_sha256)
+         VALUES ($1, $2, $3, $4, now(), now(), $5)`,
+        [f.cpres, tenant, f.rep1, f.vis, SIG],
+      );
+
       // 0052's receipt, which needs its tenant marked `erp_deleted` first (that trigger is
       // the pairing 0050 and 0052 build between a stop, an ERP tombstone and a CRM one). These
       // two tenants exist only for this suite, so stopping them costs nothing — and the
@@ -1402,6 +1560,9 @@ describe("a cross-tenant reference is refused by the database", () => {
     // 0135-0137: a pin, a pharmacy and a link refuse deletion, and a frozen check is a record.
     "visit_place_check", "prescriber_pharmacy_link", "place_location_change", "place_location",
     "pharmacy_assignment", "pharmacy",
+    // 0140-0142: a version, its review log, a complete file and a presentation refuse deletion.
+    "content_presentation_slide", "content_presentation", "content_chunk", "content_file",
+    "content_review_event", "content_version_area", "content_version_product", "content_version",
   ];
 
   const unseed = async (tenant: string): Promise<void> => {
@@ -1417,6 +1578,10 @@ describe("a cross-tenant reference is refused by the database", () => {
         // pharmacy, and the pin names the pharmacy.
         "visit_place_check", "prescriber_pharmacy_link", "place_location_change", "place_location",
         "pharmacy_assignment", "pharmacy",
+        // 0140-0142: before the visit, the reps and the therapeutic areas they reference.
+        "content_presentation_slide", "content_presentation", "content_chunk", "content_file",
+        "content_review_event", "content_version_area", "content_version_product", "content_version",
+        "content_item",
         "notification_endpoint_probe",
         "notification_delivery", "notification", "notification_endpoint",
         "disposal_obligation", "sample_reconciliation", "rep_stock_location",

@@ -15,6 +15,7 @@ import "./accounts/index.js";
 import "./admin/index.js";
 import "./billing/index.js";
 import "./config/index.js";
+import "./content/index.js";
 import "./device/index.js";
 import "./erp/index.js";
 import "./expenses/index.js";
