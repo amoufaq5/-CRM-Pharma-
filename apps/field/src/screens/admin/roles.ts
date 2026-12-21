@@ -41,7 +41,13 @@ const words = (): RemoteWords => ({
 });
 
 export function roleLabel(role: string): string {
-  return role === "administrator" ? t("role_administrator") : role === "compliance" ? t("role_compliance") : role;
+  return role === "administrator"
+    ? t("role_administrator")
+    : role === "compliance"
+      ? t("role_compliance")
+      : role === "sales_operations"
+        ? t("role_sales_operations")
+        : role;
 }
 
 function directionLabel(direction: string): string {
@@ -249,7 +255,7 @@ export async function grant(values: Record<string, string>): Promise<void> {
   }
   const body = {
     repProfileId: values["repProfileId"],
-    role: values["role"] === "compliance" ? "compliance" : "administrator",
+    role: values["role"] === "compliance" || values["role"] === "sales_operations" ? values["role"] : "administrator",
     ...(values["validFrom"] !== undefined && values["validFrom"] !== "" ? { validFrom: values["validFrom"] } : {}),
     ...(values["validTo"] !== undefined && values["validTo"] !== "" ? { validTo: values["validTo"] } : {}),
     reason,

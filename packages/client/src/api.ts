@@ -606,7 +606,7 @@ export const ConfigProposal = z
     row_key: z.record(z.unknown()),
     changes: z.record(z.unknown()),
     four_eyes_columns: z.array(z.string()),
-    role: z.enum(["administrator", "compliance"]),
+    role: z.enum(["administrator", "compliance", "sales_operations"]),
     proposed_by: Uuid,
     proposed_by_name: z.string(),
     proposed_at: z.string(),

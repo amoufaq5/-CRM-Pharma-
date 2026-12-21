@@ -21,6 +21,7 @@ import "./expenses/index.js";
 import "./home/index.js";
 import "./notifications/index.js";
 import "./notify-admin/index.js";
+import "./organisation/index.js";
 import "./outbox/index.js";
 import "./samples/index.js";
 import "./security/index.js";

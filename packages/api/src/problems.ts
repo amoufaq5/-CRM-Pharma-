@@ -251,6 +251,15 @@ export function toProblem(err: unknown): ApiError {
       return new ApiError("conflict", message);
     case "TerritoryCycleError":
       return new ApiError("validation_failed", message);
+    // The sales organisation (0131–0133, docs/ADR-0012). A refusal is a well-formed request the
+    // tree's current state refuses — close an occupied node, move across lines, write to a
+    // closed territory — and its sentence says what to do instead, so it travels intact.
+    case "OrganisationRefusalError":
+      return new ApiError("conflict", message);
+    case "OrganisationNotFoundError":
+      return new ApiError("not_found", message);
+    case "OrganisationImportError":
+      return new ApiError("validation_failed", message);
     // Sample custody (0017/0018). Each one is a question a sample audit asks, so the
     // refusal travels to the client with its reason intact rather than as a 500.
     case "LotExpiredError":

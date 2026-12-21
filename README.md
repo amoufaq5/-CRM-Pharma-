@@ -22,7 +22,7 @@ cannot do (20 recorded risks; §13 is the important part).
 | `packages/relay/` | The outbox relay: claim, dispatch, classify, settle. Multi-worker safe, with leases. |
 | `packages/sync/` | Snapshot refresh: strict coercion into typed columns, incremental + full sweep. |
 | `packages/scheduler/` | The background process. Drives the relay, the refresher and the expiry sweep per tenant, on a timer. |
-| `packages/territory/` | Territories, rep assignment, supervision, and the row-level scoping the ERP cannot do. |
+| `packages/territory/` | Territories, rep assignment, supervision, and the row-level scoping the ERP cannot do; the dated sales organisation, sales lines and the CSV import that sales operations maintain from the app (docs/ADR-0012). |
 | `packages/visit/` | Visits and detailing lines. Offline-first, territory-scoped, immutable once final. |
 | `packages/api/` | The HTTP API. JWT auth, one error shape, territory-scoped on every read. |
 | `packages/notify/` | Notifications: the in-app inbox, HMAC-signed webhooks, the dispatcher. |

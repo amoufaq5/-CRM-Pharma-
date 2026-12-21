@@ -12,7 +12,7 @@ import type { PoolClient } from "pg";
  * role at all — adding one means adding the route that honours it, which means a
  * migration either way.
  */
-export const ROLES = ["administrator", "compliance"] as const;
+export const ROLES = ["administrator", "compliance", "sales_operations"] as const;
 export type Role = (typeof ROLES)[number];
 
 export function isRole(value: string): value is Role {

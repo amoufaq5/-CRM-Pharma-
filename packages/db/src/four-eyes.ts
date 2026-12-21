@@ -54,7 +54,7 @@ export interface FourEyesRule {
   readonly table_name: string;
   readonly column_name: string;
   readonly direction: "any_change" | "to_true" | "to_false";
-  readonly role: "administrator" | "compliance";
+  readonly role: "administrator" | "compliance" | "sales_operations";
   readonly note: string;
 }
 
@@ -66,7 +66,7 @@ export interface ConfigProposal {
   readonly row_key: Record<string, unknown>;
   readonly changes: Record<string, unknown>;
   readonly four_eyes_columns: readonly string[];
-  readonly role: "administrator" | "compliance";
+  readonly role: "administrator" | "compliance" | "sales_operations";
   readonly proposed_by: string;
   readonly proposed_by_name: string;
   readonly proposed_at: Date;

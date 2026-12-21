@@ -197,6 +197,7 @@ import { registerDirectoryRoutes } from "./directory.js";
 import { registerSampleCustodyRoutes } from "./sample-custody.js";
 import { addMobileRoutes, applyOfflinePolicyProposal } from "./mobile-routes.js";
 import { registerErpConnectionRoutes, registerTaxonomyRoutes, type RouteHelpers } from "./taxonomy-routes.js";
+import { applyOrganisationProposal, registerOrganisationRoutes } from "./organisation-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 import { addSignInRoutes, type SignInDeps } from "./signin.js";
@@ -337,6 +338,12 @@ async function applyProposal(
     case "offline_policy":
       // docs/ADR-0006: the phone app's staleness thresholds; the block is four-eyed (0091).
       return applyOfflinePolicyProposal(tx, p.tenantId, changes);
+    // docs/ADR-0012: the sales organisation's moves, closures, managers and imports.
+    case "organisation_move":
+    case "organisation_closure":
+    case "organisation_manager":
+    case "organisation_import":
+      return applyOrganisationProposal(tx, p, proposal);
     default:
       throw new UnappliableProposalError(
         `crm.four_eyes_rule has a rule for crm.${proposal.table_name} and nothing here knows how to apply one`,
@@ -887,6 +894,12 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
       }
       if (minPrice !== null) where.push(`list_price >= $${params.push(parse(z.coerce.number(), minPrice))}`);
       if (maxPrice !== null) where.push(`list_price <= $${params.push(parse(z.coerce.number(), maxPrice))}`);
+      // A rep in a sales line that lists products sees that line's products (0132, docs/ADR-0012);
+      // a rep in no such line keeps the whole catalogue.
+      const rep = params.push(ctx.principal.repProfileId);
+      where.push(
+        `(NOT crm.rep_catalogue_restricted($${rep}) OR erp_item_id IN (SELECT erp_item_id FROM crm.rep_line_item_ids($${rep})))`,
+      );
 
       const rows = await inTenant(deps, ctx.principal, async (tx) => {
         const { rows } = await tx.query(
@@ -4383,6 +4396,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   };
   registerTaxonomyRoutes(router, helpers);
   registerErpConnectionRoutes(router, helpers);
+  // The sales organisation, built from the app (0130–0133, docs/ADR-0012).
+  registerOrganisationRoutes(router, helpers);
 
   return router;
 }

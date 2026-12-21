@@ -4628,6 +4628,14 @@ describe("the API, end to end", () => {
           "disposal_policy.auto_writeoff_promo",
           "expense_account_map.erp_ledger_account_code",
           "offline_policy.reference_block_hours",
+          // docs/ADR-0012: the sales organisation's changes that alter who supervises whom.
+          "organisation_closure.closed_on",
+          "organisation_closure.move_to",
+          "organisation_import.sha256",
+          "organisation_manager.valid_from",
+          "organisation_manager.valid_to",
+          "organisation_move.effective_from",
+          "organisation_move.to_parent_id",
         ]);
         // Open to every rep on purpose: an administrator who can SEE that re-pointing an
         // account needs a colleague asks for one instead of meeting the rule as a refusal.

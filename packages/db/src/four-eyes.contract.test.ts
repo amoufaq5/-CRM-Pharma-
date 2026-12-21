@@ -217,6 +217,16 @@ describe("two people for the dangerous ones (0062)", () => {
         // lets reps act on stale product data for longer, so it takes a second compliance
         // officer; the warning threshold is advisory and takes one.
         "offline_policy.reference_block_hours:any_change:compliance",
+        // 0133 (docs/ADR-0012): the acts that change who answers to whom in the sales
+        // organisation. Pseudo-tables, because each is a decision about the tree rather than
+        // one column of one row.
+        "organisation_closure.closed_on:any_change:sales_operations",
+        "organisation_closure.move_to:any_change:sales_operations",
+        "organisation_import.sha256:any_change:sales_operations",
+        "organisation_manager.valid_from:any_change:sales_operations",
+        "organisation_manager.valid_to:any_change:sales_operations",
+        "organisation_move.effective_from:any_change:sales_operations",
+        "organisation_move.to_parent_id:any_change:sales_operations",
       ]);
       // Every rule says WHY, at length. A selective rule becomes a blanket one the moment
       // somebody adds a row without having to justify it.
