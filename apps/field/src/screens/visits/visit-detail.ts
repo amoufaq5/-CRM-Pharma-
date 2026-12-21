@@ -119,7 +119,11 @@ function renderSamples(v: ViewVisit, now: number): string {
   const handOut =
     v.status === "cancelled" || v.status === "missed"
       ? ""
-      : actions(linkButton(href("/samples", {}, { visit: v.id, account: v.accountId }), th("handOutSamples"), { secondary: true }));
+      : actions(
+          linkButton(href("/samples", {}, { visit: v.id, account: v.accountId }), th("handOutSamples"), { secondary: true }),
+          // A marketing request filed from the visit names it (docs/ADR-0015).
+          linkButton(href("/marketing/new", {}, { visit: v.id, account: v.accountId }), th("requestMarketing"), { secondary: true }),
+        );
   const body = v.queued
     ? queued.length === 0
       ? emptyState(th("noSamples"))

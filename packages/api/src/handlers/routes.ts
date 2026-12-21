@@ -200,6 +200,7 @@ import { registerErpConnectionRoutes, registerTaxonomyRoutes, type RouteHelpers 
 import { applyOrganisationProposal, registerOrganisationRoutes } from "./organisation-routes.js";
 import { registerPlaceRoutes } from "./places-routes.js";
 import { registerContentRoutes } from "./content-routes.js";
+import { registerMarketingRoutes } from "./marketing-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 import { addSignInRoutes, type SignInDeps } from "./signin.js";
@@ -4405,6 +4406,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   registerPlaceRoutes(router, helpers);
   // The content library (0140-0143): brochures a rep presents at a visit; docs/ADR-0014.
   registerContentRoutes(router, helpers);
+  // Marketing requests, adoption stages, cost per doctor (0145–0148); docs/ADR-0015.
+  registerMarketingRoutes(router, helpers);
 
   return router;
 }

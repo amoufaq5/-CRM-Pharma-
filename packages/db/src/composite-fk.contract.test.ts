@@ -295,6 +295,19 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   content_presentation_visit_id_fkey: { table: "content_presentation", column: "visit_id", parent: "visit", onDelete: "RESTRICT" },
   content_presentation_slide_presentation_id_fkey: { table: "content_presentation_slide", column: "presentation_id", parent: "content_presentation", onDelete: "RESTRICT" },
   content_presentation_slide_version_id_fkey: { table: "content_presentation_slide", column: "version_id", parent: "content_version", onDelete: "RESTRICT" },
+  // 0145–0147 (docs/ADR-0015): marketing approvers, budgets, requests and adoption history. All
+  // RESTRICT: a request and a stage change are records of who did what, and outlive nothing they name.
+  marketing_approver_rep_profile_id_fkey: { table: "marketing_approver", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  marketing_budget_territory_id_fkey: { table: "marketing_budget", column: "territory_id", parent: "territory", onDelete: "RESTRICT" },
+  marketing_request_rep_profile_id_fkey: { table: "marketing_request", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  marketing_request_territory_id_fkey: { table: "marketing_request", column: "territory_id", parent: "territory", onDelete: "RESTRICT" },
+  marketing_request_visit_id_fkey: { table: "marketing_request", column: "visit_id", parent: "visit", onDelete: "RESTRICT" },
+  marketing_request_manager_decided_by_fkey: { table: "marketing_request", column: "manager_decided_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  marketing_request_marketing_decided_by_fkey: { table: "marketing_request", column: "marketing_decided_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  marketing_request_refused_by_fkey: { table: "marketing_request", column: "refused_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  marketing_request_actual_recorded_by_fkey: { table: "marketing_request", column: "actual_recorded_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  marketing_request_expense_claim_id_fkey: { table: "marketing_request", column: "expense_claim_id", parent: "expense_claim", onDelete: "RESTRICT" },
+  hcp_adoption_event_set_by_fkey: { table: "hcp_adoption_event", column: "set_by", parent: "rep_profile", onDelete: "RESTRICT" },
 };
 
 /**
@@ -431,6 +444,40 @@ const fixture = (p: "a" | "b"): Fixture => ({
 const A = fixture("a");
 const B = fixture("b");
 const SIG = "0".repeat(64);
+
+/**
+ * Whole `crm.marketing_request` rows for the probes (0146). The triggers are off during a probe,
+ * so the CHECKs are all that must hold: a decided step has its time, a refusal its reason, a
+ * completed request its actual cost. The tail names, in order: required steps, state, requester,
+ * territory, visit, manager, marketing signer, and a spare.
+ */
+const MR_INSERT = `INSERT INTO crm.marketing_request
+    (tenant_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id, request_type, planned_on,
+     estimated_cost, currency, justification, tov_category,
+     required_steps, state, rep_profile_id, territory_id, visit_id, manager_decided_by, marketing_decided_by,
+     manager_decided_at, marketing_decided_at)
+  SELECT $1::uuid, 'acct-fk', 'contact-fk', 'Dr FK', 'item-fk', 'other', DATE '2026-03-01', 50.00, 'USD',
+         'the composite-key probe needs a request', 'other',
+         v.steps::text[], v.st, v.rep::uuid, v.terr::uuid, v.vis::uuid, v.mgr::uuid, v.mkt::uuid,
+         CASE WHEN v.mgr IS NULL THEN NULL ELSE now() END, CASE WHEN v.mkt IS NULL THEN NULL ELSE now() END
+    FROM (VALUES`;
+// Closed by the probe's own tail: `(steps, state, rep, terr, visit, mgr, mkt, spare)) v(...)`.
+const MR_TAIL = `) v(steps, st, rep, terr, vis, mgr, mkt, spare)`;
+const MR_INSERT_REFUSED = `INSERT INTO crm.marketing_request
+    (tenant_id, rep_profile_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id, request_type, planned_on,
+     estimated_cost, currency, justification, tov_category, required_steps, state,
+     refused_by, refused_at, refused_step, refusal_reason)
+  VALUES ($1, $2, 'acct-fk', 'contact-fk', 'Dr FK', 'item-fk', 'other', DATE '2026-03-01', 50.00, 'USD',
+          'the composite-key probe needs a request', 'other', '{manager}', 'refused',
+          $3, now(), 'manager', 'the composite-key probe refuses it')`;
+const MR_INSERT_COMPLETED = `INSERT INTO crm.marketing_request
+    (tenant_id, rep_profile_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id, request_type, planned_on,
+     estimated_cost, currency, justification, tov_category, required_steps, state,
+     manager_decided_by, manager_decided_at,
+     actual_cost, actual_currency, actual_on, actual_recorded_by, actual_recorded_at, expense_claim_id)
+  VALUES ($1, $2, 'acct-fk', 'contact-fk', 'Dr FK', 'item-fk', 'other', DATE '2026-03-01', 50.00, 'USD',
+          'the composite-key probe needs a request', 'other', '{manager}', 'completed',
+          $3, now(), 45.00, 'USD', DATE '2026-03-01', $4, now(), $5::uuid)`;
 
 /** One probe per hardened reference: a tenant-B row that tries to name a tenant-A record. */
 interface Probe {
@@ -1292,6 +1339,65 @@ const PROBES: Readonly<Record<string, Probe>> = {
     sql: `INSERT INTO crm.content_presentation_slide (tenant_id, presentation_id, position, version_id, shown_ms, standing)
           VALUES ($1, $2, 1, $3, 0, 'approved')`,
     params: [TENANT_FK_B, B.cpres, A.cver],
+  },
+  // 0145–0147 (docs/ADR-0015). Triggers are off for the probe, so each row is written whole.
+  marketing_approver_rep_profile_id_fkey: {
+    what: "another tenant's rep made a marketing approver",
+    sql: `INSERT INTO crm.marketing_approver (tenant_id, rep_profile_id, active) VALUES ($1, $2, true)`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  marketing_budget_territory_id_fkey: {
+    what: "a marketing budget for another tenant's territory",
+    sql: `INSERT INTO crm.marketing_budget (tenant_id, erp_item_id, territory_id, period_start, period_end, amount, currency)
+          VALUES ($1, 'item-fk', $2, DATE '2026-01-01', DATE '2026-12-31', 100.00, 'USD')`,
+    params: [TENANT_FK_B, A.terr1],
+  },
+  marketing_request_rep_profile_id_fkey: {
+    what: "a marketing request filed by another tenant's rep",
+    sql: `${MR_INSERT} ('{manager}', 'submitted', $2, NULL, NULL, NULL, NULL, NULL)${MR_TAIL}`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  marketing_request_territory_id_fkey: {
+    what: "a marketing request stamped with another tenant's territory",
+    sql: `${MR_INSERT} ('{manager}', 'submitted', $2, $3, NULL, NULL, NULL, NULL)${MR_TAIL}`,
+    params: [TENANT_FK_B, B.rep1, A.terr1],
+  },
+  marketing_request_visit_id_fkey: {
+    what: "a marketing request raised from another tenant's visit",
+    sql: `${MR_INSERT} ('{manager}', 'submitted', $2, NULL, $3, NULL, NULL, NULL)${MR_TAIL}`,
+    params: [TENANT_FK_B, B.rep1, A.vis],
+  },
+  marketing_request_manager_decided_by_fkey: {
+    what: "a marketing request approved by another tenant's manager",
+    sql: `${MR_INSERT} ('{manager}', 'approved', $2, NULL, NULL, $3, NULL, NULL)${MR_TAIL}`,
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  marketing_request_marketing_decided_by_fkey: {
+    what: "a marketing request approved by another tenant's marketing approver",
+    sql: `${MR_INSERT} ('{marketing}', 'approved', $2, NULL, NULL, NULL, $3, NULL)${MR_TAIL}`,
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  marketing_request_refused_by_fkey: {
+    what: "a marketing request refused by another tenant's rep",
+    sql: MR_INSERT_REFUSED,
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  marketing_request_actual_recorded_by_fkey: {
+    what: "a marketing request's actual cost recorded by another tenant's rep",
+    sql: MR_INSERT_COMPLETED,
+    params: [TENANT_FK_B, B.rep1, B.rep2, A.rep1, B.claim],
+  },
+  marketing_request_expense_claim_id_fkey: {
+    what: "a marketing request evidenced by another tenant's expense claim",
+    sql: MR_INSERT_COMPLETED,
+    params: [TENANT_FK_B, B.rep1, B.rep2, B.rep1, A.claim],
+  },
+  hcp_adoption_event_set_by_fkey: {
+    what: "an adoption stage set by another tenant's rep",
+    sql: `INSERT INTO crm.hcp_adoption_event (tenant_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id,
+                                              stage_code, effective_on, reason, set_by)
+          VALUES ($1, 'acct-fk', 'contact-fk', 'Dr FK', 'item-fk', 'aware', DATE '2026-01-10', 'fk probe', $2)`,
+    params: [TENANT_FK_B, A.rep1],
   },
 };
 

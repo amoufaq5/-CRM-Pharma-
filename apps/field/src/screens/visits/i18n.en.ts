@@ -107,6 +107,7 @@ export const en = {
   samplesLine: "{quantity} of {lot}",
   receivedBy: "received by {name}",
   handOutSamples: "Hand out samples",
+  requestMarketing: "Ask for marketing support",
   notesHeading: "Notes",
   noNotes: "No notes.",
   addNote: "Add a note",

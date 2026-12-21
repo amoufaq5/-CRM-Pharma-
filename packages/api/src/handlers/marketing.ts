@@ -1,0 +1,1321 @@
+import type { PoolClient } from "pg";
+import { raiseNotification } from "@crm/notify";
+
+import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
+import type { Principal } from "../principal.js";
+
+/**
+ * Marketing requests, the company's marketing configuration, and adoption stages (migrations
+ * 0145–0148, docs/ADR-0015).
+ *
+ * A store module beside its routes, as `taxonomy.ts` is: one caller, no other process reads it.
+ * Every function takes a `PoolClient` inside `withTenantContext`, so RLS confines every query to
+ * the caller's tenant whatever the SQL says; the supervision and approver rules are asked of the
+ * database (`crm.rep_can_supervise`, `crm.is_marketing_approver`) rather than restated.
+ *
+ * Refusals leave as `ApiError`s. The database raises its own refusals with a stable prefix
+ * (`marketing-request-account: …`), which `translate` turns into the problem type a client acts
+ * on; anything it does not recognise propagates and becomes the generic 500.
+ */
+
+// ---------------------------------------------------------------------------------------------
+// Vocabulary
+// ---------------------------------------------------------------------------------------------
+
+export const REQUEST_TYPES = [
+  "congress_sponsorship",
+  "cme_meeting",
+  "speaker_programme",
+  "materials",
+  "extra_samples",
+  "other",
+] as const;
+export type RequestType = (typeof REQUEST_TYPES)[number];
+
+export const TOV_CATEGORIES = [
+  "donation_grant",
+  "event_registration",
+  "event_travel_accommodation",
+  "event_sponsorship",
+  "fee_for_service",
+  "fee_for_service_expenses",
+  "other",
+] as const;
+export type TovCategory = (typeof TOV_CATEGORIES)[number];
+
+export const PAID_TO = ["hcp", "hco", "third_party"] as const;
+export type PaidTo = (typeof PAID_TO)[number];
+
+/**
+ * The transfer-of-value category a request type is filed under when the rep does not choose one.
+ *
+ * The EFPIA template's columns: a congress is "contribution to costs of events", a speaker is "fee
+ * for service", and the rest have no column of their own. A default, not a rule — a sponsored
+ * congress paid as a grant to the hospital is `donation_grant`, and the form lets the rep say so.
+ */
+export const DEFAULT_TOV_CATEGORY: Readonly<Record<RequestType, TovCategory>> = {
+  congress_sponsorship: "event_registration",
+  cme_meeting: "event_sponsorship",
+  speaker_programme: "fee_for_service",
+  materials: "other",
+  extra_samples: "other",
+  other: "other",
+};
+
+export const REQUEST_STATES = ["submitted", "approved", "refused", "cancelled", "completed"] as const;
+export type RequestState = (typeof REQUEST_STATES)[number];
+
+/** States whose value a budget and a cap count: everything that may still be, or has been, spent. */
+export const COMMITTED_STATES: readonly RequestState[] = ["submitted", "approved", "completed"];
+
+/** The expense-claim states whose money the company has agreed to bear (0079's `REPORTABLE_SPEND_STATES`). */
+export const REPORTABLE_CLAIM_STATES = ["approved", "posted", "reimbursed"] as const;
+
+// ---------------------------------------------------------------------------------------------
+// Translating the database's refusals
+// ---------------------------------------------------------------------------------------------
+
+interface PgLikeError {
+  readonly code?: string;
+  readonly message?: string;
+  readonly constraint?: string;
+}
+
+/**
+ * The prefix of each refusal a trigger in 0145–0147 raises, and what a client is told it is.
+ *
+ * By prefix, because the message after the colon carries the specifics (which account, which
+ * date) a client should see, and the prefix is the stable part.
+ */
+const PREFIXES: ReadonlyArray<readonly [string, ApiError["kind"]]> = [
+  ["marketing-request-account", "outside_territory"],
+  ["adoption-stage-account", "outside_territory"],
+  ["marketing-request-visit", "validation_failed"],
+  ["marketing-request-claim", "validation_failed"],
+  ["marketing-request-actual-future", "validation_failed"],
+  ["marketing-request-born-decided", "validation_failed"],
+  ["adoption-stage-unknown", "validation_failed"],
+  ["adoption-stage-future", "validation_failed"],
+  ["adoption-stage-too-old", "validation_failed"],
+  ["adoption-stage-converted", "validation_failed"],
+  ["adoption-stage-too-few", "validation_failed"],
+  ["marketing-request-frozen", "conflict"],
+  ["marketing-request-closed", "invalid_transition"],
+  ["marketing-request-transition", "invalid_transition"],
+  ["marketing-request-decided", "conflict"],
+  ["marketing-request-order", "conflict"],
+  ["marketing-budget-overlap", "conflict"],
+];
+
+/** Constraints a write can meet that are about WHO, not what: four eyes. */
+const FOUR_EYES = new Set([
+  "marketing_request_four_eyes_manager",
+  "marketing_request_four_eyes_marketing",
+  "marketing_request_four_eyes_refusal",
+]);
+
+export function translate(err: unknown): unknown {
+  const e = err as PgLikeError;
+  if (typeof e?.code !== "string") return err;
+  const message = e.message ?? "";
+  for (const [prefix, kind] of PREFIXES) {
+    if (message.startsWith(prefix)) return new ApiError(kind, message);
+  }
+  if (e.code === "23514" && e.constraint !== undefined && FOUR_EYES.has(e.constraint)) {
+    return forbidden(`four eyes: ${e.constraint.replaceAll("_", " ")} — the requester, or whoever signed the other step, may not sign this one`);
+  }
+  if (e.code === "23514" && e.constraint !== undefined) {
+    return validationFailed(`the request breaks ${e.constraint}`);
+  }
+  if (e.code === "23505") return new ApiError("conflict", `already exists (${e.constraint ?? "unique key"})`);
+  if (e.code === "23503") return validationFailed(`names a record this company does not have (${e.constraint ?? "reference"})`);
+  return err;
+}
+
+/** Runs a store step and translates what the database refused. */
+async function db<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    throw translate(err);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Who may do what
+// ---------------------------------------------------------------------------------------------
+
+/** Whether the caller may sign the marketing step today (0145). */
+export async function isMarketingApprover(tx: PoolClient, repProfileId: string): Promise<boolean> {
+  const { rows } = await tx.query<{ ok: boolean }>("SELECT crm.is_marketing_approver($1) AS ok", [repProfileId]);
+  return rows[0]?.ok === true;
+}
+
+/**
+ * Whether the caller reads marketing money across the whole tenant rather than their team's.
+ *
+ * Marketing approvers decide spend across territories, compliance answers for transparency
+ * disclosures, and administrators configure all of it. Everyone else sees their own and their
+ * team's — the same line `managed_rep_ids` draws for every other team read.
+ */
+export async function hasTenantScope(tx: PoolClient, p: Principal): Promise<boolean> {
+  if (p.roles.includes("administrator") || p.roles.includes("compliance")) return true;
+  return isMarketingApprover(tx, p.repProfileId);
+}
+
+export async function canSupervise(tx: PoolClient, manager: string, rep: string): Promise<boolean> {
+  const { rows } = await tx.query<{ ok: boolean }>("SELECT crm.rep_can_supervise($1, $2) AS ok", [manager, rep]);
+  return rows[0]?.ok === true;
+}
+
+/**
+ * The reps whose marketing data the caller reads: `null` for the whole tenant, otherwise the caller
+ * and everyone they supervise today.
+ */
+export async function scopeReps(tx: PoolClient, p: Principal, scope: "team" | "tenant"): Promise<readonly string[] | null> {
+  if (scope === "tenant") {
+    if (!(await hasTenantScope(tx, p))) {
+      throw forbidden("the whole company's marketing figures are for marketing approvers, compliance and administrators; ask for scope=team");
+    }
+    return null;
+  }
+  const { rows } = await tx.query<{ id: string }>(
+    "SELECT $1::uuid AS id UNION SELECT rep_profile_id FROM crm.managed_rep_ids($1, CURRENT_DATE)",
+    [p.repProfileId],
+  );
+  return rows.map((r) => r.id);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The policy (0145)
+// ---------------------------------------------------------------------------------------------
+
+export interface MarketingPolicy {
+  readonly reportingCurrency: string | null;
+  readonly requireManagerApproval: boolean;
+  readonly requireMarketingApproval: boolean;
+  readonly marketingApprovalThreshold: string | null;
+  readonly requireBudget: boolean;
+  readonly hcpAnnualCap: string | null;
+  /** False when the tenant has never written a policy and every value is the default. */
+  readonly configured: boolean;
+}
+
+export async function getPolicy(tx: PoolClient): Promise<MarketingPolicy> {
+  const { rows } = await tx.query<{
+    reporting_currency: string | null;
+    require_manager_approval: boolean;
+    require_marketing_approval: boolean;
+    marketing_approval_threshold: string | null;
+    require_budget: boolean;
+    hcp_annual_cap: string | null;
+  }>(
+    `SELECT reporting_currency, require_manager_approval, require_marketing_approval,
+            marketing_approval_threshold::text, require_budget, hcp_annual_cap::text
+       FROM crm.marketing_policy`,
+  );
+  const r = rows[0];
+  if (r === undefined) {
+    return {
+      reportingCurrency: null,
+      requireManagerApproval: true,
+      requireMarketingApproval: true,
+      marketingApprovalThreshold: null,
+      requireBudget: false,
+      hcpAnnualCap: null,
+      configured: false,
+    };
+  }
+  return {
+    reportingCurrency: r.reporting_currency,
+    requireManagerApproval: r.require_manager_approval,
+    requireMarketingApproval: r.require_marketing_approval,
+    marketingApprovalThreshold: r.marketing_approval_threshold,
+    requireBudget: r.require_budget,
+    hcpAnnualCap: r.hcp_annual_cap,
+    configured: true,
+  };
+}
+
+export interface PolicyInput {
+  readonly reportingCurrency: string | null;
+  readonly requireManagerApproval: boolean;
+  readonly requireMarketingApproval: boolean;
+  readonly marketingApprovalThreshold: string | null;
+  readonly requireBudget: boolean;
+  readonly hcpAnnualCap: string | null;
+}
+
+/** The whole policy, replaced. Runs inside the route's attribution block (0061). */
+export async function setPolicy(tx: PoolClient, tenantId: string, input: PolicyInput): Promise<MarketingPolicy> {
+  await db(() =>
+    tx.query(
+      `INSERT INTO crm.marketing_policy (tenant_id, reporting_currency, require_manager_approval,
+              require_marketing_approval, marketing_approval_threshold, require_budget, hcp_annual_cap)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (tenant_id) DO UPDATE
+          SET reporting_currency = EXCLUDED.reporting_currency,
+              require_manager_approval = EXCLUDED.require_manager_approval,
+              require_marketing_approval = EXCLUDED.require_marketing_approval,
+              marketing_approval_threshold = EXCLUDED.marketing_approval_threshold,
+              require_budget = EXCLUDED.require_budget,
+              hcp_annual_cap = EXCLUDED.hcp_annual_cap,
+              updated_at = now()`,
+      [
+        tenantId,
+        input.reportingCurrency,
+        input.requireManagerApproval,
+        input.requireMarketingApproval,
+        input.marketingApprovalThreshold,
+        input.requireBudget,
+        input.hcpAnnualCap,
+      ],
+    ),
+  );
+  return getPolicy(tx);
+}
+
+/** The reporting currency, or a refusal naming the setting that supplies it. */
+export async function requireReportingCurrency(tx: PoolClient): Promise<string> {
+  const currency = (await getPolicy(tx)).reportingCurrency;
+  if (currency === null) {
+    throw new ApiError(
+      "conflict",
+      "this company has not chosen a reporting currency for marketing spend; an administrator sets it under Marketing settings (PUT /v1/admin/marketing/policy)",
+    );
+  }
+  return currency;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Approvers, rates, budgets (0145)
+// ---------------------------------------------------------------------------------------------
+
+export interface Approver {
+  readonly repProfileId: string;
+  readonly displayName: string;
+  readonly active: boolean;
+  readonly repStatus: string;
+}
+
+export async function listApprovers(tx: PoolClient): Promise<readonly Approver[]> {
+  const { rows } = await tx.query<{ rep_profile_id: string; display_name: string; active: boolean; status: string }>(
+    `SELECT a.rep_profile_id, r.display_name, a.active, r.status
+       FROM crm.marketing_approver a
+       JOIN crm.rep_profile r ON r.tenant_id = a.tenant_id AND r.id = a.rep_profile_id
+      ORDER BY r.display_name`,
+  );
+  return rows.map((r) => ({ repProfileId: r.rep_profile_id, displayName: r.display_name, active: r.active, repStatus: r.status }));
+}
+
+export async function setApprover(tx: PoolClient, tenantId: string, repProfileId: string, active: boolean): Promise<void> {
+  const { rows } = await tx.query("SELECT 1 FROM crm.rep_profile WHERE id = $1", [repProfileId]);
+  if (rows.length === 0) throw notFound(`no rep ${repProfileId}`);
+  await db(() =>
+    tx.query(
+      `INSERT INTO crm.marketing_approver (tenant_id, rep_profile_id, active) VALUES ($1, $2, $3)
+       ON CONFLICT (tenant_id, rep_profile_id) DO UPDATE SET active = EXCLUDED.active, updated_at = now()
+       WHERE crm.marketing_approver.active IS DISTINCT FROM EXCLUDED.active`,
+      [tenantId, repProfileId, active],
+    ),
+  );
+}
+
+export interface FxRate {
+  readonly fromCurrency: string;
+  readonly toCurrency: string;
+  readonly validFrom: string;
+  readonly rate: string;
+}
+
+export async function listFxRates(tx: PoolClient): Promise<readonly FxRate[]> {
+  const { rows } = await tx.query<{ from_currency: string; to_currency: string; valid_from: string; rate: string }>(
+    `SELECT from_currency, to_currency, valid_from::text, rate::text
+       FROM crm.marketing_fx_rate ORDER BY from_currency, to_currency, valid_from DESC`,
+  );
+  return rows.map((r) => ({ fromCurrency: r.from_currency, toCurrency: r.to_currency, validFrom: r.valid_from, rate: r.rate }));
+}
+
+export async function setFxRate(tx: PoolClient, tenantId: string, input: FxRate): Promise<void> {
+  await db(() =>
+    tx.query(
+      `INSERT INTO crm.marketing_fx_rate (tenant_id, from_currency, to_currency, valid_from, rate)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (tenant_id, from_currency, to_currency, valid_from)
+         DO UPDATE SET rate = EXCLUDED.rate, updated_at = now()
+         WHERE crm.marketing_fx_rate.rate IS DISTINCT FROM EXCLUDED.rate`,
+      [tenantId, input.fromCurrency, input.toCurrency, input.validFrom, input.rate],
+    ),
+  );
+}
+
+export interface Budget {
+  readonly id: string;
+  readonly erpItemId: string;
+  readonly productName: string | null;
+  readonly territoryId: string | null;
+  readonly territoryName: string | null;
+  readonly periodStart: string;
+  readonly periodEnd: string;
+  readonly amount: string;
+  readonly currency: string;
+  readonly active: boolean;
+  /** What committed requests draw on it, in its currency, at the rates in force on their dates. */
+  readonly committed: string;
+  readonly remaining: string;
+  /** Currencies of committed requests no rate converts into this budget's currency. */
+  readonly unconvertible: readonly string[];
+}
+
+interface BudgetRow {
+  id: string;
+  erp_item_id: string;
+  product_name: string | null;
+  territory_id: string | null;
+  territory_name: string | null;
+  period_start: string;
+  period_end: string;
+  amount: string;
+  currency: string;
+  active: boolean;
+  committed: string;
+  remaining: string;
+  unconvertible: string[] | null;
+}
+
+/**
+ * The budgets with their standing. `committed` sums every request in a committed state whose product,
+ * date and territory fall under the budget, at its actual cost once recorded and its estimate until
+ * then (`crm.marketing_request_value`); a request no rate converts is listed, not counted as zero.
+ */
+const BUDGET_SELECT = `
+  SELECT b.id, b.erp_item_id::text, ps.name AS product_name, b.territory_id, t.name AS territory_name,
+         b.period_start::text, b.period_end::text, b.amount::text, b.currency::text, b.active,
+         COALESCE(u.committed, 0)::numeric(14,2)::text AS committed,
+         (b.amount - COALESCE(u.committed, 0))::numeric(14,2)::text AS remaining,
+         u.unconvertible
+    FROM crm.marketing_budget b
+    LEFT JOIN crm.product_snapshot ps ON ps.tenant_id = b.tenant_id AND ps.erp_item_id = b.erp_item_id
+    LEFT JOIN crm.territory t ON t.tenant_id = b.tenant_id AND t.id = b.territory_id
+    LEFT JOIN LATERAL (
+      SELECT sum(v.value) AS committed,
+             array_agg(DISTINCT v.ccy) FILTER (WHERE v.value IS NULL) AS unconvertible
+        FROM (SELECT crm.marketing_request_value(r, b.currency) AS value,
+                     COALESCE(r.actual_currency, r.currency)::text AS ccy
+                FROM crm.marketing_request r
+               WHERE r.erp_item_id = b.erp_item_id
+                 AND r.planned_on BETWEEN b.period_start AND b.period_end
+                 AND (b.territory_id IS NULL OR r.territory_id = b.territory_id)
+                 AND r.state = ANY ($1::text[])) v
+    ) u ON true`;
+
+function toBudget(r: BudgetRow): Budget {
+  return {
+    id: r.id,
+    erpItemId: r.erp_item_id,
+    productName: r.product_name,
+    territoryId: r.territory_id,
+    territoryName: r.territory_name,
+    periodStart: r.period_start,
+    periodEnd: r.period_end,
+    amount: r.amount,
+    currency: r.currency,
+    active: r.active,
+    committed: r.committed,
+    remaining: r.remaining,
+    unconvertible: r.unconvertible ?? [],
+  };
+}
+
+export async function listBudgets(tx: PoolClient, opts: { readonly includeInactive?: boolean } = {}): Promise<readonly Budget[]> {
+  const { rows } = await tx.query<BudgetRow>(
+    `${BUDGET_SELECT}
+      WHERE ($2::boolean OR b.active)
+      ORDER BY b.period_start DESC, b.erp_item_id, t.name NULLS FIRST`,
+    [COMMITTED_STATES, opts.includeInactive === true],
+  );
+  return rows.map(toBudget);
+}
+
+export interface BudgetInput {
+  readonly erpItemId: string;
+  readonly territoryId: string | null;
+  readonly periodStart: string;
+  readonly periodEnd: string;
+  readonly amount: string;
+  readonly currency: string;
+}
+
+export async function createBudget(tx: PoolClient, tenantId: string, input: BudgetInput): Promise<Budget> {
+  const { rows: item } = await tx.query("SELECT 1 FROM crm.product_snapshot WHERE erp_item_id = $1", [input.erpItemId]);
+  if (item.length === 0) throw validationFailed(`no product ${input.erpItemId} in the ERP mirror`, { erpItemId: "unknown product" });
+  const { rows } = await db(() =>
+    tx.query<{ id: string }>(
+      `INSERT INTO crm.marketing_budget (tenant_id, erp_item_id, territory_id, period_start, period_end, amount, currency)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+      [tenantId, input.erpItemId, input.territoryId, input.periodStart, input.periodEnd, input.amount, input.currency],
+    ),
+  );
+  return requireBudget(tx, rows[0]!.id);
+}
+
+export async function updateBudget(
+  tx: PoolClient,
+  id: string,
+  patch: { readonly amount?: string; readonly active?: boolean },
+): Promise<Budget> {
+  await requireBudget(tx, id);
+  await db(() =>
+    tx.query(
+      `UPDATE crm.marketing_budget
+          SET amount = COALESCE($2::numeric, amount), active = COALESCE($3::boolean, active)
+        WHERE id = $1`,
+      [id, patch.amount ?? null, patch.active ?? null],
+    ),
+  );
+  return requireBudget(tx, id);
+}
+
+async function requireBudget(tx: PoolClient, id: string): Promise<Budget> {
+  const { rows } = await tx.query<BudgetRow>(`${BUDGET_SELECT} WHERE b.id = $2`, [COMMITTED_STATES, id]);
+  const r = rows[0];
+  if (r === undefined) throw notFound(`no marketing budget ${id}`);
+  return toBudget(r);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Marketing requests (0146)
+// ---------------------------------------------------------------------------------------------
+
+export interface MarketingRequest {
+  readonly id: string;
+  readonly repProfileId: string;
+  readonly repName: string;
+  readonly erpAccountId: string;
+  readonly accountName: string | null;
+  readonly erpContactId: string;
+  readonly hcpName: string;
+  readonly erpItemId: string;
+  readonly productName: string | null;
+  readonly territoryId: string | null;
+  readonly visitId: string | null;
+  readonly requestType: RequestType;
+  readonly plannedOn: string;
+  readonly estimatedCost: string;
+  readonly currency: string;
+  readonly justification: string;
+  readonly tovCategory: TovCategory;
+  readonly paidTo: PaidTo;
+  readonly hcpCountry: string | null;
+  readonly requiredSteps: readonly ("manager" | "marketing")[];
+  readonly state: RequestState;
+  readonly pendingStep: "manager" | "marketing" | null;
+  readonly manager: Decision | null;
+  readonly marketing: Decision | null;
+  readonly refusal: { readonly by: string; readonly byName: string; readonly at: string; readonly step: string; readonly reason: string } | null;
+  readonly cancellation: { readonly at: string; readonly reason: string } | null;
+  readonly actual: {
+    readonly cost: string;
+    readonly currency: string;
+    readonly on: string;
+    readonly recordedBy: string;
+    readonly recordedAt: string;
+    readonly expenseClaimId: string | null;
+    readonly reference: string | null;
+  } | null;
+  readonly createdAt: string;
+}
+
+export interface Decision {
+  readonly by: string;
+  readonly byName: string;
+  readonly at: string;
+  readonly note: string | null;
+}
+
+const REQUEST_SELECT = `
+  SELECT r.id, r.rep_profile_id, rp.display_name AS rep_name, r.erp_account_id::text, acc.name AS account_name,
+         r.erp_contact_id::text, r.hcp_name, r.erp_item_id::text, ps.name AS product_name, r.territory_id,
+         r.visit_id, r.request_type, r.planned_on::text, r.estimated_cost::text, r.currency::text,
+         r.justification, r.tov_category, r.paid_to, r.hcp_country::text, r.required_steps, r.state,
+         r.pending_step,
+         r.manager_decided_by, md.display_name AS manager_name, r.manager_decided_at, r.manager_note,
+         r.marketing_decided_by, kd.display_name AS marketing_name, r.marketing_decided_at, r.marketing_note,
+         r.refused_by, rd.display_name AS refused_name, r.refused_at, r.refused_step, r.refusal_reason,
+         r.cancelled_at, r.cancellation_reason,
+         r.actual_cost::text, r.actual_currency::text, r.actual_on::text, r.actual_recorded_by,
+         r.actual_recorded_at, r.expense_claim_id, r.actual_reference, r.created_at
+    FROM crm.marketing_request r
+    JOIN crm.rep_profile rp ON rp.tenant_id = r.tenant_id AND rp.id = r.rep_profile_id
+    LEFT JOIN crm.rep_profile md ON md.tenant_id = r.tenant_id AND md.id = r.manager_decided_by
+    LEFT JOIN crm.rep_profile kd ON kd.tenant_id = r.tenant_id AND kd.id = r.marketing_decided_by
+    LEFT JOIN crm.rep_profile rd ON rd.tenant_id = r.tenant_id AND rd.id = r.refused_by
+    LEFT JOIN crm.account_snapshot acc ON acc.tenant_id = r.tenant_id AND acc.erp_account_id = r.erp_account_id
+    LEFT JOIN crm.product_snapshot ps ON ps.tenant_id = r.tenant_id AND ps.erp_item_id = r.erp_item_id`;
+
+type RequestRow = Record<string, unknown> & {
+  id: string;
+  rep_profile_id: string;
+  required_steps: ("manager" | "marketing")[];
+  state: RequestState;
+  pending_step: "manager" | "marketing" | null;
+};
+
+const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
+const s = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+
+function toRequest(r: RequestRow): MarketingRequest {
+  const decision = (by: unknown, name: unknown, at: unknown, note: unknown): Decision | null =>
+    by === null ? null : { by: String(by), byName: String(name), at: iso(at), note: s(note) };
+  return {
+    id: r.id,
+    repProfileId: r.rep_profile_id,
+    repName: String(r["rep_name"]),
+    erpAccountId: String(r["erp_account_id"]),
+    accountName: s(r["account_name"]),
+    erpContactId: String(r["erp_contact_id"]),
+    hcpName: String(r["hcp_name"]),
+    erpItemId: String(r["erp_item_id"]),
+    productName: s(r["product_name"]),
+    territoryId: s(r["territory_id"]),
+    visitId: s(r["visit_id"]),
+    requestType: r["request_type"] as RequestType,
+    plannedOn: String(r["planned_on"]),
+    estimatedCost: String(r["estimated_cost"]),
+    currency: String(r["currency"]),
+    justification: String(r["justification"]),
+    tovCategory: r["tov_category"] as TovCategory,
+    paidTo: r["paid_to"] as PaidTo,
+    hcpCountry: s(r["hcp_country"]),
+    requiredSteps: r.required_steps,
+    state: r.state,
+    pendingStep: r.pending_step,
+    manager: decision(r["manager_decided_by"], r["manager_name"], r["manager_decided_at"], r["manager_note"]),
+    marketing: decision(r["marketing_decided_by"], r["marketing_name"], r["marketing_decided_at"], r["marketing_note"]),
+    refusal:
+      r["refused_by"] === null
+        ? null
+        : {
+            by: String(r["refused_by"]),
+            byName: String(r["refused_name"]),
+            at: iso(r["refused_at"]),
+            step: String(r["refused_step"]),
+            reason: String(r["refusal_reason"]),
+          },
+    cancellation: r["cancelled_at"] === null ? null : { at: iso(r["cancelled_at"]), reason: String(r["cancellation_reason"]) },
+    actual:
+      r["actual_cost"] === null
+        ? null
+        : {
+            cost: String(r["actual_cost"]),
+            currency: String(r["actual_currency"]),
+            on: String(r["actual_on"]),
+            recordedBy: String(r["actual_recorded_by"]),
+            recordedAt: iso(r["actual_recorded_at"]),
+            expenseClaimId: s(r["expense_claim_id"]),
+            reference: s(r["actual_reference"]),
+          },
+    createdAt: iso(r["created_at"]),
+  };
+}
+
+async function loadRequest(tx: PoolClient, id: string, lock = false): Promise<MarketingRequest | null> {
+  if (lock) await tx.query("SELECT 1 FROM crm.marketing_request WHERE id = $1 FOR UPDATE", [id]);
+  const { rows } = await tx.query<RequestRow>(`${REQUEST_SELECT} WHERE r.id = $1`, [id]);
+  return rows[0] === undefined ? null : toRequest(rows[0]);
+}
+
+/**
+ * A request the caller may read: their own, one they supervise the requester of, one waiting on
+ * them as a marketing approver, or any for the tenant-wide readers. Everything else is a 404 —
+ * "missing" and "not yours" are one answer, as for a claim.
+ */
+export async function getRequest(tx: PoolClient, p: Principal, id: string): Promise<MarketingRequest> {
+  const r = await loadRequest(tx, id);
+  if (r === null) throw notFound(`no marketing request ${id}`);
+  if (r.repProfileId === p.repProfileId) return r;
+  if (await canSupervise(tx, p.repProfileId, r.repProfileId)) return r;
+  if (await hasTenantScope(tx, p)) return r;
+  throw notFound(`no marketing request ${id}`);
+}
+
+export interface FileRequestInput {
+  readonly id?: string;
+  readonly erpAccountId: string;
+  readonly erpContactId: string;
+  readonly hcpName: string;
+  readonly erpItemId: string;
+  readonly visitId?: string | null;
+  readonly requestType: RequestType;
+  readonly plannedOn: string;
+  readonly estimatedCost: string;
+  readonly currency: string;
+  readonly justification: string;
+  readonly tovCategory?: TovCategory;
+  readonly paidTo?: PaidTo;
+  readonly hcpCountry?: string | null;
+}
+
+export interface FileResult {
+  readonly request: MarketingRequest;
+  /** False when the id had already been filed with the same substance: a retry, answered as before. */
+  readonly created: boolean;
+}
+
+/**
+ * Files a request. Idempotent by id: the same id with the same substance answers the stored request,
+ * and the same id with anything else is a conflict rather than an overwrite.
+ *
+ * Inside one transaction (the route's tenant context): the row is written, the budgets and the
+ * doctor's cap are checked against it — locking the budgets so two requests racing for the last
+ * of one are decided one after the other — and the approvers of its first step are told. A refused
+ * check rolls the row back with it.
+ */
+export async function fileRequest(tx: PoolClient, p: Principal, input: FileRequestInput): Promise<FileResult> {
+  if (input.id !== undefined) {
+    const existing = await loadRequest(tx, input.id);
+    if (existing !== null) {
+      const same =
+        existing.repProfileId === p.repProfileId &&
+        existing.erpContactId === input.erpContactId &&
+        existing.erpItemId === input.erpItemId &&
+        existing.plannedOn === input.plannedOn &&
+        Number(existing.estimatedCost) === Number(input.estimatedCost) &&
+        existing.currency === input.currency;
+      if (!same) throw new ApiError("conflict", `marketing request ${input.id} already exists with different content`);
+      return { request: existing, created: false };
+    }
+  }
+  const requestType = input.requestType;
+  const { rows } = await db(() =>
+    tx.query<{ id: string }>(
+      `INSERT INTO crm.marketing_request
+         (id, tenant_id, rep_profile_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id, visit_id,
+          request_type, planned_on, estimated_cost, currency, justification, tov_category, paid_to, hcp_country)
+       VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+       RETURNING id`,
+      [
+        input.id ?? null,
+        p.tenantId,
+        p.repProfileId,
+        input.erpAccountId,
+        input.erpContactId,
+        input.hcpName.trim(),
+        input.erpItemId,
+        input.visitId ?? null,
+        requestType,
+        input.plannedOn,
+        input.estimatedCost,
+        input.currency,
+        input.justification.trim(),
+        input.tovCategory ?? DEFAULT_TOV_CATEGORY[requestType],
+        input.paidTo ?? "third_party",
+        input.hcpCountry ?? null,
+      ],
+    ),
+  );
+  const id = rows[0]!.id;
+  const { rows: item } = await tx.query("SELECT 1 FROM crm.product_snapshot WHERE erp_item_id = $1", [input.erpItemId]);
+  if (item.length === 0) {
+    throw validationFailed(`no product ${input.erpItemId} in the ERP mirror`, { erpItemId: "unknown product" });
+  }
+  await checkBudgets(tx, id, { requireOne: true });
+  await checkHcpCap(tx, id);
+  const request = (await loadRequest(tx, id))!;
+  await tellApprovers(tx, request);
+  return { request, created: true };
+}
+
+/** A budget a request would exceed, for the refusal's body. */
+export interface BudgetBreach {
+  readonly budgetId: string;
+  readonly territoryId: string | null;
+  readonly amount: string;
+  readonly currency: string;
+  readonly committedBefore: string;
+  readonly remaining: string;
+  readonly requested: string;
+}
+
+/**
+ * Refuses the request when it would take a budget past its amount, naming each budget's remaining
+ * figure; refuses it when the policy requires a budget and none covers it; refuses it when its own
+ * value, or another committed request's under the same budget, has no rate into the budget's
+ * currency — a ceiling that cannot be added up is not one, and "enter the rate" is the remedy.
+ *
+ * Locks the matching budgets first (`FOR UPDATE`), so two requests filed at once against the last
+ * of a budget queue on the lock and the second sees the first.
+ */
+export async function checkBudgets(tx: PoolClient, requestId: string, opts: { readonly requireOne: boolean }): Promise<void> {
+  const { rows: budgets } = await tx.query<{ id: string }>(
+    `SELECT b.id FROM crm.marketing_budget b
+       JOIN crm.marketing_request r ON r.id = $1
+      WHERE b.active AND b.erp_item_id = r.erp_item_id
+        AND r.planned_on BETWEEN b.period_start AND b.period_end
+        AND (b.territory_id IS NULL OR b.territory_id = r.territory_id)
+      ORDER BY b.id
+        FOR UPDATE OF b`,
+    [requestId],
+  );
+  if (budgets.length === 0) {
+    if (opts.requireOne && (await getPolicy(tx)).requireBudget) {
+      throw new ApiError(
+        "conflict",
+        "no active marketing budget covers this product on the planned date, and this company requires one; ask marketing to open a budget",
+      );
+    }
+    return;
+  }
+  const breaches: BudgetBreach[] = [];
+  for (const { id } of budgets) {
+    const { rows } = await tx.query<{
+      amount: string;
+      currency: string;
+      territory_id: string | null;
+      before: string;
+      requested: string | null;
+      unconvertible: string[] | null;
+      over: boolean;
+    }>(
+      `WITH me AS (SELECT * FROM crm.marketing_request WHERE id = $2),
+            vals AS (
+              SELECT r.id = $2 AS mine, crm.marketing_request_value(r, b.currency) AS value,
+                     COALESCE(r.actual_currency, r.currency)::text AS ccy
+                FROM crm.marketing_budget b
+                JOIN crm.marketing_request r
+                  ON r.erp_item_id = b.erp_item_id
+                 AND r.planned_on BETWEEN b.period_start AND b.period_end
+                 AND (b.territory_id IS NULL OR r.territory_id = b.territory_id)
+                 AND r.state = ANY ($3::text[])
+               WHERE b.id = $1)
+       SELECT b.amount::text, b.currency::text, b.territory_id,
+              COALESCE((SELECT sum(value) FROM vals WHERE NOT mine), 0)::numeric(14,2)::text AS before,
+              (SELECT value FROM vals WHERE mine)::numeric(14,2)::text AS requested,
+              (SELECT array_agg(DISTINCT ccy) FROM vals WHERE value IS NULL) AS unconvertible,
+              COALESCE((SELECT sum(value) FROM vals), 0) > b.amount AS over
+         FROM crm.marketing_budget b WHERE b.id = $1`,
+      [id, requestId, COMMITTED_STATES],
+    );
+    const b = rows[0]!;
+    if (b.unconvertible !== null && b.unconvertible.length > 0) {
+      throw new ApiError(
+        "conflict",
+        `a marketing budget for this product is kept in ${b.currency}, and there is no exchange rate from ${b.unconvertible.join(", ")} into ${b.currency} for the dates involved; an administrator enters it under Marketing settings`,
+      );
+    }
+    if (b.over) {
+      const remaining = (Number(b.amount) - Number(b.before)).toFixed(2);
+      breaches.push({
+        budgetId: id,
+        territoryId: b.territory_id,
+        amount: b.amount,
+        currency: b.currency,
+        committedBefore: b.before,
+        remaining,
+        requested: b.requested ?? "0.00",
+      });
+    }
+  }
+  if (breaches.length > 0) {
+    const what = breaches
+      .map((b) => `${b.territoryId === null ? "the product budget" : "the territory budget"} has ${b.remaining} ${b.currency} left of ${b.amount} and this asks for ${b.requested}`)
+      .join("; ");
+    throw new ApiError("conflict", `marketing budget exceeded: ${what}`);
+  }
+}
+
+/**
+ * Refuses a request that would take the doctor past the policy's annual cap, naming what is left.
+ *
+ * The year is the calendar year of `planned_on`. What counts (ADR-0015 §3): every committed request
+ * for the doctor that year, at its actual cost once recorded and its estimate until then, plus the
+ * expense claims that name the doctor in a reportable state that year and are not the evidence of a
+ * request (counting those would count one payment twice). Samples are not a transfer of value under
+ * the EFPIA code and are left out.
+ */
+export async function checkHcpCap(tx: PoolClient, requestId: string): Promise<void> {
+  const policy = await getPolicy(tx);
+  if (policy.hcpAnnualCap === null || policy.reportingCurrency === null) return;
+  const { rows } = await tx.query<{ total: string | null; unconvertible: string[] | null; year: number }>(
+    `WITH me AS (SELECT * FROM crm.marketing_request WHERE id = $1),
+          yr AS (SELECT make_date(extract(year FROM me.planned_on)::int, 1, 1) AS d0,
+                        make_date(extract(year FROM me.planned_on)::int, 12, 31) AS d1,
+                        extract(year FROM me.planned_on)::int AS y FROM me),
+          vals AS (
+            SELECT crm.marketing_request_value(r, $2) AS value, COALESCE(r.actual_currency, r.currency)::text AS ccy
+              FROM crm.marketing_request r, me, yr
+             WHERE r.erp_contact_id = me.erp_contact_id AND r.state = ANY ($3::text[])
+               AND r.planned_on BETWEEN yr.d0 AND yr.d1
+            UNION ALL
+            SELECT c.amount * crm.marketing_fx(c.currency, $2, c.incurred_on), c.currency::text
+              FROM crm.expense_claim c, me, yr
+             WHERE c.erp_contact_id = me.erp_contact_id AND c.state = ANY ($4::text[])
+               AND c.incurred_on BETWEEN yr.d0 AND yr.d1
+               AND NOT EXISTS (SELECT 1 FROM crm.marketing_request x WHERE x.expense_claim_id = c.id))
+     SELECT sum(value)::numeric(14,2)::text AS total,
+            array_agg(DISTINCT ccy) FILTER (WHERE value IS NULL) AS unconvertible,
+            (SELECT y FROM yr) AS year
+       FROM vals`,
+    [requestId, policy.reportingCurrency, COMMITTED_STATES, REPORTABLE_CLAIM_STATES],
+  );
+  const r = rows[0]!;
+  if (r.unconvertible !== null && r.unconvertible.length > 0) {
+    throw new ApiError(
+      "conflict",
+      `this doctor's annual cap is kept in ${policy.reportingCurrency}, and there is no exchange rate from ${r.unconvertible.join(", ")} for the dates involved; an administrator enters it under Marketing settings`,
+    );
+  }
+  if (Number(r.total ?? 0) > Number(policy.hcpAnnualCap)) {
+    throw new ApiError(
+      "conflict",
+      `this would take the value transferred to the doctor in ${r.year} to ${r.total} ${policy.reportingCurrency}, above the company's annual cap of ${policy.hcpAnnualCap}`,
+    );
+  }
+}
+
+/**
+ * Tells whoever can decide the request's pending step that it is waiting for them.
+ *
+ * The manager step goes to the requester's supervisors today; the marketing step to the active
+ * marketing approvers, minus the requester and whoever signed the manager step — they could not
+ * sign it anyway. A request nobody can decide is not an error at filing: it waits, and the admin
+ * screen shows the approver list is empty.
+ */
+async function tellApprovers(tx: PoolClient, r: MarketingRequest): Promise<number> {
+  if (r.pendingStep === null) return 0;
+  const { rows } =
+    r.pendingStep === "manager"
+      ? await tx.query<{ id: string }>(
+          "SELECT rep_profile_id AS id FROM crm.supervisors_of($1, CURRENT_DATE) WHERE rep_profile_id <> $1",
+          [r.repProfileId],
+        )
+      : await tx.query<{ id: string }>(
+          `SELECT a.rep_profile_id AS id FROM crm.marketing_approver a
+             JOIN crm.rep_profile rp ON rp.tenant_id = a.tenant_id AND rp.id = a.rep_profile_id
+            WHERE a.active AND rp.status = 'active' AND a.rep_profile_id <> $1
+              AND a.rep_profile_id IS DISTINCT FROM $2`,
+          [r.repProfileId, r.manager?.by ?? null],
+        );
+  const tenantId = (await tx.query<{ t: string }>("SELECT tenant_id::text AS t FROM crm.marketing_request WHERE id = $1", [r.id]))
+    .rows[0]!.t;
+  for (const { id } of rows) {
+    await raiseNotification(tx, tenantId, {
+      recipientRepProfileId: id,
+      kind: "marketing_request_awaiting_decision",
+      severity: "info",
+      subject: `Marketing request waiting for your ${r.pendingStep} approval`,
+      body: `${r.repName} asks for ${r.estimatedCost} ${r.currency} (${r.requestType.replaceAll("_", " ")}) for ${r.hcpName}, planned ${r.plannedOn}.`,
+      dedupKey: `marketing_request:${r.id}:${r.pendingStep}`,
+      payload: { marketingRequestId: r.id, step: r.pendingStep },
+    });
+  }
+  return rows.length;
+}
+
+async function tellRequester(tx: PoolClient, r: MarketingRequest, event: "approved" | "refused"): Promise<void> {
+  const tenantId = (await tx.query<{ t: string }>("SELECT tenant_id::text AS t FROM crm.marketing_request WHERE id = $1", [r.id]))
+    .rows[0]!.t;
+  await raiseNotification(tx, tenantId, {
+    recipientRepProfileId: r.repProfileId,
+    kind: "marketing_request_decided",
+    severity: event === "refused" ? "warning" : "info",
+    subject: event === "approved" ? "Marketing request approved" : "Marketing request refused",
+    body:
+      event === "approved"
+        ? `Your request for ${r.hcpName} (${r.estimatedCost} ${r.currency}) is approved. Record the actual cost once it is spent.`
+        : `Your request for ${r.hcpName} was refused at the ${r.refusal?.step ?? "approval"} step: ${r.refusal?.reason ?? ""}`,
+    dedupKey: `marketing_request:${r.id}:${event}`,
+    payload: { marketingRequestId: r.id, state: r.state },
+  });
+}
+
+/**
+ * Decides the pending step. The step decides who may: the manager step needs someone who
+ * supervises the requester today, the marketing step a marketing approver. Never the requester, and
+ * the marketing step never by whoever signed the manager step — said here with a sentence, and held
+ * by the CHECKs in 0146 whatever writes.
+ *
+ * The final approval re-checks the budgets and the doctor's cap, because a budget can have been cut
+ * or filled since the request was filed.
+ */
+export async function decideRequest(
+  tx: PoolClient,
+  p: Principal,
+  id: string,
+  input: { readonly decision: "approve" | "refuse"; readonly note?: string | undefined; readonly reason?: string | undefined },
+): Promise<MarketingRequest> {
+  const r = await loadRequest(tx, id, true);
+  if (r === null) throw notFound(`no marketing request ${id}`);
+  const step = r.pendingStep;
+  if (step === null) {
+    throw new ApiError("invalid_transition", `marketing request ${id} is ${r.state} and waits for no approval`);
+  }
+  if (r.repProfileId === p.repProfileId) {
+    throw forbidden("a marketing request may not be approved or refused by the rep who filed it");
+  }
+  if (step === "manager") {
+    if (!(await canSupervise(tx, p.repProfileId, r.repProfileId))) {
+      // Not 404: the caller may well be a marketing approver who can read it and is simply early.
+      throw forbidden(`request ${id} is waiting for the requester's manager, and you do not supervise ${r.repName}`);
+    }
+  } else {
+    if (!(await isMarketingApprover(tx, p.repProfileId))) {
+      throw forbidden(`request ${id} is waiting for a marketing approver, and you are not one`);
+    }
+    if (r.manager?.by === p.repProfileId) {
+      throw forbidden("the marketing step may not be signed by whoever signed the manager step — that would be one signature twice");
+    }
+  }
+
+  if (input.decision === "refuse") {
+    const reason = (input.reason ?? "").trim();
+    if (reason.length < 10) throw validationFailed("a refusal needs a reason of at least 10 characters", { reason: "too short" });
+    await db(() =>
+      tx.query(
+        `UPDATE crm.marketing_request
+            SET state = 'refused', refused_by = $2, refused_at = now(), refused_step = $3, refusal_reason = $4
+          WHERE id = $1`,
+        [id, p.repProfileId, step, reason],
+      ),
+    );
+    const out = (await loadRequest(tx, id))!;
+    await tellRequester(tx, out, "refused");
+    return out;
+  }
+
+  const note = input.note === undefined || input.note.trim() === "" ? null : input.note.trim();
+  const last = r.requiredSteps.filter((s) => s !== step).every((s) => (s === "manager" ? r.manager !== null : r.marketing !== null));
+  await db(() =>
+    tx.query(
+      step === "manager"
+        ? `UPDATE crm.marketing_request
+              SET manager_decided_by = $2, manager_decided_at = now(), manager_note = $3,
+                  state = CASE WHEN $4::boolean THEN 'approved' ELSE state END
+            WHERE id = $1`
+        : `UPDATE crm.marketing_request
+              SET marketing_decided_by = $2, marketing_decided_at = now(), marketing_note = $3,
+                  state = CASE WHEN $4::boolean THEN 'approved' ELSE state END
+            WHERE id = $1`,
+      [id, p.repProfileId, note, last],
+    ),
+  );
+  if (last) {
+    await checkBudgets(tx, id, { requireOne: false });
+    await checkHcpCap(tx, id);
+  }
+  const out = (await loadRequest(tx, id))!;
+  if (last) await tellRequester(tx, out, "approved");
+  else await tellApprovers(tx, out);
+  return out;
+}
+
+export async function cancelRequest(tx: PoolClient, p: Principal, id: string, reason: string): Promise<MarketingRequest> {
+  const r = await loadRequest(tx, id, true);
+  if (r === null || r.repProfileId !== p.repProfileId) {
+    if (r !== null && (await canSupervise(tx, p.repProfileId, r.repProfileId))) {
+      throw forbidden("only the rep who filed a marketing request cancels it; a manager refuses it instead");
+    }
+    throw notFound(`no marketing request ${id}`);
+  }
+  await db(() =>
+    tx.query(
+      "UPDATE crm.marketing_request SET state = 'cancelled', cancelled_at = now(), cancellation_reason = $2 WHERE id = $1",
+      [id, reason.trim()],
+    ),
+  );
+  return (await loadRequest(tx, id))!;
+}
+
+export interface ActualInput {
+  readonly actualCost?: string | undefined;
+  readonly currency?: string | undefined;
+  readonly actualOn?: string | undefined;
+  readonly expenseClaimId?: string | undefined;
+  readonly reference?: string | undefined;
+}
+
+/**
+ * Records what an approved request actually cost, which completes it.
+ *
+ * By the requester, or by a marketing approver or administrator (an invoice paid by head office
+ * arrives there, not on the rep's phone). Naming an expense claim takes the amount, currency and
+ * date from the claim (0146's trigger) — the receipt is the claim's.
+ */
+export async function recordActual(tx: PoolClient, p: Principal, id: string, input: ActualInput): Promise<MarketingRequest> {
+  const r = await loadRequest(tx, id, true);
+  if (r === null) throw notFound(`no marketing request ${id}`);
+  const mayRecord =
+    r.repProfileId === p.repProfileId || p.roles.includes("administrator") || (await isMarketingApprover(tx, p.repProfileId));
+  if (!mayRecord) {
+    if (await canSupervise(tx, p.repProfileId, r.repProfileId)) {
+      throw forbidden("the actual cost is recorded by the requester, a marketing approver or an administrator");
+    }
+    throw notFound(`no marketing request ${id}`);
+  }
+  if (r.state !== "approved") {
+    throw new ApiError("invalid_transition", `marketing request ${id} is ${r.state}; an actual cost is recorded on an approved request`);
+  }
+  const claim = input.expenseClaimId ?? null;
+  if (claim === null && (input.actualCost === undefined || input.currency === undefined || input.actualOn === undefined)) {
+    throw validationFailed("an actual cost needs an amount, a currency and a date, or an expense claim that paid it", {
+      actualCost: "required without expenseClaimId",
+    });
+  }
+  await db(() =>
+    tx.query(
+      `UPDATE crm.marketing_request
+          SET state = 'completed',
+              actual_cost = COALESCE($2::numeric, 0), actual_currency = COALESCE($3, currency),
+              actual_on = COALESCE($4::date, CURRENT_DATE),
+              actual_recorded_by = $5, actual_recorded_at = now(),
+              expense_claim_id = $6, actual_reference = $7
+        WHERE id = $1`,
+      [id, input.actualCost ?? null, input.currency ?? null, input.actualOn ?? null, p.repProfileId, claim, input.reference?.trim() || null],
+    ),
+  );
+  return (await loadRequest(tx, id))!;
+}
+
+/** The caller's own requests, newest first. */
+export async function listMyRequests(
+  tx: PoolClient,
+  p: Principal,
+  opts: { readonly states?: readonly RequestState[]; readonly limit?: number } = {},
+): Promise<readonly MarketingRequest[]> {
+  const { rows } = await tx.query<RequestRow>(
+    `${REQUEST_SELECT}
+      WHERE r.rep_profile_id = $1 AND ($2::text[] IS NULL OR r.state = ANY ($2::text[]))
+      ORDER BY r.created_at DESC LIMIT $3`,
+    [p.repProfileId, opts.states ?? null, Math.max(1, Math.min(opts.limit ?? 100, 500))],
+  );
+  return rows.map(toRequest);
+}
+
+/**
+ * The approval queue: the manager steps of requests filed by reps the caller supervises, and — when
+ * the caller is a marketing approver — every marketing step they may sign. Never the caller's own
+ * requests. Oldest planned date first: an approval needed for next week's congress comes first.
+ */
+export async function approvalQueue(tx: PoolClient, p: Principal): Promise<readonly MarketingRequest[]> {
+  const approver = await isMarketingApprover(tx, p.repProfileId);
+  const { rows } = await tx.query<RequestRow>(
+    `${REQUEST_SELECT}
+      WHERE r.pending_step IS NOT NULL AND r.rep_profile_id <> $1
+        AND ((r.pending_step = 'manager'
+              AND r.rep_profile_id IN (SELECT rep_profile_id FROM crm.managed_rep_ids($1, CURRENT_DATE)))
+          OR (r.pending_step = 'marketing' AND $2::boolean AND r.manager_decided_by IS DISTINCT FROM $1))
+      ORDER BY r.planned_on, r.created_at
+      LIMIT 500`,
+    [p.repProfileId, approver],
+  );
+  return rows.map(toRequest);
+}
+
+/** Requests about one doctor the caller may read, for the doctor's page. */
+export async function requestsForHcp(
+  tx: PoolClient,
+  reps: readonly string[] | null,
+  contactId: string,
+): Promise<readonly MarketingRequest[]> {
+  const { rows } = await tx.query<RequestRow>(
+    `${REQUEST_SELECT}
+      WHERE r.erp_contact_id = $1 AND ($2::uuid[] IS NULL OR r.rep_profile_id = ANY ($2::uuid[]))
+      ORDER BY r.planned_on DESC, r.created_at DESC LIMIT 200`,
+    [contactId, reps],
+  );
+  return rows.map(toRequest);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Adoption stages (0147)
+// ---------------------------------------------------------------------------------------------
+
+export interface AdoptionStage {
+  readonly code: string;
+  readonly sortOrder: number;
+  readonly nameEn: string;
+  readonly nameAr: string;
+  readonly converted: boolean;
+  readonly lost: boolean;
+}
+
+export async function listStages(tx: PoolClient): Promise<{ readonly custom: boolean; readonly stages: readonly AdoptionStage[] }> {
+  const { rows } = await tx.query<{
+    code: string;
+    sort_order: number;
+    name_en: string;
+    name_ar: string;
+    converted: boolean;
+    lost: boolean;
+    custom: boolean;
+  }>("SELECT * FROM crm.adoption_stages()");
+  return {
+    custom: rows[0]?.custom ?? false,
+    stages: rows.map((r) => ({
+      code: r.code,
+      sortOrder: r.sort_order,
+      nameEn: r.name_en,
+      nameAr: r.name_ar,
+      converted: r.converted,
+      lost: r.lost,
+    })),
+  };
+}
+
+/**
+ * Replaces the tenant's stage list: the given stages are written as active, every other code the
+ * tenant ever had is retired (never deleted — events name it). The database's deferred check holds
+ * the list to exactly one converted stage at commit.
+ */
+export async function replaceStages(tx: PoolClient, tenantId: string, stages: readonly AdoptionStage[]): Promise<void> {
+  const codes = stages.map((st) => st.code);
+  if (new Set(codes).size !== codes.length) throw validationFailed("a stage code appears twice", { stages: "duplicate code" });
+  await db(async () => {
+    await tx.query(
+      "UPDATE crm.adoption_stage SET active = false, updated_at = now() WHERE active AND NOT (code = ANY ($1::text[]))",
+      [codes],
+    );
+    for (const st of stages) {
+      await tx.query(
+        `INSERT INTO crm.adoption_stage (tenant_id, code, sort_order, name_en, name_ar, converted, lost, active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, true)
+         ON CONFLICT (tenant_id, code) DO UPDATE
+            SET sort_order = EXCLUDED.sort_order, name_en = EXCLUDED.name_en, name_ar = EXCLUDED.name_ar,
+                converted = EXCLUDED.converted, lost = EXCLUDED.lost, active = true, updated_at = now()
+          WHERE (crm.adoption_stage.sort_order, crm.adoption_stage.name_en, crm.adoption_stage.name_ar,
+                 crm.adoption_stage.converted, crm.adoption_stage.lost, crm.adoption_stage.active)
+                IS DISTINCT FROM
+                (EXCLUDED.sort_order, EXCLUDED.name_en, EXCLUDED.name_ar, EXCLUDED.converted, EXCLUDED.lost, true)`,
+        [tenantId, st.code, st.sortOrder, st.nameEn.trim(), st.nameAr.trim(), st.converted, st.lost],
+      );
+    }
+    // The deferred check fires at commit; ask for it now so its refusal belongs to this request.
+    await tx.query("SET CONSTRAINTS crm.adoption_stage_one_converted IMMEDIATE");
+  });
+}
+
+export interface StageEvent {
+  readonly id: string;
+  readonly erpAccountId: string;
+  readonly erpContactId: string;
+  readonly hcpName: string;
+  readonly erpItemId: string;
+  readonly productName: string | null;
+  readonly stageCode: string;
+  readonly converted: boolean;
+  readonly lost: boolean;
+  readonly effectiveOn: string;
+  readonly reason: string;
+  readonly setBy: string;
+  readonly setByName: string;
+  readonly recordedAt: string;
+}
+
+const EVENT_SELECT = `
+  SELECT e.id, e.erp_account_id::text, e.erp_contact_id::text, e.hcp_name, e.erp_item_id::text,
+         ps.name AS product_name, e.stage_code, e.converted, e.lost, e.effective_on::text, e.reason,
+         e.set_by, rp.display_name AS set_by_name, e.recorded_at
+    FROM crm.hcp_adoption_event e
+    JOIN crm.rep_profile rp ON rp.tenant_id = e.tenant_id AND rp.id = e.set_by
+    LEFT JOIN crm.product_snapshot ps ON ps.tenant_id = e.tenant_id AND ps.erp_item_id = e.erp_item_id`;
+
+function toEvent(r: Record<string, unknown>): StageEvent {
+  return {
+    id: String(r["id"]),
+    erpAccountId: String(r["erp_account_id"]),
+    erpContactId: String(r["erp_contact_id"]),
+    hcpName: String(r["hcp_name"]),
+    erpItemId: String(r["erp_item_id"]),
+    productName: s(r["product_name"]),
+    stageCode: String(r["stage_code"]),
+    converted: r["converted"] === true,
+    lost: r["lost"] === true,
+    effectiveOn: String(r["effective_on"]),
+    reason: String(r["reason"]),
+    setBy: String(r["set_by"]),
+    setByName: String(r["set_by_name"]),
+    recordedAt: iso(r["recorded_at"]),
+  };
+}
+
+export interface StageInput {
+  readonly erpAccountId: string;
+  readonly erpContactId: string;
+  readonly hcpName: string;
+  readonly erpItemId: string;
+  readonly stageCode: string;
+  readonly effectiveOn: string;
+  readonly reason: string;
+}
+
+export async function recordStage(tx: PoolClient, p: Principal, input: StageInput): Promise<StageEvent> {
+  const { rows: item } = await tx.query("SELECT 1 FROM crm.product_snapshot WHERE erp_item_id = $1", [input.erpItemId]);
+  if (item.length === 0) throw validationFailed(`no product ${input.erpItemId} in the ERP mirror`, { erpItemId: "unknown product" });
+  const { rows } = await db(() =>
+    tx.query<{ id: string }>(
+      `INSERT INTO crm.hcp_adoption_event
+         (tenant_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id, stage_code, effective_on, reason, set_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [
+        p.tenantId,
+        input.erpAccountId,
+        input.erpContactId,
+        input.hcpName.trim(),
+        input.erpItemId,
+        input.stageCode,
+        input.effectiveOn,
+        input.reason.trim(),
+        p.repProfileId,
+      ],
+    ),
+  );
+  const { rows: out } = await tx.query<Record<string, unknown>>(`${EVENT_SELECT} WHERE e.id = $1`, [rows[0]!.id]);
+  return toEvent(out[0]!);
+}
+
+/**
+ * A doctor's adoption history, every product, oldest first, as far as the caller may read it.
+ *
+ * Readable when the caller covers one of the accounts the history was recorded at today, recorded
+ * it, supervises whoever did, or reads the whole tenant.
+ */
+export async function hcpHistory(
+  tx: PoolClient,
+  p: Principal,
+  contactId: string,
+  tenantScope: boolean,
+): Promise<readonly StageEvent[]> {
+  const { rows } = await tx.query<Record<string, unknown>>(
+    `${EVENT_SELECT}
+      WHERE e.erp_contact_id = $1
+        AND ($3::boolean
+             OR crm.rep_can_supervise($2, e.set_by)
+             OR crm.rep_can_see_account($2, e.erp_account_id::text, CURRENT_DATE))
+      ORDER BY e.erp_item_id, e.effective_on, e.recorded_at, e.id`,
+    [contactId, p.repProfileId, tenantScope],
+  );
+  return rows.map(toEvent);
+}
+
+/** The current stage per product: the last event of each history. */
+export function currentStages(history: readonly StageEvent[]): readonly StageEvent[] {
+  const latest = new Map<string, StageEvent>();
+  for (const e of history) latest.set(e.erpItemId, e);
+  return [...latest.values()];
+}
+
+/** Stages recorded by the reps in scope over a window, newest first — the team's adoption feed. */
+export async function teamStageEvents(
+  tx: PoolClient,
+  reps: readonly string[] | null,
+  window: { readonly from: string; readonly to: string },
+): Promise<readonly StageEvent[]> {
+  const { rows } = await tx.query<Record<string, unknown>>(
+    `${EVENT_SELECT}
+      WHERE ($1::uuid[] IS NULL OR e.set_by = ANY ($1::uuid[]))
+        AND e.effective_on BETWEEN $2::date AND $3::date
+      ORDER BY e.effective_on DESC, e.recorded_at DESC LIMIT 500`,
+    [reps, window.from, window.to],
+  );
+  return rows.map(toEvent);
+}

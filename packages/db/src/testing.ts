@@ -472,6 +472,14 @@ export const TENANT_CONTENT = "fb140000-0000-4000-8000-000000000140";
 export const TENANT_CONTENT_OTHER = "fb140001-0000-4000-8000-000000000140";
 
 /**
+ * Marketing requests, adoption stages and cost per doctor (migrations 0145–0148, packages/api —
+ * marketing.contract; docs/ADR-0015), ids derived from the migration number as 0120's are. One
+ * company, and one bystander the RLS assertion must not reach.
+ */
+export const TENANT_MARKETING = "fa145000-0000-4000-8000-000000000145";
+export const TENANT_MARKETING_OTHER = "fa145001-0000-4000-8000-000000000145";
+
+/**
  * A rep to attribute a fixture's configuration write to.
  *
  * Two rules need one. 0060 refuses a notification endpoint that names nobody, because adding

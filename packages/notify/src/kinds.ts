@@ -135,6 +135,10 @@ export const NOTIFICATION_KINDS = [
    * administrators, once per error text per escalation threshold.
    */
   "billing_trial_stuck",
+  /** 0148 (docs/ADR-0015): a marketing request waits for this person's approval step. */
+  "marketing_request_awaiting_decision",
+  /** 0148: the requester's marketing request was approved or refused. */
+  "marketing_request_decided",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

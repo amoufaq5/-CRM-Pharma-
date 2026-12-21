@@ -241,6 +241,16 @@ sign-in routes need a CRM session.
 | `GET\|POST /v1/accounts/:accountId/pharmacy-links`, `POST /v1/pharmacy-links/:id/end`, `GET /v1/reports/pharmacy-links` | dated doctor → dispensing pharmacy links, with an optional share and note; the report is scoped to the accounts the caller covers |
 | `GET /v1/visits/:id/place-check`, `GET /v1/team/place-checks`, `GET /v1/reports/place-checks` | check-in verification: how far each visit's check-in was from the practice, flagged `far_from_place`, `low_accuracy`, `no_checkin` or `no_place`; never blocks a visit |
 | `GET /v1/place-policy`, `PUT /v1/admin/place-policy`, `PATCH /v1/admin/pharmacies/:id`, `PUT /v1/admin/pharmacies/:id/territory`, `POST /v1/admin/pharmacies/import`, `POST /v1/admin/places/import` | thresholds, register corrections, a pharmacy's territory, CSV imports (**administrator**, with a reason) |
+| `POST /v1/marketing/requests` | file a marketing request for a doctor (ADR-0015); refused past a budget or the doctor's annual cap, naming what is left |
+| `GET /v1/marketing/requests`, `…/:id` | the caller's own requests; one request (its requester, an approver of it, or someone who supervises the requester) |
+| `POST /v1/marketing/requests/:id/approve\|refuse\|cancel\|actual` | decide the next step (never the requester); cancel; record the actual cost once spent |
+| `GET /v1/marketing/queue` | requests waiting for the caller's decision (the requester's manager, then a marketing approver) |
+| `GET /v1/marketing/budgets`, `POST\|PATCH /v1/admin/marketing/budgets[/:id]` | budgets per product (optionally per territory) and period, with what is committed and left (**administrator** or marketing approver, with a reason) |
+| `GET\|PUT /v1/admin/marketing/policy`, `…/approvers[/:repId]`, `…/fx-rates`, `PUT …/stages` | reporting currency, approval chain, threshold, annual cap, approvers, exchange rates, adoption stages (**administrator**, with a reason) |
+| `GET /v1/marketing/stages`, `POST /v1/hcps/:contactId/stages`, `GET /v1/hcps/:contactId` | the stage list; record a doctor's adoption stage for a product; the doctor's stages, history and requests |
+| `GET /v1/hcps/:contactId/cost` | what was spent on a doctor, `?from&to`: samples, expense claims, marketing requests, in the reporting currency |
+| `GET /v1/marketing/team/stages` | stage changes recorded by the caller's team |
+| `GET /v1/reports/acquisition` | doctors targeted and converted, spend, CAC and time to conversion, `?from&to&itemId&scope=team\|tenant`, `&format=csv`; `…/definitions` says what each figure means |
 
 Every error is RFC 9457 `application/problem+json` — one shape, no exceptions. The ERP
 emits two on the same API, and a client that handles only one misreads the other.
