@@ -197,6 +197,7 @@ import { registerDirectoryRoutes } from "./directory.js";
 import { registerSampleCustodyRoutes } from "./sample-custody.js";
 import { addMobileRoutes, applyOfflinePolicyProposal } from "./mobile-routes.js";
 import { registerErpConnectionRoutes, registerTaxonomyRoutes, type RouteHelpers } from "./taxonomy-routes.js";
+import { registerMarketingRoutes } from "./marketing-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 import { addSignInRoutes, type SignInDeps } from "./signin.js";
@@ -4383,6 +4384,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   };
   registerTaxonomyRoutes(router, helpers);
   registerErpConnectionRoutes(router, helpers);
+  // Marketing requests, adoption stages, cost per doctor (0145–0148); docs/ADR-0015.
+  registerMarketingRoutes(router, helpers);
 
   return router;
 }

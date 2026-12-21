@@ -19,6 +19,7 @@ import "./device/index.js";
 import "./erp/index.js";
 import "./expenses/index.js";
 import "./home/index.js";
+import "./marketing/index.js";
 import "./notifications/index.js";
 import "./notify-admin/index.js";
 import "./outbox/index.js";

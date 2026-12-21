@@ -122,6 +122,7 @@ export const ar: TranslationOf<typeof en> = {
   samplesLine: "{quantity} من {lot}",
   receivedBy: "استلمها {name}",
   handOutSamples: "تسليم عيّنات",
+  requestMarketing: "طلب دعم تسويقي",
   notesHeading: "الملاحظات",
   noNotes: "لا توجد ملاحظات.",
   addNote: "إضافة ملاحظة",

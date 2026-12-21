@@ -98,6 +98,15 @@ export const PUSH_TITLES: Readonly<Record<NotificationKind, Readonly<Record<Push
     en: "The CRM plan changed",
     ar: "تغيّرت خطة اشتراك نظام إدارة العملاء",
   },
+  // 0148 (docs/ADR-0015): marketing requests.
+  marketing_request_awaiting_decision: {
+    en: "A marketing request is waiting for your approval",
+    ar: "طلب تسويقي بانتظار موافقتك",
+  },
+  marketing_request_decided: {
+    en: "Your marketing request was decided",
+    ar: "صدر قرار بشأن طلبك التسويقي",
+  },
 };
 
 const GENERIC: Readonly<Record<PushLocale, string>> = {

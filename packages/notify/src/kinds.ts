@@ -123,6 +123,10 @@ export const NOTIFICATION_KINDS = [
    * Nobody is ever refused a login for billing reasons, so this is information, not a refusal.
    */
   "billing_band_changed",
+  /** 0148 (docs/ADR-0015): a marketing request waits for this person's approval step. */
+  "marketing_request_awaiting_decision",
+  /** 0148: the requester's marketing request was approved or refused. */
+  "marketing_request_decided",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
