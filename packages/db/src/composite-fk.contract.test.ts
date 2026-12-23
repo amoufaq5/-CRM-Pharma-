@@ -307,6 +307,18 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   marketing_request_refused_by_fkey: { table: "marketing_request", column: "refused_by", parent: "rep_profile", onDelete: "RESTRICT" },
   marketing_request_actual_recorded_by_fkey: { table: "marketing_request", column: "actual_recorded_by", parent: "rep_profile", onDelete: "RESTRICT" },
   marketing_request_expense_claim_id_fkey: { table: "marketing_request", column: "expense_claim_id", parent: "expense_claim", onDelete: "RESTRICT" },
+  // 0180–0181 (docs/ADR-0018): a count's approval request, and the prescriber licence register.
+  sample_count_adjustment_count_id_fkey: { table: "sample_count_adjustment", column: "count_id", parent: "sample_count", onDelete: "RESTRICT" },
+  sample_count_adjustment_rep_profile_id_fkey: { table: "sample_count_adjustment", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_count_adjustment_requested_by_fkey: { table: "sample_count_adjustment", column: "requested_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  sample_count_adjustment_decided_by_fkey: { table: "sample_count_adjustment", column: "decided_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  hcp_licence_import_imported_by_fkey: { table: "hcp_licence_import", column: "imported_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  hcp_licence_import_id_fkey: { table: "hcp_licence", column: "import_id", parent: "hcp_licence_import", onDelete: "RESTRICT" },
+  hcp_licence_recorded_by_fkey: { table: "hcp_licence", column: "recorded_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  hcp_licence_revoked_by_fkey: { table: "hcp_licence", column: "revoked_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  hcp_licence_event_licence_id_fkey: { table: "hcp_licence_event", column: "licence_id", parent: "hcp_licence", onDelete: "RESTRICT" },
+  hcp_licence_event_actor_fkey: { table: "hcp_licence_event", column: "actor", parent: "rep_profile", onDelete: "RESTRICT" },
+  hcp_licence_event_import_id_fkey: { table: "hcp_licence_event", column: "import_id", parent: "hcp_licence_import", onDelete: "RESTRICT" },
   hcp_adoption_event_set_by_fkey: { table: "hcp_adoption_event", column: "set_by", parent: "rep_profile", onDelete: "RESTRICT" },
 };
 
@@ -401,6 +413,9 @@ interface Fixture {
   readonly cver: string;
   readonly cfile: string;
   readonly cpres: string;
+  /** 0181's licence import and a licence from it, the parents the register's references need. */
+  readonly limp: string;
+  readonly lic: string;
 }
 
 const fixture = (p: "a" | "b"): Fixture => ({
@@ -439,11 +454,25 @@ const fixture = (p: "a" | "b"): Fixture => ({
   cver: `${p}0000000-0000-4000-8000-000000000143`,
   cfile: `${p}0000000-0000-4000-8000-000000000144`,
   cpres: `${p}0000000-0000-4000-8000-000000000145`,
+  limp: `${p}0000000-0000-4000-8000-000000000181`,
+  lic: `${p}0000000-0000-4000-8000-000000001181`,
 });
 
 const A = fixture("a");
 const B = fixture("b");
 const SIG = "0".repeat(64);
+
+/** A whole `crm.sample_count_adjustment` row for the probes (0180): count, rep, requester. */
+const sca = (count: string, rep: string, requester: string): string =>
+  `INSERT INTO crm.sample_count_adjustment
+     (tenant_id, count_id, rep_profile_id, requested_by, reasons, lines, auto_approve_units, escalate_after_hours)
+   VALUES ($1, ${count}, ${rep}, ${requester}, '{over_threshold}', '[]'::jsonb, 0, 48)`;
+
+/** A whole `crm.hcp_licence` row for the probes (0181): source, import, recorder. */
+const lic = (source: string, importId: string, recorder: string): string =>
+  `INSERT INTO crm.hcp_licence
+     (tenant_id, erp_contact_id, source, import_id, recorded_by, hcp_name, licence_number, issuing_authority, country, valid_from)
+   VALUES ($1, 'contact-fk-2', '${source}', ${importId}, ${recorder}, 'Dr FK', 'FK-LIC-P', 'FK Authority', 'AE', DATE '2026-01-01')`;
 
 /**
  * Whole `crm.marketing_request` rows for the probes (0146). The triggers are off during a probe,
@@ -1392,6 +1421,73 @@ const PROBES: Readonly<Record<string, Probe>> = {
     sql: MR_INSERT_COMPLETED,
     params: [TENANT_FK_B, B.rep1, B.rep2, B.rep1, A.claim],
   },
+  // 0180–0181 (docs/ADR-0018). Triggers are off for the probe, so each row is written whole.
+  sample_count_adjustment_count_id_fkey: {
+    what: "an approval request for another tenant's count",
+    sql: sca("$2", "$3", "$3"),
+    params: [TENANT_FK_B, A.cnt, B.rep1],
+  },
+  sample_count_adjustment_rep_profile_id_fkey: {
+    what: "an approval request about another tenant's rep",
+    sql: sca("$2", "$3", "$4"),
+    params: [TENANT_FK_B, B.cnt, A.rep1, B.rep1],
+  },
+  sample_count_adjustment_requested_by_fkey: {
+    what: "an approval request filed by another tenant's rep",
+    sql: sca("$2", "$3", "$4"),
+    params: [TENANT_FK_B, B.cnt, B.rep1, A.rep1],
+  },
+  sample_count_adjustment_decided_by_fkey: {
+    what: "an approval request decided by another tenant's manager",
+    sql: `INSERT INTO crm.sample_count_adjustment
+            (tenant_id, count_id, rep_profile_id, requested_by, reasons, lines, auto_approve_units, escalate_after_hours,
+             status, decided_by, decided_at, decided_as, rejection_reason)
+          VALUES ($1, $2, $3, $3, '{over_threshold}', '[]'::jsonb, 0, 48, 'rejected', $4, now(), 'supervisor',
+                  'fk probe rejection reason')`,
+    params: [TENANT_FK_B, B.cnt, B.rep1, A.rep1],
+  },
+  hcp_licence_import_imported_by_fkey: {
+    what: "a licence import by another tenant's rep",
+    sql: `INSERT INTO crm.hcp_licence_import (tenant_id, imported_by, reason, sha256, row_count, created, updated, unchanged)
+          VALUES ($1, $2, 'fk probe import reason', repeat('a', 64), 0, 0, 0, 0)`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  hcp_licence_import_id_fkey: {
+    what: "a licence from another tenant's import",
+    sql: lic("import", "$2", "$3"),
+    params: [TENANT_FK_B, A.limp, B.rep1],
+  },
+  hcp_licence_recorded_by_fkey: {
+    what: "a licence recorded by another tenant's rep",
+    sql: lic("manual", "NULL", "$2"),
+    params: [TENANT_FK_B, A.rep1],
+  },
+  hcp_licence_revoked_by_fkey: {
+    what: "a licence revoked by another tenant's rep",
+    sql: `INSERT INTO crm.hcp_licence (tenant_id, erp_contact_id, hcp_name, licence_number, issuing_authority, country,
+                                       valid_from, source, recorded_by, revoked_by, revoked_at, revocation_reason)
+          VALUES ($1, 'contact-fk-2', 'Dr FK', 'FK-LIC-R', 'FK Authority', 'AE', DATE '2026-01-01', 'manual', $2, $3, now(),
+                  'fk probe revocation reason')`,
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  hcp_licence_event_licence_id_fkey: {
+    what: "a licence history entry for another tenant's licence",
+    sql: `INSERT INTO crm.hcp_licence_event (tenant_id, licence_id, kind, actor, reason, after)
+          VALUES ($1, $2, 'recorded', $3, 'fk probe event reason', '{}'::jsonb)`,
+    params: [TENANT_FK_B, A.lic, B.rep1],
+  },
+  hcp_licence_event_actor_fkey: {
+    what: "a licence history entry by another tenant's rep",
+    sql: `INSERT INTO crm.hcp_licence_event (tenant_id, licence_id, kind, actor, reason, after)
+          VALUES ($1, $2, 'recorded', $3, 'fk probe event reason', '{}'::jsonb)`,
+    params: [TENANT_FK_B, B.lic, A.rep1],
+  },
+  hcp_licence_event_import_id_fkey: {
+    what: "a licence history entry citing another tenant's import",
+    sql: `INSERT INTO crm.hcp_licence_event (tenant_id, licence_id, kind, actor, reason, import_id, after)
+          VALUES ($1, $2, 'recorded', $3, 'fk probe event reason', $4, '{}'::jsonb)`,
+    params: [TENANT_FK_B, B.lic, B.rep1, A.limp],
+  },
   hcp_adoption_event_set_by_fkey: {
     what: "an adoption stage set by another tenant's rep",
     sql: `INSERT INTO crm.hcp_adoption_event (tenant_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id,
@@ -1484,6 +1580,18 @@ describe("a cross-tenant reference is refused by the database", () => {
         `INSERT INTO crm.sample_count (id, tenant_id, rep_profile_id, counted_by, counted_at)
          VALUES ($1, $2, $3, $3, now())`,
         [f.cnt, tenant, f.rep1],
+      );
+      // 0181: an import and a licence from it, the parents the register's own references name.
+      await tx.query(
+        `INSERT INTO crm.hcp_licence_import (id, tenant_id, imported_by, reason, sha256, row_count, created, updated, unchanged)
+         VALUES ($1, $2, $3, 'the composite-key fixture needs an import', repeat('b', 64), 1, 1, 0, 0)`,
+        [f.limp, tenant, f.rep1],
+      );
+      await tx.query(
+        `INSERT INTO crm.hcp_licence (id, tenant_id, erp_contact_id, hcp_name, licence_number, issuing_authority, country,
+                                      valid_from, source, import_id, recorded_by)
+         VALUES ($1, $2, 'contact-fk', 'Dr FK', 'FK-LIC-1', 'FK Authority', 'AE', DATE '2026-01-01', 'import', $3, $4)`,
+        [f.lic, tenant, f.limp, f.rep1],
       );
       await tx.query(
         `INSERT INTO crm.sample_issue (id, tenant_id, erp_movement_id, rep_profile_id, erp_location_id, erp_item_id,
@@ -1669,6 +1777,8 @@ describe("a cross-tenant reference is refused by the database", () => {
     // 0140-0142: a version, its review log, a complete file and a presentation refuse deletion.
     "content_presentation_slide", "content_presentation", "content_chunk", "content_file",
     "content_review_event", "content_version_area", "content_version_product", "content_version",
+    // 0180-0181: the approval request and the licence register refuse deletion; history is append-only.
+    "sample_count_adjustment", "hcp_licence_event", "hcp_licence", "hcp_licence_import",
   ];
 
   const unseed = async (tenant: string): Promise<void> => {
@@ -1680,6 +1790,8 @@ describe("a cross-tenant reference is refused by the database", () => {
         // Attachments first: they are RESTRICT onto `crm.rep_profile` and onto each other,
         // and `crm.attachment` is the parent of the other two.
         "attachment_access", "attachment_blob", "attachment",
+        // 0180-0181: the register's history before the licence, the licence before its import.
+        "sample_count_adjustment", "hcp_licence_event", "hcp_licence", "hcp_licence_import",
         // 0135-0137, children before parents: the links and the checks name the pin and the
         // pharmacy, and the pin names the pharmacy.
         "visit_place_check", "prescriber_pharmacy_link", "place_location_change", "place_location",

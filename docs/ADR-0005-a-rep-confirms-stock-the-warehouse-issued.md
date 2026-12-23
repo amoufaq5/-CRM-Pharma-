@@ -106,7 +106,7 @@ regime usually asks of sample distribution:
 | A witnessed destruction | **Implemented** as a second rep recorded on the movement. Not a signature from the witness, and not a check that the witness was present. |
 | A signed receipt from the prescriber | **Implemented as for every hand-over**: the signature image whose digest the ledger committed to. |
 | Serials from the manufacturer or the warehouse | **Not implemented.** The ERP carries none (**F2**), so the rep types the serials read off the packs at confirmation, and a manager does at resolution. A mis-typed serial is a unit that will not be found at the next count. |
-| Verifying the prescriber's licence to receive a controlled substance | **Not implemented.** The CRM holds no licence register. |
+| Verifying the prescriber's licence to receive a controlled substance | **Implemented since ADR-0018** as a company-kept register checked at the hand-over when the company requires it. It records a licence to practise, not a licence per schedule. |
 | Statutory registers, reports to a regulator, or quotas per prescriber | **Not implemented.** No jurisdiction's format is modelled. |
 | Two-person control at receipt | **Not implemented.** One rep confirms. |
 | Storage conditions (locked container, temperature) | **Not implemented.** |
@@ -195,6 +195,7 @@ asked for.
   alternative — a count that records a difference and moves nothing — leaves the books wrong
   until somebody acts, and the variance is recorded beside the server's and the device's
   expectation for review. Routing a count's adjustment through a manager's approval is open.
+  *Since ADR-0018 a difference larger than the company allows waits for the rep's supervisor.*
 - **Reps' custody locations are configured by hand** (`PUT /v1/admin/samples/stock-locations/:repId`).
   *Since ADR-0009 the location is resolved from the ERP by the rep's employee; the hand-set map
   is an override.*
@@ -244,11 +245,11 @@ asked for.
 
 ## Open
 
-- A manager's approval for a count's adjustment of a non-controlled lot. Assessed in ADR-0016 §9:
-  a product decision, left open.
+- ~~A manager's approval for a count's adjustment of a non-controlled lot. Assessed in ADR-0016 §9:
+  a product decision, left open.~~ Closed by ADR-0018.
 - ~~The ERP follow-ups above, in the order F1, F2, F3.~~ Closed by ADR-0009, which closes F1–F5.
-- A prescriber licence register, if controlled samples are to be handed out where one is
-  required. Assessed in ADR-0016 §11: it needs a source for licences, left open.
+- ~~A prescriber licence register, if controlled samples are to be handed out where one is
+  required. Assessed in ADR-0016 §11: it needs a source for licences, left open.~~ Closed by ADR-0018.
 - ~~Nothing compares a route's response with the client schema that reads it: `@crm/api` does
   not depend on `@crm/client`, so the unit-history mismatch above passed both packages' tests.
   The harness that found it (every custody read, parsed with its screen's schema, against the

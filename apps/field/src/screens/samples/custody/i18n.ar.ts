@@ -197,6 +197,7 @@ export const ar: TranslationOf<typeof en> = {
   countedOn: "تاريخ الجرد",
   countStatus: "الحالة",
   countStatus_open: "مفتوح",
+  countStatus_awaiting_approval: "بانتظار موافقة مدير على الفرق",
   countStatus_committed: "مُعتمَد",
   countStatus_cancelled: "ملغى",
   committedOn: "تاريخ الاعتماد",

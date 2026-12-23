@@ -480,6 +480,15 @@ export const TENANT_MARKETING = "fa145000-0000-4000-8000-000000000145";
 export const TENANT_MARKETING_OTHER = "fa145001-0000-4000-8000-000000000145";
 
 /**
+ * A count's difference waits for a manager, and the prescriber licence register (migrations
+ * 0180–0181, packages/sample — count-approval.contract and licences.contract, packages/api —
+ * count-approval-routes.contract; docs/ADR-0018). Ids derived from the migration numbers.
+ */
+export const TENANT_COUNT_APPROVAL = "fa180000-0000-4000-8000-000000000180";
+export const TENANT_LICENCE = "fa181000-0000-4000-8000-000000000181";
+export const TENANT_API_COUNT_APPROVAL = "fa180002-0000-4000-8000-000000000180";
+
+/**
  * A rep to attribute a fixture's configuration write to.
  *
  * Two rules need one. 0060 refuses a notification endpoint that names nobody, because adding

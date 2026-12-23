@@ -38,6 +38,7 @@ describe("classifyRowOutcome", () => {
     "invalid_transition",
     "lot_expired",
     "insufficient_stock",
+    "licence_invalid",
     "last_administrator",
     "unmapped_category",
     "signature_mismatch",

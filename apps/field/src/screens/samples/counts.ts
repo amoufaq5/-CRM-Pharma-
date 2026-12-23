@@ -92,7 +92,9 @@ export function renderCounts(now: number): string {
   const mine = state.me?.repProfileId ?? null;
   const open = state.counts.filter((c) => c.status === "open" && (mine === null || c.rep_profile_id === mine));
   const openUnqueued = open.filter((c) => !queued.some((q) => q.id === c.id));
-  if (queued.length === 0 && openUnqueued.length === 0) return "";
+  // 0180 (docs/ADR-0018): a count whose difference waits for the rep's manager.
+  const awaiting = state.counts.filter((c) => c.status === "awaiting_approval" && (mine === null || c.rep_profile_id === mine));
+  if (queued.length === 0 && openUnqueued.length === 0 && awaiting.length === 0) return "";
 
   const sections: string[] = [];
   if (queued.length > 0) {
@@ -130,6 +132,21 @@ export function renderCounts(now: number): string {
             }),
           ),
         )}${notice("note", th("openCountNote"))}`,
+      }),
+    );
+  }
+  if (awaiting.length > 0) {
+    sections.push(
+      section({
+        heading: th("awaitingCountHeading", { count: awaiting.length }),
+        body: list(
+          awaiting.map((c) =>
+            listItem({
+              name: th("awaitingCountMeta", { date: formatDate(c.counted_at) }),
+              actions: linkButton(href("/samples/counts/:id", { id: c.id }), custodyTh("countDetail")),
+            }),
+          ),
+        ),
       }),
     );
   }

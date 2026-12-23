@@ -139,6 +139,19 @@ export const NOTIFICATION_KINDS = [
   "marketing_request_awaiting_decision",
   /** 0148: the requester's marketing request was approved or refused. */
   "marketing_request_decided",
+  /**
+   * 0180 (docs/ADR-0018): a stock count found a difference that a manager must approve
+   * before the adjustment is applied. Goes to whoever the approver chain names at the time,
+   * never to the rep who counted.
+   */
+  "sample_count_awaiting_approval",
+  /** 0180 (docs/ADR-0018): to the rep, once, when their count's difference is approved or rejected. */
+  "sample_count_adjustment_decided",
+  /**
+   * 0181 (docs/ADR-0018): a prescriber's licence runs out within the company's warning window.
+   * To the compliance officers and to the reps who own the prescriber's account.
+   */
+  "hcp_licence_expiring",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

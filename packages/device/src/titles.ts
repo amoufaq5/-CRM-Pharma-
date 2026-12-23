@@ -117,6 +117,19 @@ export const PUSH_TITLES: Readonly<Record<NotificationKind, Readonly<Record<Push
     en: "Your marketing request was decided",
     ar: "صدر قرار بشأن طلبك التسويقي",
   },
+  // 0180, 0181 (docs/ADR-0018): count approval and the prescriber licence register.
+  sample_count_awaiting_approval: {
+    en: "A stock count is waiting for your approval",
+    ar: "جرد مخزون بانتظار موافقتك",
+  },
+  sample_count_adjustment_decided: {
+    en: "Your stock count was decided",
+    ar: "صدر قرار بشأن جرد المخزون الخاص بك",
+  },
+  hcp_licence_expiring: {
+    en: "A prescriber's licence is about to run out",
+    ar: "ترخيص ممارس صحي على وشك الانتهاء",
+  },
 };
 
 const GENERIC: Readonly<Record<PushLocale, string>> = {

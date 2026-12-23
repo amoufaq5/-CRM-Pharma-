@@ -109,6 +109,8 @@ export interface SampleTransaction {
   readonly declared_by: string | null;
   /** The second person at a destruction, controlled or not (0105). Null for every other kind. */
   readonly witness_rep_profile_id: string | null;
+  /** The count whose difference wrote this adjustment (0056). Null for every other movement. */
+  readonly count_id: string | null;
   readonly occurred_at: Date;
   readonly recorded_at: Date;
 }
@@ -127,12 +129,12 @@ const LOT_COLUMNS =
   "id, erp_item_id::text AS erp_item_id, lot_number, expiry_date::text AS expiry_date, " +
   "material_kind, controlled, status, status_reason";
 
-const TX_COLUMNS =
+export const TX_COLUMNS =
   "id, lot_id, rep_profile_id, kind, quantity::text AS quantity, " +
   "erp_account_id::text AS erp_account_id, erp_contact_id::text AS erp_contact_id, visit_id, " +
   "recipient_name, signature_sha256, erp_warehouse_id::text AS erp_warehouse_id, " +
   "counterparty_rep_profile_id, transfer_of, reason, issue_id, declared_by, witness_rep_profile_id, " +
-  "occurred_at, recorded_at";
+  "count_id, occurred_at, recorded_at";
 
 // ---- lots -----------------------------------------------------------------
 
@@ -681,7 +683,7 @@ export interface SampleCount {
   readonly id: string;
   readonly rep_profile_id: string;
   readonly counted_by: string;
-  readonly status: "open" | "committed" | "cancelled";
+  readonly status: "open" | "awaiting_approval" | "committed" | "cancelled";
   readonly counted_at: Date;
   readonly committed_at: Date | null;
   readonly note: string | null;
@@ -918,7 +920,9 @@ export async function commitCount(tx: PoolClient, countId: string): Promise<numb
  */
 export async function cancelCount(tx: PoolClient, countId: string): Promise<void> {
   const { rowCount } = await tx.query(
-    `UPDATE crm.sample_count SET status = 'cancelled' WHERE id = $1 AND status = 'open'`,
+    // A count waiting for approval may be cancelled too; its request is withdrawn by the trigger
+    // that guards the count's states (0180).
+    `UPDATE crm.sample_count SET status = 'cancelled' WHERE id = $1 AND status IN ('open', 'awaiting_approval')`,
     [countId],
   );
   if ((rowCount ?? 0) > 0) return;
@@ -1039,7 +1043,7 @@ export async function countLines(tx: PoolClient, countId: string): Promise<reado
 
 export async function listCounts(
   tx: PoolClient,
-  opts: { repProfileId?: string; status?: "open" | "committed" | "cancelled" } = {},
+  opts: { repProfileId?: string; status?: "open" | "awaiting_approval" | "committed" | "cancelled" } = {},
 ): Promise<readonly SampleCount[]> {
   const { rows } = await tx.query<SampleCount>(
     `SELECT id, rep_profile_id, counted_by, status, counted_at, committed_at, note

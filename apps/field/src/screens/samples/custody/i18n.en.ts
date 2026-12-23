@@ -160,6 +160,7 @@ export const en = {
   countedOn: "Counted on",
   countStatus: "Status",
   countStatus_open: "Open",
+  countStatus_awaiting_approval: "Waiting for a manager to approve the difference",
   countStatus_committed: "Committed",
   countStatus_cancelled: "Cancelled",
   committedOn: "Committed on",

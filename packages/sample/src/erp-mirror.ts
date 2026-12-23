@@ -288,14 +288,17 @@ export function erpDestructionMirror(
  * `adjustment` with a NEGATIVE quantity (docs/ADR-0019 §4).
  *
  * Not a `destruction`: the ERP requires a witness for that (its ADR-0522), and promotional material
- * has none and needs none. An `adjustment` is the ERP's signed quantity correction; it names no lot
- * (the ERP permits no tracking fields on one), so the lot travels in `reason`, and it posts against
- * the variance account at standard cost, which for a leaflet is the right place.
+ * has none and needs none. An `adjustment` is the ERP's signed quantity correction, posted against
+ * the variance account at standard cost, which for a leaflet is the right place. The ERP's
+ * type-specific field rules permit none of the transfer, recipient or witness fields on one, but its
+ * tracking rules still apply: an item tracked by lot or serial needs its lot (and serials) on every
+ * movement, so they travel here exactly as on the count adjustment, and the lot is also in `reason`.
  */
 export function erpPromoWriteOffMirror(
   transaction: SampleTransaction,
   lot: SampleLot,
   repLocationId: string,
+  trace: TraceFacts = UNKNOWN_TRACE,
 ): ErpStockMirror {
   return {
     entity: "StockMovement",
@@ -308,7 +311,38 @@ export function erpPromoWriteOffMirror(
       quantity: -erpDecimal("quantity", transaction.quantity),
       occurred_at: transaction.occurred_at.toISOString(),
       reference: transaction.id,
+      ...traceFieldsFor(lot, trace),
       reason: truncate(`${reasonFor("expiry write-off", lot)}: promotional material past its date`, 200),
+    },
+  };
+}
+
+/**
+ * A stock count's adjustment at the rep's custody location (docs/ADR-0018): the ERP's
+ * `adjustment`, whose quantity is SIGNED — up for a count that found more, down for one that found
+ * less. Mirrored once the adjustment is in the ledger, which for a difference that needed a manager
+ * is only after they approved it, so the ERP never hears of a difference nobody approved.
+ */
+export function erpCountAdjustmentMirror(
+  transaction: SampleTransaction,
+  lot: SampleLot,
+  repLocationId: string,
+  trace: TraceFacts = UNKNOWN_TRACE,
+): ErpStockMirror {
+  const sign = transaction.kind === "adjustment_out" ? "-" : "";
+  return {
+    entity: "StockMovement",
+    operation: "create",
+    targetRecordId: mirrorRecordId(transaction.id),
+    payload: {
+      item_id: lot.erp_item_id,
+      warehouse_id: repLocationId,
+      movement_type: "adjustment",
+      quantity: erpDecimal("quantity", `${sign}${transaction.quantity}`),
+      occurred_at: transaction.occurred_at.toISOString(),
+      reference: transaction.id,
+      ...traceFieldsFor(lot, trace),
+      reason: truncate(`${reasonFor("count adjustment", lot)}${transaction.reason !== null ? `: ${transaction.reason}` : ""}`, 200),
     },
   };
 }
@@ -481,7 +515,7 @@ export async function enqueueErpMirror(
       // policy, or by a person — goes to the ERP as a negative adjustment at the rep's location, so
       // the ERP stops counting a leaflet the CRM no longer does.
       if (lot.material_kind === "promo_material") {
-        return enqueueOne(tx, tenantId, transaction, erpPromoWriteOffMirror(transaction, lot, location));
+        return enqueueOne(tx, tenantId, transaction, erpPromoWriteOffMirror(transaction, lot, location, await traceFactsFor(tx, transaction, lot)));
       }
       // docs/ADR-0016. A DRUG SAMPLE is different: the ERP's `destruction` (its ADR-0522) is the type
       // for regulated stock leaving a custody location as destroyed, and it requires a witness — a
@@ -490,6 +524,19 @@ export async function enqueueErpMirror(
       // disposal look like a miscount. It is named instead, so the reconciliation says why the ERP
       // still counts the stock; the way off the ERP's books is a witnessed destruction or a return.
       return unmirrored(tx, tenantId, transaction, "unwitnessed_write_off");
+    }
+    case "adjustment_in":
+    case "adjustment_out": {
+      // docs/ADR-0018: only a COUNT's adjustment is mirrored — the count is the one evidence that
+      // the bag holds a different quantity, and when the difference needed a manager it is in the
+      // ledger only because they approved it. A rep with no custody location never held this
+      // stock in the ERP, so there is nothing to adjust there.
+      if (transaction.count_id === null) return NOT_APPLICABLE;
+      if (!(await freshOrKnown(tx, transaction))) return NOT_APPLICABLE;
+      const location = await locationOf(transaction.rep_profile_id);
+      if (location === null) return NOT_APPLICABLE;
+      const mirror = erpCountAdjustmentMirror(transaction, lot, location, await traceFactsFor(tx, transaction, lot));
+      return enqueueOne(tx, tenantId, transaction, mirror);
     }
     case "transfer_in": {
       // An accepted transfer between reps. Mirrored at acceptance and not at sending: until the

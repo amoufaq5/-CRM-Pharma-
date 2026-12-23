@@ -148,6 +148,83 @@ export class DisposalPolicyError extends Error {
   }
 }
 
+/**
+ * A decision on a count's difference that the rules refuse (0180, docs/ADR-0018).
+ *
+ * `code` names which rule, so the API can tell "you counted this, someone else decides"
+ * (four_eyes, 403) from "it has already been decided" (decided, 409) without reading prose.
+ */
+export type CountAdjustmentCode = "not_found" | "decided" | "four_eyes" | "not_approver" | "reason" | "decision" | "frozen";
+
+export class CountAdjustmentError extends Error {
+  readonly code: CountAdjustmentCode;
+  constructor(code: CountAdjustmentCode, message: string) {
+    super(message);
+    this.name = "CountAdjustmentError";
+    this.code = code;
+  }
+}
+
+/**
+ * A hand-over refused because the prescriber holds no valid licence that day, or a licence
+ * write the register refuses (0181, docs/ADR-0018). `code` is the named reason.
+ */
+export type HcpLicenceCode =
+  | "prescriber_unnamed"
+  | "absent"
+  | "expired"
+  | "not_yet_valid"
+  | "revoked"
+  | "identity"
+  | "contact"
+  | "revoke_instead"
+  | "history"
+  | "reason";
+
+export class HcpLicenceError extends Error {
+  readonly code: HcpLicenceCode;
+  constructor(code: HcpLicenceCode, message: string) {
+    super(message);
+    this.name = "HcpLicenceError";
+    this.code = code;
+  }
+}
+
+/** True for the refusals that are about the prescriber's standing on a hand-over, not about editing the register. */
+export function isLicenceStandingRefusal(code: HcpLicenceCode): boolean {
+  return code === "prescriber_unnamed" || code === "absent" || code === "expired" || code === "not_yet_valid" || code === "revoked";
+}
+
+const LICENCE_CODES: Readonly<Record<string, HcpLicenceCode>> = {
+  "hcp-licence-prescriber-unnamed": "prescriber_unnamed",
+  "hcp-licence-absent": "absent",
+  "hcp-licence-expired": "expired",
+  "hcp-licence-not-yet-valid": "not_yet_valid",
+  "hcp-licence-revoked": "revoked",
+  "hcp-licence-identity": "identity",
+  "hcp-licence-contact": "contact",
+  "hcp-licence-revoke-instead": "revoke_instead",
+  "hcp-licence-history": "history",
+};
+
+const ADJUSTMENT_CODES: Readonly<Record<string, CountAdjustmentCode>> = {
+  "count-adjustment-not-found": "not_found",
+  "count-adjustment-decided": "decided",
+  "count-adjustment-four-eyes": "four_eyes",
+  "count-adjustment-not-approver": "not_approver",
+  "count-adjustment-reason": "reason",
+  "count-adjustment-decision": "decision",
+  "count-adjustment-frozen": "frozen",
+};
+
+/** The prefix before the first colon, when it is one of ours. Prefixes are matched whole, never by substring. */
+function prefixed<T>(message: string, table: Readonly<Record<string, T>>): { code: T; rest: string } | null {
+  const colon = message.indexOf(":");
+  if (colon < 0) return null;
+  const code = table[message.slice(0, colon)];
+  return code === undefined ? null : { code, rest: message.slice(colon + 1).trim() };
+}
+
 export class SampleCountError extends Error {
   constructor(message: string) {
     super(message);
@@ -220,6 +297,13 @@ const CONSTRAINT_MESSAGES: Readonly<Record<string, string>> = {
 export function translateSampleError(err: unknown): Error {
   const e = err as PgErrorShape;
   const message = e?.message ?? "";
+
+  // 0180/0181 (docs/ADR-0018) first: the licence refusal's sentence mentions a date a
+  // lot-expiry match below would otherwise claim.
+  const licence = prefixed(message, LICENCE_CODES);
+  if (licence !== null) return new HcpLicenceError(licence.code, licence.rest);
+  const adjustment = prefixed(message, ADJUSTMENT_CODES);
+  if (adjustment !== null) return new CountAdjustmentError(adjustment.code, adjustment.rest);
 
   if (message.startsWith("sample-unit-serial-case:")) {
     return new ControlledUnitsError(message.slice("sample-unit-serial-case:".length).trim());

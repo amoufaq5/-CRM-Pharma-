@@ -35,6 +35,10 @@ export function countBlocked(): string | null {
   if (state.counts.some((c) => c.status === "open" && (mine === null || c.rep_profile_id === mine))) {
     return t("countBlockedOpen");
   }
+  // 0180 (docs/ADR-0018): a count waiting for a manager holds the one-open-count slot too.
+  if (state.counts.some((c) => c.status === "awaiting_approval" && (mine === null || c.rep_profile_id === mine))) {
+    return t("countBlockedAwaiting");
+  }
   return null;
 }
 
