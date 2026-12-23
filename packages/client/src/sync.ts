@@ -16,6 +16,7 @@ import {
 } from "./api.js";
 import type { PresentationBody } from "./content.js";
 import type { ExpenseBody, ExpenseReceiptBody } from "./expenses.js";
+import type { PlaceSyncBody } from "./places.js";
 import {
   applyBatchFailure,
   applySyncResults,
@@ -102,6 +103,11 @@ export interface SyncTransport {
   postExpenseSubmit(claimId: string): Promise<TransportResult>;
   /** What was shown at a visit (docs/ADR-0014). Replayed by id: a resend of the same body is 200. */
   postPresentation(body: PresentationBody): Promise<TransportResult>;
+  /**
+   * Places captured offline (docs/ADR-0020): pins, pharmacies and links, in queue order, to
+   * `POST /v1/sync/places`. Batched, with a verdict per item, like visits.
+   */
+  postPlaces(items: readonly PlaceSyncBody[]): Promise<TransportResult>;
 }
 
 export interface SyncDeps {
@@ -336,6 +342,21 @@ export const SEND_PLANS: Readonly<Record<OutboxKind, KindPlan>> = {
     reply: "single",
     send: (batch, transport) => transport.postPresentation(only(batch, "presentation").body),
   },
+  place_pharmacy: {
+    batchMax: SYNC_BATCH_MAX,
+    reply: "per_row",
+    send: (batch, transport) => transport.postPlaces(allOf(batch, "place_pharmacy").map((e) => e.body)),
+  },
+  place_pin: {
+    batchMax: SYNC_BATCH_MAX,
+    reply: "per_row",
+    send: (batch, transport) => transport.postPlaces(allOf(batch, "place_pin").map((e) => e.body)),
+  },
+  place_link: {
+    batchMax: SYNC_BATCH_MAX,
+    reply: "per_row",
+    send: (batch, transport) => transport.postPlaces(allOf(batch, "place_link").map((e) => e.body)),
+  },
 };
 
 /**
@@ -377,6 +398,11 @@ const SEND_ORDER: readonly OutboxKind[] = [
   "expense_submit",
   // After its visit, which a queued presentation depends on when the visit was recorded offline too.
   "presentation",
+  // A pharmacy found in the field before its pin and before any link to it, so one reconnection
+  // lands all three; the dependencies forbid the wrong order where it matters.
+  "place_pharmacy",
+  "place_pin",
+  "place_link",
 ];
 
 /**

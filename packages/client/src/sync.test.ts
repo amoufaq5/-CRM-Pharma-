@@ -206,6 +206,10 @@ function recordingTransport(answers: readonly TransportResult[]): SyncTransport 
       calls.push(`presentation:${body.id}`);
       return next();
     },
+    postPlaces: async (items) => {
+      calls.push(`places:${items.map((i) => `${i.kind}:${i.id}`).join(",")}`);
+      return next();
+    },
   };
 }
 

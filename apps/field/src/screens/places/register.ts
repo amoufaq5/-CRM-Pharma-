@@ -9,7 +9,8 @@ import { say } from "../../ui/toast.js";
 import { link } from "./doctor.js";
 import { t, th } from "./i18n.js";
 import type { Pharmacy, Place } from "./model.js";
-import { decideChange, renderPin, savePin } from "./pin.js";
+import { placeEntries, queuePharmacy, renderDeviceSection, wireDevice } from "./offline.js";
+import { decideChange, rememberPin, renderPin, savePin } from "./pin.js";
 import { call, checked, failed, needsNetwork, pinBody, pinFields, seg, value, wireFill } from "./shared.js";
 
 /**
@@ -57,7 +58,7 @@ function statusTag(p: Pharmacy): string {
   return "";
 }
 
-export function renderRegister(): string {
+export function renderRegister(now: number = Date.now()): string {
   const links = actions(
     `<a class="button secondary" href="${escapeHtml(href("/places/approvals"))}">${th("approvalsLink")}</a>`,
     `<a class="button secondary" href="${escapeHtml(href("/places/checks"))}">${th("checksLink")}</a>`,
@@ -87,7 +88,9 @@ export function renderRegister(): string {
         }),
       ),
     );
-  return `${links}${section({ heading: th("registerTitle"), body: `${search}${body}` })}${renderAdd()}`;
+  // Pharmacies, pins and links this device is still holding, and any the server refused, with its
+  // sentence (ADR-0020). Shown first: a refusal is the one thing on this page the rep must act on.
+  return `${links}${renderDeviceSection(placeEntries(), now)}${section({ heading: th("registerTitle"), body: `${search}${body}` })}${renderAdd()}`;
 }
 
 function renderAdd(): string {
@@ -103,14 +106,24 @@ function renderAdd(): string {
       ${field(th("phone"), `<input type="tel" name="pharmacy-phone" maxlength="32" dir="ltr" />`)}
       ${field(th("city"), `<input type="text" name="pharmacy-city" maxlength="120" dir="auto" />`)}
       <fieldset><legend>${th("includePosition")}</legend>${pinFields("pharmacy-pin", { withReason: false })}</fieldset>
+      ${
+        state.accounts.length === 0
+          ? ""
+          : field(
+              th("dispensesFor"),
+              `<select name="pharmacy-link-account"><option value="">${th("noDoctorOption")}</option>${state.accounts
+                .map((a) => `<option value="${escapeHtml(a.erp_account_id)}">${escapeHtml(a.name ?? a.erp_account_id)}</option>`)
+                .join("")}</select>`,
+            )
+      }
       ${distinct}
-      ${actions(button({ id: "places-add", label: th("add"), disabled: !state.online }))}
+      ${state.online ? "" : notice("note", th("addOffline"))}
+      ${actions(button({ id: "places-add", label: th("add") }))}
     </form>`,
   });
 }
 
 async function addPharmacy(): Promise<void> {
-  if (needsNetwork()) return;
   const name = value("pharmacy-name");
   if (name === "") {
     failed({ text: t("fillName"), status: 0 });
@@ -138,7 +151,18 @@ async function addPharmacy(): Promise<void> {
     ...(location !== undefined ? { location } : {}),
     ...(checked("pharmacy-distinct") ? { confirmDistinct: true } : {}),
   };
+  const linkTo = value("pharmacy-link-account");
+  // With no signal, the pharmacy (and the link the rep chose) is queued and decided when it
+  // arrives, against the register as it is then (ADR-0020).
+  if (!state.online) {
+    if (await queuePharmacy(body, linkTo === "" ? null : linkTo)) register.offerDistinct = false;
+    return;
+  }
   const answer = await call<{ created: boolean; pharmacy: Pharmacy }>("POST", "/v1/pharmacies", body);
+  if (!answer.ok && answer.status === null) {
+    if (await queuePharmacy(body, linkTo === "" ? null : linkTo)) register.offerDistinct = false;
+    return;
+  }
   if (!answer.ok) {
     // The namesake refusal is the one a rep can overrule; offer the box with the server's words.
     register.offerDistinct = answer.status === 409;
@@ -148,11 +172,16 @@ async function addPharmacy(): Promise<void> {
   register.offerDistinct = false;
   clearFormDraft();
   say("good", answer.body.pharmacy.status === "active" ? t("addedActive") : t("added"));
+  if (linkTo !== "") {
+    const linked = await call("POST", `/v1/accounts/${seg(linkTo)}/pharmacy-links`, { id: mintId(), pharmacyId: answer.body.pharmacy.id });
+    if (!linked.ok) say("warn", t("addedNotLinked", { detail: linked.text }));
+  }
   await loadRegister();
 }
 
 export function wireRegister(root: HTMLElement): void {
   wireFill(root);
+  wireDevice(root);
   root.querySelector("#places-register-retry")?.addEventListener("click", () => void loadRegister());
   root.querySelector("#places-search-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -196,6 +225,7 @@ export async function loadPharmacy(id: string): Promise<void> {
   }
   one.pharmacy = answer.body.pharmacy;
   one.place = answer.body.place;
+  rememberPin({ kind: "pharmacy", pharmacyId: id }, one.place);
   one.doctors = answer.body.doctors;
   one.failed = null;
   one.loaded = true;
@@ -251,8 +281,11 @@ export function renderPharmacy(id: string): string {
           th("noteLabel"),
           `<input type="text" name="places-link-note" maxlength="1000" dir="auto" />`,
         )}${actions(button({ id: "places-pharmacy-link", label: th("link"), disabled: !state.online }))}</form>`;
-  return `<p><strong>${escapeHtml(p.name)}</strong></p>${status}${decide}${section({ body: factList })}${renderPin(
-    one.place,
+  const admin = isAdministrator()
+    ? actions(`<a class="button secondary" href="${escapeHtml(href("/places/pharmacies/:id/admin", { id: p.id }))}">${th("adminPharmacyLink")}</a>`)
+    : "";
+  return `<p><strong>${escapeHtml(p.name)}</strong></p>${status}${decide}${admin}${section({ body: factList })}${renderPin(
+    { from: "server", place: one.place },
     "pharmacy-place",
     th("pharmacyTitle"),
   )}${section({ heading: th("doctorsHeading"), body: `${doctors}${linkForm}` })}`;
@@ -262,7 +295,9 @@ export function wirePharmacy(id: string, root: HTMLElement): void {
   wireFill(root);
   root.querySelector("#places-pharmacy-retry")?.addEventListener("click", () => void loadPharmacy(id));
   root.querySelector("#pharmacy-place-save")?.addEventListener("click", () => {
-    void savePin("pharmacy-place", `/v1/pharmacies/${seg(id)}/location`, one.place !== null, () => loadPharmacy(id));
+    void savePin("pharmacy-place", `/v1/pharmacies/${seg(id)}/location`, { from: "server", place: one.place }, { kind: "pharmacy", pharmacyId: id }, () =>
+      loadPharmacy(id),
+    );
   });
   for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-places-withdraw]")) {
     b.addEventListener("click", () => void decideChange(b.dataset["placesWithdraw"] ?? "", "withdraw", "", () => loadPharmacy(id)));

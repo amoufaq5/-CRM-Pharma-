@@ -43,5 +43,9 @@ export const en = {
   entryExpenseSubmit: "Submitting expense claim {id}",
   entryPresentation: "Materials shown at a visit ({count} item(s))",
   entryIssueConfirmation: "Confirmed receipt of {quantity} of {lot}",
+  entryPlacePharmacy: "Pharmacy found in the field: {name}",
+  entryPlacePin: "Pin for {place}",
+  entryPlaceMove: "Proposed move of the pin for {place}",
+  entryPlaceLink: "{account} dispenses through a pharmacy",
   entryIssueDiscrepancy: "Reported a delivery problem ({quantity} received)",
 } satisfies Catalog;

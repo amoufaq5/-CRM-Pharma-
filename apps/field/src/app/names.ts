@@ -25,6 +25,11 @@ export function nameOfWarehouse(erpWarehouseId: string): string {
   return state.warehouses.find((w) => w.erp_warehouse_id === erpWarehouseId)?.code ?? erpWarehouseId;
 }
 
+/** An ERP account as its name, where the device's account list still has it (docs/ADR-0020). */
+export function nameOfAccount(erpAccountId: string): string {
+  return state.accounts.find((a) => a.erp_account_id === erpAccountId)?.name ?? erpAccountId;
+}
+
 /**
  * A rep id as a name, where the device knows one.
  *

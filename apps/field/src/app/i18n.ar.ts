@@ -51,5 +51,9 @@ export const ar: TranslationOf<typeof en> = {
   entryExpenseSubmit: "تقديم مطالبة المصروفات {id}",
   entryPresentation: "المواد المعروضة في زيارة ({count} مادة)",
   entryIssueConfirmation: "تأكيد استلام {quantity} من {lot}",
+  entryPlacePharmacy: "صيدلية عُثر عليها في الميدان: {name}",
+  entryPlacePin: "تحديد موقع {place}",
+  entryPlaceMove: "اقتراح نقل موقع {place}",
+  entryPlaceLink: "{account} يصرف من خلال صيدلية",
   entryIssueDiscrepancy: "إبلاغ عن مشكلة في التسليم (المستلَم {quantity})",
 };

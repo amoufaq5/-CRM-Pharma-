@@ -2,7 +2,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 
 import { requireRole, type Principal } from "../principal.js";
-import { validationFailed } from "../problems.js";
+import { toProblem, validationFailed } from "../problems.js";
 import type { HandlerResult, RequestContext, Router } from "../router.js";
 import {
   addLink,
@@ -24,7 +24,9 @@ import {
   listPharmacies,
   nearbyPharmacies,
   parseCsv,
+  pharmacyTerritory,
   placePolicy,
+  replayPlaceItem,
   setLocation,
   setPlacePolicy,
   teamChecks,
@@ -33,6 +35,7 @@ import {
   VERDICTS,
   visitCheck,
   type PlaceKey,
+  type PlaceSyncItem,
 } from "./places.js";
 
 /**
@@ -68,6 +71,74 @@ const Location = z
   .strict();
 
 const SetLocation = Location.extend({ reason: z.string().trim().max(1000).optional() }).strict();
+
+const CAPTURED_AT = z.string().datetime({ offset: true });
+
+/** What a queued place carries (ADR-0020); the client's `PlaceSyncItem` is the same shape. */
+const SyncItem = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("pin"),
+      id: UUID,
+      target: z.discriminatedUnion("kind", [
+        z.object({ kind: z.literal("account"), accountId: ERP_ID, contactId: ERP_ID.optional() }).strict(),
+        z.object({ kind: z.literal("pharmacy"), pharmacyId: UUID }).strict(),
+      ]),
+      location: Location,
+      capturedAt: CAPTURED_AT,
+      seen: z.object({ latitude: LAT, longitude: LNG }).strict().nullable(),
+      reason: z.string().trim().max(1000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("pharmacy"),
+      id: UUID,
+      name: z.string().trim().min(1).max(200),
+      licenceNumber: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9/._ -]{0,63}$/).optional(),
+      chain: OPT_TEXT(120),
+      phone: z.string().trim().regex(/^[+0-9][0-9 ()-]{3,31}$/).optional(),
+      address: OPT_TEXT(400),
+      city: OPT_TEXT(120),
+      location: Location.optional(),
+      confirmDistinct: z.boolean().optional(),
+      capturedAt: CAPTURED_AT,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("link"),
+      id: UUID,
+      accountId: ERP_ID,
+      contactId: ERP_ID.optional(),
+      pharmacyId: UUID,
+      sharePct: z.number().min(0).max(100).optional(),
+      note: OPT_TEXT(1000),
+      validFrom: ISO_DATE,
+      capturedAt: CAPTURED_AT,
+    })
+    .strict(),
+]);
+type SyncItemBody = z.infer<typeof SyncItem>;
+
+function syncItem(b: SyncItemBody): PlaceSyncItem {
+  switch (b.kind) {
+    case "pin":
+      return {
+        kind: "pin",
+        id: b.id,
+        target: b.target.kind === "account" ? { kind: "account", accountId: b.target.accountId, contactId: b.target.contactId ?? null } : b.target,
+        at: b.location,
+        capturedAt: b.capturedAt,
+        seen: b.seen,
+        reason: b.reason,
+      };
+    case "pharmacy":
+      return b;
+    case "link":
+      return { ...b, contactId: b.contactId ?? null };
+  }
+}
 
 const query = (ctx: Ctx): Record<string, string> => Object.fromEntries(ctx.query.entries());
 
@@ -121,6 +192,32 @@ export function registerPlaceRoutes(router: Router<Principal>, h: PlaceRouteHelp
     },
   });
 
+  /**
+   * Places a rep recorded offline (ADR-0020): pins, pharmacies and prescriber links, decided in
+   * the order they arrive, each in its own transaction, by the rules a live write meets against
+   * the register as it is now. One verdict per item, in the shape every sync route answers, so a
+   * refusal reaches the rep's outbox with its reason rather than vanishing.
+   */
+  router.add({
+    method: "POST",
+    pattern: "/v1/sync/places",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const { items } = h.parse(z.object({ items: z.array(SyncItem).max(200) }).strict(), ctx.body);
+      const results: Array<{ id: string; ok: boolean; outcome?: string; type?: string; error?: string }> = [];
+      for (const item of items) {
+        try {
+          const outcome = await h.inTenant(ctx.principal, (tx) => replayPlaceItem(tx, ctx.principal, syncItem(item)));
+          results.push({ id: item.id, ok: true, outcome });
+        } catch (err) {
+          const problem = toProblem(err);
+          results.push({ id: item.id, ok: false, type: problem.kind, error: problem.detail ?? problem.message });
+        }
+      }
+      const accepted = results.filter((r) => r.ok).length;
+      return { status: 200, body: { accepted, rejected: results.length - accepted, results } };
+    },
+  });
+
   /** The proposed moves the caller may decide. */
   router.add({
     method: "GET",
@@ -155,7 +252,7 @@ export function registerPlaceRoutes(router: Router<Principal>, h: PlaceRouteHelp
       const { header, rows } = parseCsv(input.csv);
       requireColumns(header, ["erp_account_id", "latitude", "longitude"]);
       tooMany(rows.length);
-      const data = await h.asChange(ctx.principal, input.reason, (tx) => importAccountLocations(tx, ctx.principal, rows));
+      const data = await h.asChange(ctx.principal, input.reason, (tx) => importAccountLocations(tx, ctx.principal, rows, input.reason));
       return { status: 200, body: { data, counts: counts(data) } };
     },
   });
@@ -319,6 +416,18 @@ export function registerPlaceRoutes(router: Router<Principal>, h: PlaceRouteHelp
     },
   });
 
+  /** The territories to choose from and the pharmacy's assignments with their reasons (**administrator**). */
+  router.add({
+    method: "GET",
+    pattern: "/v1/admin/pharmacies/:id/territory",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      requireRole(ctx.principal, "administrator");
+      const id = h.parse(UUID, ctx.params["id"]);
+      const body = await h.inTenant(ctx.principal, (tx) => pharmacyTerritory(tx, ctx.principal, id));
+      return { status: 200, body };
+    },
+  });
+
   /** A pharmacy's territory from a date (**administrator**, with a reason — 0061). */
   router.add({
     method: "PUT",
@@ -351,7 +460,7 @@ export function registerPlaceRoutes(router: Router<Principal>, h: PlaceRouteHelp
       tooMany(rows.length);
       const validFrom = input.validFrom ?? new Date().toISOString().slice(0, 10);
       const data = await h.asChange(ctx.principal, input.reason, (tx) =>
-        importPharmacies(tx, ctx.principal, rows, validFrom),
+        importPharmacies(tx, ctx.principal, rows, validFrom, input.reason),
       );
       return { status: 200, body: { data, counts: counts(data) } };
     },

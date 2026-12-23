@@ -2,7 +2,7 @@ import type { OutboxEntry } from "@crm/client";
 
 import { formatCurrency, formatDate, formatDecimal } from "../i18n/format.js";
 import { t } from "./i18n.js";
-import { nameOfLot, nameOfPeer, nameOfWarehouse } from "./names.js";
+import { nameOfAccount, nameOfLot, nameOfPeer, nameOfWarehouse } from "./names.js";
 
 /**
  * What a queued row IS, in a rep's words. Plain text — escape it before it goes into HTML.
@@ -60,5 +60,14 @@ export function describeEntry(entry: OutboxEntry): string {
       return t("entryExpenseSubmit", { id: entry.claimOf.slice(0, 8) });
     case "presentation":
       return t("entryPresentation", { count: new Set(entry.body.slides.map((s) => s.versionId)).size });
+    case "place_pharmacy":
+      return t("entryPlacePharmacy", { name: entry.body.name });
+    case "place_pin": {
+      const target = entry.body.target;
+      const place = target.kind === "account" ? nameOfAccount(target.accountId) : target.pharmacyId.slice(0, 8);
+      return t(entry.body.seen === null ? "entryPlacePin" : "entryPlaceMove", { place });
+    }
+    case "place_link":
+      return t("entryPlaceLink", { account: nameOfAccount(entry.body.accountId) });
   }
 }

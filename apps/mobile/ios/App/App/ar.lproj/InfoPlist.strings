@@ -2,3 +2,4 @@
 "NSCameraUsageDescription" = "تُستخدم الكاميرا لتصوير الإيصالات والتوقيعات التي ترفقها بسجل.";
 "NSPhotoLibraryUsageDescription" = "اختر صورة إيصال أو توقيع لإرفاقها بسجل.";
 "NSPhotoLibraryAddUsageDescription" = "احفظ صورة التقطتها لإيصال أو توقيع.";
+"NSLocationWhenInUseUsageDescription" = "يُستخدم موقعك عند تسجيل الحضور في زيارة أو تحديد موقع عيادة أو صيدلية، وفي هذه الحالات فقط.";

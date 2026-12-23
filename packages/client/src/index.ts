@@ -142,6 +142,10 @@ export {
   enqueueExpenseReceipt,
   enqueueExpenseSubmit,
   enqueuePresentation,
+  enqueuePlaceLink,
+  enqueuePlacePharmacy,
+  enqueuePlacePin,
+  placeTargetKey,
   expenseSubmitKey,
   partsOfExpense,
   discardExpense,
@@ -179,6 +183,9 @@ export {
   type ExpenseReceiptEntry,
   type ExpenseSubmitEntry,
   type PresentationEntry,
+  type PlaceLinkEntry,
+  type PlacePharmacyEntry,
+  type PlacePinEntry,
   type OutboxSummary,
 } from "./outbox.js";
 export type { CachedReference, ClientStore } from "./store.js";
@@ -239,3 +246,12 @@ export {
   type ContentKind,
   type ContentStanding,
 } from "./content.js";
+export {
+  PLACE_SYNC_OUTCOMES,
+  PlaceLinkBody,
+  PlaceLocationBody,
+  PlacePharmacyBody,
+  PlacePinBody,
+  type PlaceSyncBody,
+  type PlaceSyncOutcome,
+} from "./places.js";

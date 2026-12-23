@@ -25,6 +25,9 @@ export interface PlaceChange {
   readonly proposedBy: Person;
   readonly proposedAt: string;
   readonly status: "pending" | "approved" | "rejected" | "withdrawn";
+  readonly decidedBy?: Person | null;
+  readonly decidedAt?: string | null;
+  readonly decisionReason?: string | null;
 }
 
 export interface Place {
@@ -42,6 +45,55 @@ export interface Place {
   readonly capturedAt: string;
   readonly moved: boolean;
   readonly pendingChange: PlaceChange | null;
+  /** Why the import that wrote this pin was run (0200); null for a capture and older imports. */
+  readonly importReason?: string | null;
+  /** When the server received it; later than `capturedAt` for a pin captured offline. */
+  readonly receivedAt?: string;
+  /** Every decided or withdrawn move of this pin, oldest first (ADR-0020). */
+  readonly history?: readonly PlaceChange[];
+}
+
+/**
+ * The lines of a pin's history, oldest first: how it was first set — captured in the field
+ * (offline, when the server received it more than a minute after the capture) or imported, with
+ * the import's reason when one was kept — then every proposed move and what became of it.
+ */
+export type PinHistoryLine =
+  | { readonly kind: "captured"; readonly by: string; readonly at: string; readonly receivedLater: string | null }
+  | { readonly kind: "imported"; readonly by: string; readonly at: string; readonly reason: string | null }
+  | {
+      readonly kind: "change";
+      readonly status: "approved" | "rejected" | "withdrawn";
+      readonly distanceM: number;
+      readonly reason: string;
+      readonly by: string;
+      readonly at: string;
+      readonly decidedBy: string | null;
+      readonly decisionReason: string | null;
+    };
+
+export function pinHistory(place: Place): readonly PinHistoryLine[] {
+  const received = place.receivedAt ?? place.capturedAt;
+  const lag = Date.parse(received) - Date.parse(place.capturedAt);
+  const first: PinHistoryLine =
+    place.source === "import"
+      ? { kind: "imported", by: place.capturedBy.name, at: place.capturedAt, reason: place.importReason ?? null }
+      : { kind: "captured", by: place.capturedBy.name, at: place.capturedAt, receivedLater: Number.isFinite(lag) && lag > 60_000 ? received : null };
+  const changes = (place.history ?? [])
+    .filter((c): c is PlaceChange & { status: "approved" | "rejected" | "withdrawn" } => c.status !== "pending")
+    .map(
+      (c): PinHistoryLine => ({
+        kind: "change",
+        status: c.status,
+        distanceM: c.distanceMovedM,
+        reason: c.reason,
+        by: c.proposedBy.name,
+        at: c.decidedAt ?? c.proposedAt,
+        decidedBy: c.decidedBy?.name ?? null,
+        decisionReason: c.decisionReason ?? null,
+      }),
+    );
+  return [first, ...changes];
 }
 
 export interface Pharmacy {

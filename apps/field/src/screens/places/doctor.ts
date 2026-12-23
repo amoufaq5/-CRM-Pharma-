@@ -10,7 +10,8 @@ import { say } from "../../ui/toast.js";
 import { doctorLabel, doctorLabelHtml, ensureDoctorNames } from "../doctors/directory.js";
 import { t, th } from "./i18n.js";
 import { widerRadius, type Link, type NearbyPharmacy, type Place } from "./model.js";
-import { decideChange, renderPin, savePin } from "./pin.js";
+import { cachedPin, entriesForAccount, queueLink, renderDeviceSection, wireDevice, type PinTarget } from "./offline.js";
+import { decideChange, rememberPin, renderPin, savePin, type PinShown } from "./pin.js";
 import { call, currentPosition, distanceText, failed, mapsLink, needsNetwork, seg, value, wireFill } from "./shared.js";
 
 /**
@@ -38,6 +39,8 @@ interface DoctorScreen {
   radiusKm: number;
   nearbyAt: number | null;
   nearbyFailed: string | null;
+  /** The page could not reach the server (ADR-0020): it shows the device's copy and queues. */
+  offline: boolean;
 }
 
 const doctor: DoctorScreen = {
@@ -54,7 +57,13 @@ const doctor: DoctorScreen = {
   radiusKm: 2,
   nearbyAt: null,
   nearbyFailed: null,
+  offline: false,
 };
+
+/** The place this screen pins: the account's practice, or one doctor's own (`?contact=`). */
+function targetOf(accountId: string, contactId: string | null): PinTarget {
+  return { kind: "account", accountId, ...(contactId !== null ? { contactId } : {}) };
+}
 
 const CACHE_PREFIX = "crm.places.nearby.";
 
@@ -111,6 +120,7 @@ export async function loadDoctor(accountId: string, contactId: string | null = n
   }
   doctor.failed = null;
   doctor.forbidden = false;
+  doctor.offline = false;
   const [place, links] = await Promise.all([
     call<{ place: Place | null }>("GET", `/v1/places/accounts/${seg(accountId)}${contactQuery("?")}`),
     call<{ data: Link[] }>(
@@ -122,6 +132,7 @@ export async function loadDoctor(accountId: string, contactId: string | null = n
   if (!place.ok) {
     doctor.forbidden = place.status === 403 || place.status === 404;
     doctor.failed = place.text;
+    doctor.offline = place.status === null;
     doctor.loaded = false;
     // Offline: the nearby list may still be on the device.
     const cached = cachedNearby(nearbyKey(accountId, contactId));
@@ -134,6 +145,7 @@ export async function loadDoctor(accountId: string, contactId: string | null = n
     return;
   }
   doctor.place = place.body.place;
+  rememberPin(targetOf(accountId, contactId), doctor.place);
   const all = links.ok ? links.body.data : [];
   doctor.links = all.filter((l) => l.validTo === null);
   doctor.history = all.filter((l) => l.validTo !== null);
@@ -176,6 +188,7 @@ export function renderDoctor(accountId: string, now: number, contactId: string |
   if (doctor.accountId !== accountId || doctor.contactId !== contactId) return loadingState();
   if (!doctor.loaded) {
     if (doctor.forbidden) return notice("warn", th("doctorNotCovered"));
+    if (doctor.failed !== null && doctor.offline) return renderOfflineDoctor(accountId, now, contactId);
     if (doctor.failed !== null) {
       const offline = !state.online ? offlineState() : errorState(escapeHtml(doctor.failed), "places-doctor-retry");
       return doctor.nearby !== null ? `${offline}${renderNearby(now)}` : offline;
@@ -187,7 +200,35 @@ export function renderDoctor(accountId: string, now: number, contactId: string |
       ? `<p><strong>${escapeHtml(accountLabel(accountId))}</strong></p>`
       : `<p><strong>${doctorLabelHtml(contactId)}</strong> · ${escapeHtml(accountLabel(accountId))}</p>${notice("note", th("contactPinHelp"))}`;
   const pinHeading = contactId === null ? th("practiceHeading") : th("contactPracticeHeading", { doctor: doctorLabel(contactId) });
-  return `${heading}${renderPin(doctor.place, "doctor-pin", pinHeading)}${renderLinks()}${renderNearby(now)}`;
+  return `${heading}${renderPin(shownPin(), "doctor-pin", pinHeading, now)}${renderDeviceSection(
+    entriesForAccount(accountId, contactId),
+    now,
+  )}${renderLinks()}${renderNearby(now)}`;
+}
+
+/** What the pin card shows and a capture is measured against: the server's pin, or the device's copy. */
+function shownPin(): PinShown {
+  if (!doctor.offline) return { from: "server", place: doctor.place };
+  if (doctor.accountId === null) return { from: "unknown" };
+  const cached = cachedPin(targetOf(doctor.accountId, doctor.contactId));
+  return cached === undefined ? { from: "unknown" } : { from: "device", pin: cached.pin, at: cached.at };
+}
+
+/**
+ * The doctor's page with no signal (ADR-0020): the pin as the device last saw it, the form that
+ * queues a capture, what this device is still holding for the doctor, and the cached nearby list
+ * with "Link" queuing too. Nothing here pretends to be the register as it is now.
+ */
+function renderOfflineDoctor(accountId: string, now: number, contactId: string | null): string {
+  const heading =
+    contactId === null
+      ? `<p><strong>${escapeHtml(accountLabel(accountId))}</strong></p>`
+      : `<p><strong>${doctorLabelHtml(contactId)}</strong> · ${escapeHtml(accountLabel(accountId))}</p>`;
+  const pinHeading = contactId === null ? th("practiceHeading") : th("contactPracticeHeading", { doctor: doctorLabel(contactId) });
+  return `${heading}${notice("warn", th("offlineCapture"))}${renderPin(shownPin(), "doctor-pin", pinHeading, now)}${renderDeviceSection(
+    entriesForAccount(accountId, contactId),
+    now,
+  )}${doctor.nearby !== null ? renderNearby(now) : ""}`;
 }
 
 function renderLinks(): string {
@@ -223,6 +264,11 @@ function renderNearby(now: number): string {
     return section({ heading: th("nearbyHeading"), body: `${why}${searchHere}` });
   }
   const linkedIds = new Set(doctor.links.map((l) => l.pharmacy.id));
+  const queuedIds = new Set(
+    doctor.accountId === null
+      ? []
+      : entriesForAccount(doctor.accountId, doctor.contactId).flatMap((e) => (e.kind === "place_link" && e.state === "pending" ? [e.body.pharmacyId] : [])),
+  );
   const stale = doctor.nearbyAt !== null ? notice("warn", th("nearbyCached", { when: ago(doctor.nearbyAt, now) })) : "";
   const shareForm = `<form id="places-link-form">${field(
     th("shareLabel"),
@@ -242,7 +288,9 @@ function renderNearby(now: number): string {
         ...(p.location !== null ? [mapsLink(p.location.latitude, p.location.longitude)] : []),
         linked
           ? `<span class="meta">${th("linked")}</span>`
-          : button({ label: th("link"), data: { placesLink: p.id }, disabled: !state.online }),
+          : queuedIds.has(p.id)
+            ? `<span class="meta">${th("linkQueued")}</span>`
+            : button({ label: th("link"), data: { placesLink: p.id } }),
       ),
     });
   });
@@ -259,16 +307,11 @@ function renderNearby(now: number): string {
 
 export function wireDoctor(accountId: string, root: HTMLElement, contactId: string | null = null): void {
   wireFill(root);
+  wireDevice(root);
   const reload = (): Promise<void> => loadDoctor(accountId, contactId);
   root.querySelector("#places-doctor-retry")?.addEventListener("click", () => void reload());
   root.querySelector("#doctor-pin-save")?.addEventListener("click", () => {
-    void savePin(
-      "doctor-pin",
-      `/v1/places/accounts/${seg(accountId)}/location`,
-      doctor.place !== null,
-      reload,
-      contactId === null ? {} : { contactId },
-    );
+    void savePin("doctor-pin", `/v1/places/accounts/${seg(accountId)}/location`, shownPin(), targetOf(accountId, contactId), reload);
   });
   for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-places-withdraw]")) {
     b.addEventListener("click", () => void decideChange(b.dataset["placesWithdraw"] ?? "", "withdraw", "", reload));
@@ -304,17 +347,37 @@ export async function link(
   reload: () => Promise<void> = () => loadDoctor(accountId),
   contactId: string | null = null,
 ): Promise<void> {
-  if (needsNetwork()) return;
   const share = value("places-link-share");
   const note = value("places-link-note");
+  const id = mintId();
+  const sharePct = share !== "" && Number.isFinite(Number(share)) ? Number(share) : undefined;
+  const queueIt = async (): Promise<void> => {
+    await queueLink({
+      id,
+      accountId,
+      contactId,
+      pharmacyId,
+      ...(sharePct !== undefined ? { sharePct } : {}),
+      ...(note !== "" ? { note } : {}),
+    });
+  };
+  // With no signal the link is queued and decided when it arrives (ADR-0020).
+  if (!state.online) {
+    await queueIt();
+    return;
+  }
   const answer = await call("POST", `/v1/accounts/${seg(accountId)}/pharmacy-links`, {
-    id: mintId(),
+    id,
     pharmacyId,
     ...(contactId !== null ? { contactId } : {}),
-    ...(share !== "" && Number.isFinite(Number(share)) ? { sharePct: Number(share) } : {}),
+    ...(sharePct !== undefined ? { sharePct } : {}),
     ...(note !== "" ? { note } : {}),
   });
   if (!answer.ok) {
+    if (answer.status === null) {
+      await queueIt();
+      return;
+    }
     failed(answer);
     return;
   }
@@ -340,4 +403,5 @@ export function resetDoctorForTest(): void {
   doctor.contactId = null;
   doctor.loaded = false;
   doctor.nearby = null;
+  doctor.offline = false;
 }

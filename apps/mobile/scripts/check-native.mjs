@@ -6,7 +6,8 @@
  * intent filter and the iOS URL type that bring the identity provider's redirect back to the app.
  * Changing one and not the others produces an app that opens the system browser to sign in and
  * never comes back. This reads all of them from disk and fails if they disagree, and checks the
- * permissions the camera and push need are declared.
+ * permissions the camera, push and the position (a visit's check-in, a pin — docs/ADR-0020) need
+ * are declared.
  *
  *   node scripts/check-native.mjs      exits 1 and names every disagreement
  */
@@ -46,14 +47,14 @@ export function nativeProblems(files) {
     problems.push("AndroidManifest.xml has no intent filter for the custom URL scheme (the sign-in redirect)");
   }
   if (!/android\.intent\.category\.BROWSABLE/.test(manifest)) problems.push("the intent filter is not BROWSABLE");
-  for (const permission of ["CAMERA", "POST_NOTIFICATIONS", "INTERNET"]) {
+  for (const permission of ["CAMERA", "POST_NOTIFICATIONS", "INTERNET", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]) {
     if (!manifest.includes(`android.permission.${permission}`)) problems.push(`AndroidManifest.xml lacks ${permission}`);
   }
 
   const plist = get("ios/App/App/Info.plist");
   const schemes = /<key>CFBundleURLSchemes<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(plist)?.[1] ?? "";
   if (!schemes.includes(`<string>${APP_ID}</string>`)) problems.push(`Info.plist CFBundleURLSchemes does not list ${APP_ID}`);
-  for (const key of ["NSCameraUsageDescription", "NSPhotoLibraryUsageDescription"]) {
+  for (const key of ["NSCameraUsageDescription", "NSPhotoLibraryUsageDescription", "NSLocationWhenInUseUsageDescription"]) {
     if (!plist.includes(`<key>${key}</key>`)) problems.push(`Info.plist lacks ${key}`);
   }
   return problems;

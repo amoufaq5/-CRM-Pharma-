@@ -193,17 +193,25 @@ stale copy.
 
 ## Open
 
-- **Offline capture.** Pins, pharmacies and links are not queued in the outbox; a rep in a
+- ~~**Offline capture.** Pins, pharmacies and links are not queued in the outbox; a rep in a
   basement clinic with no signal pins the practice on the next visit. Adding them as outbox kinds
-  would need the server to decide the same rules against a batch.
-- **The native shell** (`apps/mobile`) declares no location permission of its own beyond what the
-  visit check-in already uses; "Use my position" on Android relies on the same grant.
-- **A pharmacy's territory** is set by an administrator through the API or the import; the
-  screens do not offer it, nor correcting a pharmacy's facts (`PATCH /v1/admin/pharmacies/:id`).
+  would need the server to decide the same rules against a batch.~~ Closed by ADR-0020: three
+  outbox kinds and `POST /v1/sync/places`, each item decided against the register as it is when it
+  arrives; a pin somebody set meanwhile wins, and the queued one is refused with that reason.
+- ~~**The native shell** (`apps/mobile`) declares no location permission of its own beyond what the
+  visit check-in already uses; "Use my position" on Android relies on the same grant.~~ Closed by
+  ADR-0020: it declared none at all, for the check-in either; the Android manifest and the iOS
+  `Info.plist` (with English and Arabic prompts) now declare it, and `check-native` checks it.
+- ~~**A pharmacy's territory** is set by an administrator through the API or the import; the
+  screens do not offer it, nor correcting a pharmacy's facts (`PATCH /v1/admin/pharmacies/:id`).~~
+  Closed by ADR-0020: `#/places/pharmacies/:id/admin` corrects the facts, closes the pharmacy and
+  sets its territory with a reason, listing every assignment with its reason and who made it.
 - ~~**A contact-specific practice pin** is served by the API (`?contact=`, `contactId`) and not by
   the screens, which pin the account.~~ Closed by ADR-0017: a doctor's page opens their own pin
   (`#/places/accounts/:id?contact=`), with its links and nearby pharmacies.
-- **The reason on a practice-location import** is required and checked but not stored; each pin it
-  writes records the importing administrator and `source = import`.
+- ~~**The reason on a practice-location import** is required and checked but not stored; each pin it
+  writes records the importing administrator and `source = import`.~~ Closed by ADR-0020:
+  `crm.place_location.import_reason` (0200), required on an imported pin and fixed once written,
+  shown in the pin's history.
 - **Retention of a verdict** follows the open decision for `crm.visit` (registered `undecided`).
 - **The antimeridian** is not wrapped by the nearby search.

@@ -1203,14 +1203,14 @@ const PROBES: Readonly<Record<string, Probe>> = {
   },
   place_location_pharmacy_id_fkey: {
     what: "a pin for another tenant's pharmacy",
-    sql: `INSERT INTO crm.place_location (tenant_id, place_kind, pharmacy_id, latitude, longitude, source, captured_by)
-          VALUES ($1, 'pharmacy', $2, 30.0, 31.0, 'import', $3)`,
+    sql: `INSERT INTO crm.place_location (tenant_id, place_kind, pharmacy_id, latitude, longitude, source, captured_by, import_reason)
+          VALUES ($1, 'pharmacy', $2, 30.0, 31.0, 'import', $3, 'the fixture register import, by hand')`,
     params: [TENANT_FK_B, A.pharm, B.rep1],
   },
   place_location_captured_by_fkey: {
     what: "a pin captured by another tenant's rep",
-    sql: `INSERT INTO crm.place_location (tenant_id, place_kind, erp_account_id, latitude, longitude, source, captured_by)
-          VALUES ($1, 'account', 'acct-fk-probe', 30.0, 31.0, 'import', $2)`,
+    sql: `INSERT INTO crm.place_location (tenant_id, place_kind, erp_account_id, latitude, longitude, source, captured_by, import_reason)
+          VALUES ($1, 'account', 'acct-fk-probe', 30.0, 31.0, 'import', $2, 'the fixture register import, by hand')`,
     params: [TENANT_FK_B, A.rep1],
   },
   place_location_change_place_location_id_fkey: {
@@ -1692,8 +1692,8 @@ describe("a cross-tenant reference is refused by the database", () => {
         [f.pharm, tenant, f.rep1],
       );
       await tx.query(
-        `INSERT INTO crm.place_location (id, tenant_id, place_kind, pharmacy_id, latitude, longitude, source, captured_by)
-         VALUES ($1, $2, 'pharmacy', $3, 30.05, 31.25, 'import', $4)`,
+        `INSERT INTO crm.place_location (id, tenant_id, place_kind, pharmacy_id, latitude, longitude, source, captured_by, import_reason)
+         VALUES ($1, $2, 'pharmacy', $3, 30.05, 31.25, 'import', $4, 'the fixture register import, by hand')`,
         [f.place, tenant, f.pharm, f.rep1],
       );
 

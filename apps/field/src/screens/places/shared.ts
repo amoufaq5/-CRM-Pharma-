@@ -12,10 +12,12 @@ import { distanceParts, mapsUrl } from "./model.js";
  * What every screen of the places area shares: one call to the server, a position from the
  * device, and the way a distance and a map link are written.
  *
- * The places screens read from the server and write to it directly — they do not queue in the
- * outbox. A pin, a pharmacy and a link are decided against the register as it is NOW (is the
- * practice already pinned, is this pharmacy a duplicate of one somebody else added this
- * morning), which a queued write would decide against a stale copy. So a write needs a
+ * The places screens write to the server directly when there is a connection. Without one (or
+ * when a send fails on the network), a pin, a new pharmacy and a doctor-to-pharmacy link are
+ * queued in the outbox instead (offline.ts, docs/ADR-0020), carrying what the device showed at
+ * the time, and the server decides each against the register as it is when it arrives: a pin
+ * somebody else set meanwhile wins and the queued one is refused with that reason, shown on the
+ * device. Every other write here (deciding a move, an administrator's changes) needs a
  * connection and says so; reading a doctor's nearby list is cached for offline (doctor.ts).
  */
 

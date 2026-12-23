@@ -46,4 +46,11 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Android 13+ asks before showing notifications. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- A visit's check-in and "Use my position" for a pin read navigator.geolocation in the web
+         view; Capacitor's web view asks for these at that moment, and refuses the page silently
+         when they are not declared (docs/ADR-0020). Fine for a pin's few metres, coarse as the
+         fallback a rep can choose; neither is used in the background. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 </manifest>

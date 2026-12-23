@@ -61,6 +61,29 @@ describe("the native projects", () => {
     expect(problems.some((p: string) => p.includes("android applicationId"))).toBe(true);
     expect(problems.some((p: string) => p.includes("NSCameraUsageDescription"))).toBe(true);
   });
+
+  it("names a missing location permission on either platform (docs/ADR-0020)", async () => {
+    const files = await readNativeFiles(root);
+    const broken = {
+      ...files,
+      "android/app/src/main/AndroidManifest.xml": files["android/app/src/main/AndroidManifest.xml"].replace(
+        '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
+        "",
+      ),
+      "ios/App/App/Info.plist": files["ios/App/App/Info.plist"].replace("<key>NSLocationWhenInUseUsageDescription</key>", ""),
+    };
+    const problems = nativeProblems(broken);
+    expect(problems.some((p: string) => p.includes("ACCESS_FINE_LOCATION"))).toBe(true);
+    expect(problems.some((p: string) => p.includes("NSLocationWhenInUseUsageDescription"))).toBe(true);
+  });
+
+  it("asks for the position in Arabic as well as English", async () => {
+    const { readFile } = await import("node:fs/promises");
+    for (const lang of ["en", "ar"]) {
+      const strings = await readFile(`${root}/ios/App/App/${lang}.lproj/InfoPlist.strings`, "utf8");
+      expect(strings).toContain('"NSLocationWhenInUseUsageDescription"');
+    }
+  });
 });
 
 describe("the brand mark", () => {

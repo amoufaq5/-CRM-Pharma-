@@ -60,7 +60,9 @@ cd apps/mobile/android
 
 This was built here: `assembleDebug` produced a 12 MB debug APK (`com.crossengin.crm`, target SDK
 37, permissions INTERNET, CAMERA, POST_NOTIFICATIONS, the push receiver's), with the sign-in intent
-filter and the launcher icons in place.
+filter and the launcher icons in place. The location permissions (ACCESS_COARSE_LOCATION,
+ACCESS_FINE_LOCATION, and `NSLocationWhenInUseUsageDescription` on iOS) were added afterwards for a
+visit's check-in and "Use my position" (docs/ADR-0020); that APK predates them.
 
 For a release build, create an upload keystore **outside the repository**
 (`keytool -genkeypair -v -keystore crm-upload.jks -keyalg RSA -keysize 4096 -validity 10000 -alias crm`)
@@ -78,7 +80,7 @@ pnpm -C apps/mobile exec cap open ios     # opens ios/App/App.xcodeproj
 
 In Xcode: set the Team under *Signing & Capabilities*, add the **Push Notifications** capability
 and **Background Modes → Remote notifications**, then build. Add `ar.lproj/InfoPlist.strings` and
-`en.lproj/InfoPlist.strings` (already in `ios/App/App/`) to the App target so the camera prompt is
+`en.lproj/InfoPlist.strings` (already in `ios/App/App/`) to the App target so the camera and location prompts are
 shown in Arabic to an Arabic-speaking rep — drag them into the project navigator with *Copy items if
 needed* off.
 

@@ -15,6 +15,7 @@ import type {
 import { SYNC_BATCH_MAX } from "./api.js";
 import type { PresentationBody } from "./content.js";
 import type { ExpenseBody, ExpenseReceiptBody } from "./expenses.js";
+import type { PlaceLinkBody, PlacePharmacyBody, PlacePinBody } from "./places.js";
 import { classifyRowOutcome, type Disposition, type RowOutcome } from "./outcome.js";
 
 /**
@@ -77,6 +78,12 @@ export const OUTBOX_KINDS = [
   // What approved material a rep showed at a visit (docs/ADR-0014). Waits for its visit only
   // when the visit is itself still queued here; nothing waits for it.
   "presentation",
+  // Places captured offline (docs/ADR-0020): a pharmacy found in the field, then pins, then
+  // links. A pin on a pharmacy queued here waits for it, and so does a link to it; the server
+  // decides each against the register as it is when it arrives.
+  "place_pharmacy",
+  "place_pin",
+  "place_link",
 ] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 
@@ -332,7 +339,35 @@ export interface PresentationEntry extends OutboxEntryBase {
   readonly body: PresentationBody;
 }
 
+/**
+ * A pharmacy a rep found in the field, queued with no signal (docs/ADR-0020). Nothing it needs is
+ * on this device: the duplicate rules are decided by the server against the register as it is
+ * when it arrives, and a refusal names the pharmacy that was already there.
+ */
+export interface PlacePharmacyEntry extends OutboxEntryBase {
+  readonly kind: "place_pharmacy";
+  readonly body: PlacePharmacyBody;
+}
+
+/**
+ * A practice or pharmacy pinned (or a move proposed) with no signal. Waits for its pharmacy when
+ * the pharmacy is itself still queued here.
+ */
+export interface PlacePinEntry extends OutboxEntryBase {
+  readonly kind: "place_pin";
+  readonly body: PlacePinBody;
+}
+
+/** A doctor linked to a pharmacy with no signal. Waits for the pharmacy when it is still queued here. */
+export interface PlaceLinkEntry extends OutboxEntryBase {
+  readonly kind: "place_link";
+  readonly body: PlaceLinkBody;
+}
+
 export type OutboxEntry =
+  | PlacePharmacyEntry
+  | PlacePinEntry
+  | PlaceLinkEntry
   | PresentationEntry
   | VisitEntry
   | IssueConfirmationEntry
@@ -402,6 +437,9 @@ export function enqueue(
 type OutboxEntryStatus = Pick<OutboxEntryBase, "state" | "attempts" | "nextAttemptAt" | "queuedAt">;
 
 export type NewOutboxEntry =
+  | Omit<PlacePharmacyEntry, keyof OutboxEntryStatus>
+  | Omit<PlacePinEntry, keyof OutboxEntryStatus>
+  | Omit<PlaceLinkEntry, keyof OutboxEntryStatus>
   | Omit<PresentationEntry, keyof OutboxEntryStatus>
   | Omit<VisitEntry, keyof OutboxEntryStatus>
   | Omit<IssueConfirmationEntry, keyof OutboxEntryStatus>
@@ -446,6 +484,65 @@ export function enqueuePresentation(
   return enqueue(
     entries,
     { id: body.id, kind: "presentation", body, createdBy: opts.createdBy, ...(visitQueued ? { dependsOn: [body.visitId] } : {}) },
+    now,
+  );
+}
+
+/** The pharmacy a place item depends on when that pharmacy is still unsent on this device. */
+function pharmacyDependency(entries: readonly OutboxEntry[], pharmacyId: string | undefined): { dependsOn?: readonly string[] } {
+  if (pharmacyId === undefined) return {};
+  return entries.some((e) => e.kind === "place_pharmacy" && e.id === pharmacyId) ? { dependsOn: [pharmacyId] } : {};
+}
+
+/** Queue a pharmacy found in the field (docs/ADR-0020). Re-queuing the same id replaces it. */
+export function enqueuePlacePharmacy(
+  entries: readonly OutboxEntry[],
+  body: PlacePharmacyBody,
+  now: number,
+  opts: Attribution,
+): readonly OutboxEntry[] {
+  return enqueue(entries, { id: body.id, kind: "place_pharmacy", body, createdBy: opts.createdBy }, now);
+}
+
+/**
+ * Queue a pin, or a proposed move, captured with no signal. One slot per PLACE: pinning the same
+ * practice twice before the signal returns replaces the first capture rather than sending two
+ * pins of one place, the second of which could only ever be refused as "pinned meanwhile".
+ */
+export function enqueuePlacePin(
+  entries: readonly OutboxEntry[],
+  body: PlacePinBody,
+  now: number,
+  opts: Attribution,
+): readonly OutboxEntry[] {
+  const sameTarget = (e: OutboxEntry): boolean =>
+    e.kind === "place_pin" && e.id !== body.id && placeTargetKey(e.body) === placeTargetKey(body);
+  const withoutEarlier = entries.filter((e) => !(sameTarget(e) && e.state === "pending"));
+  const pharmacyId = body.target.kind === "pharmacy" ? body.target.pharmacyId : undefined;
+  return enqueue(
+    withoutEarlier,
+    { id: body.id, kind: "place_pin", body, createdBy: opts.createdBy, ...pharmacyDependency(withoutEarlier, pharmacyId) },
+    now,
+  );
+}
+
+/** One text key per place, the server's `place_key`: an account (and contact) or a pharmacy. */
+export function placeTargetKey(body: PlacePinBody): string {
+  return body.target.kind === "account"
+    ? `account:${body.target.accountId}:${body.target.contactId ?? ""}`
+    : `pharmacy:${body.target.pharmacyId}`;
+}
+
+/** Queue a doctor ↔ pharmacy link recorded with no signal. Waits for a pharmacy still queued here. */
+export function enqueuePlaceLink(
+  entries: readonly OutboxEntry[],
+  body: PlaceLinkBody,
+  now: number,
+  opts: Attribution,
+): readonly OutboxEntry[] {
+  return enqueue(
+    entries,
+    { id: body.id, kind: "place_link", body, createdBy: opts.createdBy, ...pharmacyDependency(entries, body.pharmacyId) },
     now,
   );
 }

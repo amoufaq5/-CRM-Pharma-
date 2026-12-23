@@ -103,6 +103,12 @@ export interface PlaceView {
   readonly capturedAt: string;
   readonly moved: boolean;
   readonly pendingChange: PlaceChangeView | null;
+  /** Why the import that wrote this pin was run (0200); null for a field capture and older imports. */
+  readonly importReason: string | null;
+  /** When the server received it; later than `capturedAt` for a pin captured offline (ADR-0020). */
+  readonly receivedAt: string;
+  /** Every proposed move of this pin that has been decided or withdrawn, oldest first. */
+  readonly history: readonly PlaceChangeView[];
 }
 
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
@@ -166,13 +172,15 @@ interface PlaceRow {
   captured_by: string;
   captured_by_name: string;
   captured_at: Date;
+  created_at: Date;
   last_change_id: string | null;
+  import_reason: string | null;
 }
 
 const PLACE_SELECT = `
   SELECT pl.id, pl.place_kind, pl.erp_account_id, pl.erp_contact_id, pl.pharmacy_id, pl.latitude, pl.longitude,
          pl.accuracy_m, pl.address, pl.source, pl.captured_by, rp.display_name AS captured_by_name,
-         pl.captured_at, pl.last_change_id
+         pl.captured_at, pl.created_at, pl.last_change_id, pl.import_reason
     FROM crm.place_location pl
     JOIN crm.rep_profile rp ON rp.tenant_id = pl.tenant_id AND rp.id = pl.captured_by`;
 
@@ -187,6 +195,10 @@ async function placeRow(tx: PoolClient, key: PlaceKey): Promise<PlaceRow | null>
 
 async function viewOf(tx: PoolClient, r: PlaceRow): Promise<PlaceView> {
   const pending = await tx.query<ChangeRow>(`${CHANGE_SELECT} WHERE c.place_location_id = $1 AND c.status = 'pending'`, [r.id]);
+  const decided = await tx.query<ChangeRow>(
+    `${CHANGE_SELECT} WHERE c.place_location_id = $1 AND c.status <> 'pending' ORDER BY c.proposed_at, c.id`,
+    [r.id],
+  );
   return {
     id: r.id,
     kind: r.place_kind,
@@ -202,6 +214,9 @@ async function viewOf(tx: PoolClient, r: PlaceRow): Promise<PlaceView> {
     capturedAt: iso(r.captured_at) ?? "",
     moved: r.last_change_id !== null,
     pendingChange: pending.rows[0] === undefined ? null : changeOf(pending.rows[0]),
+    importReason: r.import_reason,
+    receivedAt: iso(r.created_at) ?? "",
+    history: decided.rows.map(changeOf),
   };
 }
 
@@ -377,6 +392,8 @@ export interface PharmacyInput {
   readonly location?: LocationInput | undefined;
   /** "I have seen the near namesake you found and this is a different pharmacy." */
   readonly confirmDistinct?: boolean | undefined;
+  /** When the device captured it, for a pharmacy queued offline (ADR-0020); dates its pin. */
+  readonly capturedAt?: string | undefined;
 }
 
 async function nearNamesake(
@@ -461,7 +478,9 @@ export async function addPharmacy(
     ),
   );
   if (input.location !== undefined) {
-    await insertPlace(tx, p, { kind: "pharmacy", pharmacyId: input.id }, input.location, "field_capture");
+    await insertPlace(tx, p, { kind: "pharmacy", pharmacyId: input.id }, input.location, "field_capture", {
+      capturedAt: input.capturedAt,
+    });
   }
   return { created: true, pharmacy: await getPharmacy(tx, p, input.id) };
 }
@@ -574,18 +593,31 @@ async function requirePinnable(tx: PoolClient, p: Principal, key: PlaceKey): Pro
   if (ph.status === "rejected" || ph.status === "closed") throw conflict(`this pharmacy is ${ph.status}`);
 }
 
+/**
+ * How a pin came to be written, beyond the place and the point: the id the device minted for it
+ * (a pin queued offline, ADR-0020), when the device captured it, and why an import ran (0200).
+ */
+interface PinOrigin {
+  readonly id?: string | undefined;
+  readonly capturedAt?: string | undefined;
+  readonly importReason?: string | undefined;
+}
+
 async function insertPlace(
   tx: PoolClient,
   p: Principal,
   key: PlaceKey,
   at: LocationInput,
   source: "field_capture" | "import",
+  origin: PinOrigin = {},
 ): Promise<boolean> {
   const { rowCount } = await translated(() =>
     tx.query(
       `INSERT INTO crm.place_location
-         (tenant_id, place_kind, erp_account_id, erp_contact_id, pharmacy_id, latitude, longitude, accuracy_m, address, source, captured_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         (id, tenant_id, place_kind, erp_account_id, erp_contact_id, pharmacy_id, latitude, longitude, accuracy_m, address,
+          source, captured_by, captured_at, import_reason)
+       VALUES (COALESCE($12::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+               LEAST(COALESCE($13::timestamptz, now()), now()), $14)
        ON CONFLICT (tenant_id, place_key) DO NOTHING`,
       [
         p.tenantId,
@@ -599,6 +631,9 @@ async function insertPlace(
         at.address ?? null,
         source,
         p.repProfileId,
+        origin.id ?? null,
+        origin.capturedAt ?? null,
+        origin.importReason ?? null,
       ],
     ),
   );
@@ -1326,6 +1361,7 @@ export async function importAccountLocations(
   tx: PoolClient,
   p: Principal,
   rows: ReadonlyArray<Readonly<Record<string, string>>>,
+  reason: string,
 ): Promise<readonly ImportRowResult[]> {
   const out: ImportRowResult[] = [];
   for (const [n, r] of rows.entries()) {
@@ -1350,7 +1386,7 @@ export async function importAccountLocations(
     const key: PlaceKey = { kind: "account", accountId, contactId: contactId === "" ? null : contactId };
     const address = r["address"] !== undefined && r["address"] !== "" ? r["address"].slice(0, 400) : undefined;
     const at: LocationInput = { latitude: lat, longitude: lng, ...(address !== undefined ? { address } : {}) };
-    if (await insertPlace(tx, p, key, at, "import")) {
+    if (await insertPlace(tx, p, key, at, "import", { importReason: reason })) {
       const pl = await placeRow(tx, key);
       out.push({ row, outcome: "pinned", id: pl?.id });
       continue;
@@ -1374,6 +1410,7 @@ export async function importPharmacies(
   p: Principal,
   rows: ReadonlyArray<Readonly<Record<string, string>>>,
   validFrom: string,
+  reason: string,
 ): Promise<readonly ImportRowResult[]> {
   const out: ImportRowResult[] = [];
   const territories = new Map(
@@ -1409,7 +1446,7 @@ export async function importPharmacies(
       const same = await tx.query<{ id: string }>("SELECT id FROM crm.pharmacy WHERE licence_number = $1", [licence]);
       if (same.rows[0] !== undefined) {
         const id = same.rows[0].id;
-        const pinned = at !== null && (await insertPlace(tx, p, { kind: "pharmacy", pharmacyId: id }, at, "import"));
+        const pinned = at !== null && (await insertPlace(tx, p, { kind: "pharmacy", pharmacyId: id }, at, "import", { importReason: reason }));
         out.push({ row, outcome: pinned ? "matched_pinned" : "matched", id });
         continue;
       }
@@ -1449,7 +1486,7 @@ export async function importPharmacies(
           [id, p.tenantId, name, licence === "" ? null : licence, opt("chain", 120), phone, opt("address", 400), opt("city", 120), erpAccount, p.repProfileId],
         ),
       );
-      if (at !== null) await insertPlace(tx, p, { kind: "pharmacy", pharmacyId: id }, at, "import");
+      if (at !== null) await insertPlace(tx, p, { kind: "pharmacy", pharmacyId: id }, at, "import", { importReason: reason });
       if (territoryId !== null) {
         await tx.query(
           "INSERT INTO crm.pharmacy_assignment (tenant_id, pharmacy_id, territory_id, valid_from) VALUES ($1, $2, $3, $4)",
@@ -1464,4 +1501,260 @@ export async function importPharmacies(
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Places captured offline (docs/ADR-0020)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A pin, a pharmacy or a prescriber link a rep recorded with no signal, sent later in a batch.
+ *
+ * THE RULE: AN ITEM IS DECIDED AGAINST THE REGISTER AS IT IS WHEN IT ARRIVES, by the same rules a
+ * live write meets, and what changed on the server meanwhile wins. The device cannot know what
+ * happened while it was in a basement, so it says what it SAW — `seen` is the pin it showed the
+ * rep, or null when it showed none — and the server compares that with the pin as it is now:
+ *
+ * - A first pin (`seen: null`) on a place that is still unpinned is set, dated when the device
+ *   captured it. One somebody else pinned meanwhile is REFUSED, naming who and how far apart the
+ *   two points are: their pin stands, and a rep who thinks it wrong proposes a move from the
+ *   place's screen, with a reason, like anybody else. Turning the rep's capture into a proposal
+ *   by itself would file a proposal the rep never wrote a reason for.
+ * - A proposed move (`seen` set, with a reason) against the pin the rep saw becomes the proposal;
+ *   against a pin that moved meanwhile it is refused, because the reason was written about a
+ *   point that is no longer there.
+ * - The same point as the pin already has is accepted as `already_there`: the fact the rep
+ *   recorded is true, and nothing is written.
+ * - A pharmacy meets the licence rule and the namesake-within-75-m rule against the register as
+ *   it is now; a duplicate is refused naming the pharmacy that is already there.
+ * - A link meets the coverage rule on the date it was captured and today; a link somebody else
+ *   recorded meanwhile for the same doctor and pharmacy is accepted as `already_linked`.
+ *
+ * IDEMPOTENT PER ITEM. Every row an item writes is written under the id the device minted for it
+ * — the pin, the proposal, the pharmacy, the link — so a batch replayed after a lost reply finds
+ * them and answers the outcome it answered the first time. An id already used for a different
+ * record is refused.
+ */
+export type PlaceSyncItem =
+  | {
+      readonly kind: "pin";
+      readonly id: string;
+      readonly target: PlaceKey;
+      readonly at: LocationInput;
+      readonly capturedAt: string;
+      readonly seen: { readonly latitude: number; readonly longitude: number } | null;
+      readonly reason?: string | undefined;
+    }
+  | ({ readonly kind: "pharmacy" } & PharmacyInput & { readonly capturedAt: string })
+  | {
+      readonly kind: "link";
+      readonly id: string;
+      readonly accountId: string;
+      readonly contactId: string | null;
+      readonly pharmacyId: string;
+      readonly sharePct?: number | undefined;
+      readonly note?: string | undefined;
+      readonly validFrom: string;
+      readonly capturedAt: string;
+    };
+
+export type PlaceSyncOutcome =
+  | "set"
+  | "proposed"
+  | "already_there"
+  | "added"
+  | "replayed"
+  | "linked"
+  | "already_linked";
+
+const samePoint = (
+  a: { readonly latitude: string | number; readonly longitude: string | number },
+  b: { readonly latitude: number; readonly longitude: number },
+): boolean =>
+  Number(Number(a.latitude).toFixed(6)) === Number(b.latitude.toFixed(6)) &&
+  Number(Number(a.longitude).toFixed(6)) === Number(b.longitude.toFixed(6));
+
+async function metresBetween(tx: PoolClient, a: { latitude: string | number; longitude: string | number }, b: LocationInput): Promise<number> {
+  const { rows } = await tx.query<{ d: string }>("SELECT crm.distance_m($1::numeric, $2::numeric, $3::numeric, $4::numeric) AS d", [
+    a.latitude,
+    a.longitude,
+    b.latitude,
+    b.longitude,
+  ]);
+  return Math.round(Number(rows[0]?.d ?? 0));
+}
+
+const day = (v: Date): string => v.toISOString().slice(0, 10);
+
+async function replayPin(tx: PoolClient, p: Principal, item: Extract<PlaceSyncItem, { kind: "pin" }>): Promise<PlaceSyncOutcome> {
+  const key = item.target;
+  // A replay: the pin or the proposal this item wrote the first time.
+  const asPin = await tx.query<{ place_key: string }>("SELECT place_key FROM crm.place_location WHERE id = $1", [item.id]);
+  if (asPin.rows[0] !== undefined) {
+    if (asPin.rows[0].place_key === keyOf(key)) return "set";
+    throw conflict("that id is already used for a different record");
+  }
+  const asChange = await tx.query<{ place_key: string; proposed_by: string }>(
+    `SELECT pl.place_key, c.proposed_by FROM crm.place_location_change c
+       JOIN crm.place_location pl ON pl.tenant_id = c.tenant_id AND pl.id = c.place_location_id
+      WHERE c.id = $1`,
+    [item.id],
+  );
+  if (asChange.rows[0] !== undefined) {
+    if (asChange.rows[0].place_key === keyOf(key) && asChange.rows[0].proposed_by === p.repProfileId) return "proposed";
+    throw conflict("that id is already used for a different record");
+  }
+
+  await requirePinnable(tx, p, key);
+  let current = await placeRow(tx, key);
+  if (current === null) {
+    if (await insertPlace(tx, p, key, item.at, "field_capture", { id: item.id, capturedAt: item.capturedAt })) return "set";
+    current = await placeRow(tx, key);
+    if (current === null) throw new Error("a place conflict with no place");
+  }
+  if (samePoint(current, item.at)) return "already_there";
+
+  if (item.seen === null) {
+    const apart = await metresBetween(tx, current, item.at);
+    const who =
+      current.last_change_id === null
+        ? `${current.captured_by_name} pinned it on ${day(current.captured_at)}`
+        : "its pin was moved by an approved proposal";
+    throw conflict(
+      `while this waited on your device, ${who}, ${String(apart)} m from the point you captured — their pin stands; open the place and propose a move, with a reason, if it is wrong`,
+    );
+  }
+  if (!samePoint(current, item.seen)) {
+    const apart = await metresBetween(tx, current, { latitude: item.seen.latitude, longitude: item.seen.longitude });
+    throw conflict(
+      `the pin was moved after you proposed this — it is now ${String(apart)} m from where you saw it, so your reason was about a point that is no longer there; look at it again and propose afresh if it is still wrong`,
+    );
+  }
+  if (item.reason === undefined || item.reason.trim().length < 10) {
+    throw validationFailed("this place is pinned already; moving it needs a reason a manager will read", {
+      reason: "at least 10 characters",
+    });
+  }
+  await translated(() =>
+    tx.query(
+      `INSERT INTO crm.place_location_change
+         (id, tenant_id, place_location_id, latitude, longitude, accuracy_m, address, distance_moved_m, reason, proposed_by)
+       VALUES ($11, $1, $2, $3, $4, $5, $6, crm.distance_m($7::numeric, $8::numeric, $3::numeric, $4::numeric), $9, $10)`,
+      [
+        p.tenantId,
+        current.id,
+        item.at.latitude,
+        item.at.longitude,
+        item.at.accuracyM ?? null,
+        item.at.address ?? current.address,
+        current.latitude,
+        current.longitude,
+        item.reason,
+        p.repProfileId,
+        item.id,
+      ],
+    ),
+  );
+  return "proposed";
+}
+
+async function replayLink(tx: PoolClient, p: Principal, item: Extract<PlaceSyncItem, { kind: "link" }>): Promise<PlaceSyncOutcome> {
+  try {
+    await tx.query("SAVEPOINT place_sync_link");
+    const result = await addLink(tx, p, item);
+    await tx.query("RELEASE SAVEPOINT place_sync_link");
+    return result.created ? "linked" : "replayed";
+  } catch (err) {
+    await tx.query("ROLLBACK TO SAVEPOINT place_sync_link");
+    if (!(err instanceof ApiError) || !/overlapping period/.test(err.detail ?? err.message)) throw err;
+    // Somebody recorded the same doctor and pharmacy while this waited: the fact stands.
+    const { rows } = await tx.query(
+      `SELECT 1 FROM crm.prescriber_pharmacy_link
+        WHERE erp_account_id = $1 AND erp_contact_id IS NOT DISTINCT FROM $2 AND pharmacy_id = $3
+          AND (valid_to IS NULL OR valid_to > $4::date)`,
+      [item.accountId, item.contactId, item.pharmacyId, item.validFrom],
+    );
+    if (rows.length > 0) return "already_linked";
+    throw err;
+  }
+}
+
+/** One queued item, decided now. The caller runs each in its own transaction, in batch order. */
+export async function replayPlaceItem(tx: PoolClient, p: Principal, item: PlaceSyncItem): Promise<PlaceSyncOutcome> {
+  switch (item.kind) {
+    case "pin":
+      return replayPin(tx, p, item);
+    case "pharmacy": {
+      const result = await addPharmacy(tx, p, item);
+      return result.created ? "added" : "replayed";
+    }
+    case "link":
+      return replayLink(tx, p, item);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A pharmacy's territory, for the administration screen (docs/ADR-0020)
+// ---------------------------------------------------------------------------------------------
+
+export interface PharmacyTerritoryView {
+  readonly territories: ReadonlyArray<{ readonly id: string; readonly code: string; readonly name: string }>;
+  readonly assignments: ReadonlyArray<{
+    readonly id: string;
+    readonly territoryId: string;
+    readonly territoryCode: string;
+    readonly territoryName: string;
+    readonly validFrom: string;
+    readonly validTo: string | null;
+    readonly reason: string | null;
+    readonly changedBy: string | null;
+  }>;
+}
+
+/**
+ * The territories an administrator can choose from, and the pharmacy's assignments, newest first,
+ * each with the reason it was made (0061's record of the change).
+ */
+export async function pharmacyTerritory(tx: PoolClient, p: Principal, id: string): Promise<PharmacyTerritoryView> {
+  await getPharmacy(tx, p, id);
+  const territories = await tx.query<{ id: string; code: string; name: string }>(
+    "SELECT id, code, name FROM crm.territory WHERE status = 'active' ORDER BY code",
+  );
+  const assignments = await tx.query<{
+    id: string;
+    territory_id: string;
+    code: string;
+    name: string;
+    valid_from: string;
+    valid_to: string | null;
+    reason: string | null;
+    changed_by: string | null;
+  }>(
+    `SELECT pa.id, pa.territory_id, t.code, t.name, pa.valid_from::text AS valid_from, pa.valid_to::text AS valid_to,
+            cc.reason, rp.display_name AS changed_by
+       FROM crm.pharmacy_assignment pa
+       JOIN crm.territory t ON t.tenant_id = pa.tenant_id AND t.id = pa.territory_id
+       LEFT JOIN LATERAL (
+         SELECT c.reason, c.changed_by FROM crm.config_change c
+          WHERE c.tenant_id = pa.tenant_id AND c.table_name = 'pharmacy_assignment' AND c.action = 'created'
+            AND c.row_key ->> 'id' = pa.id::text
+          ORDER BY c.changed_at LIMIT 1) cc ON true
+       LEFT JOIN crm.rep_profile rp ON rp.tenant_id = pa.tenant_id AND rp.id = cc.changed_by
+      WHERE pa.pharmacy_id = $1
+      ORDER BY pa.valid_from DESC`,
+    [id],
+  );
+  return {
+    territories: territories.rows,
+    assignments: assignments.rows.map((r) => ({
+      id: r.id,
+      territoryId: r.territory_id,
+      territoryCode: r.code,
+      territoryName: r.name,
+      validFrom: r.valid_from,
+      validTo: r.valid_to,
+      reason: r.reason,
+      changedBy: r.changed_by,
+    })),
+  };
 }

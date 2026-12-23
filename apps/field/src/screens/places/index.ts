@@ -1,5 +1,6 @@
 import { registerRoute } from "../../router.js";
 import { isManager } from "../team/state.js";
+import { loadPharmacyAdmin, renderPharmacyAdmin, wirePharmacyAdmin } from "./admin-pharmacy.js";
 import { loadDoctor, renderDoctor, wireDoctor } from "./doctor.js";
 import { t } from "./i18n.js";
 import { contactParam } from "./model.js";
@@ -16,7 +17,7 @@ registerRoute({
   path: "/places",
   area: "places",
   title: () => t("registerTitle"),
-  render: () => renderRegister(),
+  render: (ctx) => renderRegister(ctx.now),
   load: () => loadRegister(),
   wire: (_ctx, root) => wireRegister(root),
   menu: { order: 28, label: () => t("menu"), description: () => t("menuDescription") },
@@ -39,6 +40,16 @@ registerRoute({
   render: (ctx) => renderPharmacy(ctx.params["id"] ?? ""),
   load: (ctx) => loadPharmacy(ctx.params["id"] ?? ""),
   wire: (ctx, root) => wirePharmacy(ctx.params["id"] ?? "", root),
+});
+
+// An administrator's correction of one pharmacy: its facts and its territory (ADR-0020).
+registerRoute({
+  path: "/places/pharmacies/:id/admin",
+  area: "places",
+  title: () => t("adminPharmacyTitle"),
+  render: (ctx) => renderPharmacyAdmin(ctx.params["id"] ?? ""),
+  load: (ctx) => loadPharmacyAdmin(ctx.params["id"] ?? ""),
+  wire: (ctx, root) => wirePharmacyAdmin(ctx.params["id"] ?? "", root),
 });
 
 registerRoute({

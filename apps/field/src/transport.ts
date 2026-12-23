@@ -14,6 +14,7 @@ import {
   type ReturnBody,
   type SignatureBody,
   type TransferBody,
+  type PlaceSyncBody,
   type VisitBody,
   type WriteOffBody,
   ExpenseClaim,
@@ -216,6 +217,10 @@ export class ApiTransport implements SyncTransport {
   }
 
   /** What approved material was shown at a visit (docs/ADR-0014). Replayed by id on the server. */
+  async postPlaces(items: readonly PlaceSyncBody[]): Promise<TransportResult> {
+    return this.request("POST", "/v1/sync/places", { items: [...items] });
+  }
+
   async postPresentation(body: PresentationBody): Promise<TransportResult> {
     return this.request("POST", "/v1/content/presentations", body);
   }
