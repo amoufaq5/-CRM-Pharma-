@@ -67,7 +67,7 @@ describe("the per-tenant ERP service role", () => {
   it("reads the role configured for a tenant", async () => {
     await seed(TENANT_A, "controller");
     const source = new PostgresServiceRoleSource({ pool });
-    expect(await source.roleFor(TENANT_A)).toEqual({ role: "controller", subject: null });
+    expect(await source.roleFor(TENANT_A)).toEqual({ role: "controller", secondaryRoles: [], subject: null });
   });
 
   it("returns each tenant its own role and never the other's", async () => {
@@ -108,10 +108,9 @@ describe("the per-tenant ERP service role", () => {
 
   describe("the role CHECK constraint", () => {
     /**
-     * The constraint that matters most. The ERP splits `scope` on spaces and takes
-     * only the FIRST entry as the principal's role, so 'sales_rep controller' grants
-     * sales_rep and silently discards the rest — a row that reads like deliberate
-     * least privilege and does something else. The database refuses it.
+     * The ERP splits `scope` on spaces, so 'sales_rep controller' in the one role column would
+     * arrive as two roles that nobody configured as such. Several roles are a list
+     * (`erp_secondary_roles`, 0211, docs/ADR-0021 §9); the role column refuses a space.
      */
     it("refuses a role containing a space", async () => {
       await expect(seed(TENANT_A, "sales_rep controller")).rejects.toThrow(/erp_role/);
@@ -173,6 +172,25 @@ describe("the per-tenant ERP service role", () => {
           [TENANT_A, AGENT],
         ),
       ).rejects.toThrow(/credential_shape/);
+    });
+
+    it("carries a service-token row's secondary roles, and refuses them on an agent row or in a bad shape (0211)", async () => {
+      await seed(TENANT_A, "hr_manager");
+      await raw(TENANT_A, "UPDATE crm.erp_service_principal SET erp_secondary_roles = '{warehouse_clerk,erp_viewer}' WHERE tenant_id = $1", [TENANT_A]);
+      expect(await new PostgresServiceRoleSource({ pool }).roleFor(TENANT_A)).toEqual({
+        role: "hr_manager",
+        secondaryRoles: ["warehouse_clerk", "erp_viewer"],
+        subject: null,
+      });
+      for (const bad of ["{\"a b\"}", "{\"\"}", "{Controller}", "{a,b,c,d,e,f,g,h,i}"]) {
+        await expect(
+          raw(TENANT_A, `UPDATE crm.erp_service_principal SET erp_secondary_roles = '${bad}' WHERE tenant_id = $1`, [TENANT_A]),
+        ).rejects.toThrow(/secondary_roles_shape/);
+      }
+      await raw(TENANT_A, "DELETE FROM crm.erp_service_principal WHERE tenant_id = $1", [TENANT_A]);
+      await expect(
+        raw(TENANT_A, "INSERT INTO crm.erp_service_principal (tenant_id, agent_id, erp_secondary_roles) VALUES ($1, $2, '{controller}')", [TENANT_A, AGENT]),
+      ).rejects.toThrow(/secondary_roles_shape/);
     });
 
     it("can still disable a row that holds erp_admin — the reason 0077 refuses it at mint, not by CHECK", async () => {

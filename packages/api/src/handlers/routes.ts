@@ -204,6 +204,7 @@ import { registerMarketingRoutes } from "./marketing-routes.js";
 import { registerDoctorRoutes } from "./doctors.js";
 import { registerCountApprovalRoutes } from "./count-approval-routes.js";
 import { registerLicenceRoutes } from "./licence-routes.js";
+import { registerDisclosureRoutes } from "./disclosure-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 import { addSignInRoutes, type SignInDeps } from "./signin.js";
@@ -4424,6 +4425,7 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   registerDoctorRoutes(router, helpers);
   registerCountApprovalRoutes(router, helpers);
   registerLicenceRoutes(router, helpers);
+  registerDisclosureRoutes(router, helpers);
 
   return router;
 }

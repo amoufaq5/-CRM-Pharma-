@@ -259,6 +259,8 @@ sign-in routes need a CRM session.
 | `GET /v1/hcps/:contactId/cost` | what was spent on a doctor, `?from&to`: samples (at the cost recorded when they were given, ADR-0019), expense claims, marketing requests, in the reporting currency |
 | `GET /v1/marketing/team/stages` | stage changes recorded by the caller's team |
 | `GET /v1/reports/acquisition` | doctors targeted and converted, spend, CAC and time to conversion, `?from&to&itemId&scope=team\|tenant`, `&format=csv`; `…/definitions` says what each figure means |
+| `GET /v1/disclosure/preview`, `GET\|POST /v1/disclosure/exports`, `GET …/exports/:id`, `GET …/exports/:id/file?format=csv\|excel\|note`, `POST …/exports/:id/approve\|discard` | the transfers-of-value disclosure for a year, country and currency in the EFPIA template's structure (ADR-0021): a draft, approved by a second person, final exports never change and every download is recorded (**compliance** or **administrator**) |
+| `GET\|POST /v1/disclosure/consents`, `GET /v1/disclosure/recipients`, `PUT …/recipients/:kind/:erpId`, `PUT /v1/disclosure/expense-treatments/:category`, `PUT /v1/disclosure/lines/:source/:id` | a doctor's consent to individual disclosure per year (a grant needs evidence), recipients' city, address and identifier, how an expense category is disclosed, and a single line's classification (**compliance** or **administrator**, with a reason) |
 
 Every error is RFC 9457 `application/problem+json` — one shape, no exceptions. The ERP
 emits two on the same API, and a client that handles only one misreads the other.
@@ -2089,10 +2091,12 @@ set when a fetch fails and *replaces* it with whatever a 200 carries — so a 20
 `{"keys":[]}` disarms every verifier that fetched it and 401s every subsequent call. When
 there is nothing to publish, the safe answer is to fail the request.
 
-**11. A service token carries exactly one scope.** The ERP reads only the first
-space-separated scope as the principal's role and discards the rest, so
-`scope: "sales_rep controller"` grants `sales_rep` while reading as though it granted both.
-Refused by a CHECK constraint on the role and again by the minter.
+**11. A service token's roles are a list, never a role with a space in it.** The ERP splits
+`scope` on spaces and, since its ADR-0369, reads every entry: the first as the primary role and
+the rest as secondary roles. A service-token tenant names its primary role in `erp_role` and any
+further ones in `erp_secondary_roles` (0211, docs/ADR-0021 §9); the role column refuses a space,
+and the minter refuses an empty or space-bearing role and an administrator role anywhere in the
+list.
 
 **12. A key is published before it signs, and retired only after its tokens expire.** Both
 waits are enforced by the registry rather than written down, because neither failure is

@@ -5,11 +5,14 @@
 # arrangement exists only for an ERP deliberately run without credential login. The default
 # gate is `scripts/verify-live-erp.sh`, which drives the CRM as an ERP agent.
 #
-# NOT RE-RUN since 0077 made the CRM refuse to mint as erp_admin: its drivers were written
-# against an erp_admin service role. They now carry `hr_manager` by default (docs/ADR-0016), the
-# narrowest role the pinned ERP manifest lets write LeaveRequest; the run itself is still owed. The
-# fixture writes in `scripts/live-erp/seed.mjs`/`drive.mjs` still mint their own erp_admin
-# tokens for the HARNESS (standing in for an ERP person), which is unaffected.
+# RE-RUN in docs/ADR-0021 §9, the first run since 0077 made the CRM refuse to mint as erp_admin.
+# It passed (142 checks, 0 failures) once what it found was fixed (listed there), the sharpest that
+# no single ERP role but erp_admin grants both what the CRM reads and what it writes, so a
+# service-token tenant now carries secondary roles (0211). One check is still allowed to fail by
+# LIVE_ALLOW_BASELINE_DRIFT=1: packages/acl/schema/baseline.json predates the ERP it was run against,
+# and recapturing it is the agent gate's job. The fixture writes in `scripts/live-erp/seed.mjs` and
+# `drive.mjs` still mint their own erp_admin tokens for the HARNESS (standing in for an ERP person),
+# which the isolation rule does not cover.
 #
 # Run the CRM's ERP-facing code against a RUNNING CrossEngin operate-server.
 #
@@ -96,7 +99,22 @@ AUDIENCE="${LIVE_JWT_AUDIENCE:-https://erp.test}"
 # grants every one of them to `hr_manager` and to no other role but erp_admin — so that is the
 # default (docs/ADR-0016). LIVE_ERP_ROLE still overrides it.
 ERP_ROLE="${LIVE_ERP_ROLE:-hr_manager}"
-case "$ERP_ROLE" in erp_admin|platform_admin) echo "FAIL: the CRM refuses to act as $ERP_ROLE (docs/ADR-0002)" >&2; exit 1 ;; esac
+# hr_manager alone was the ADR-0016 premise, and the re-run refuted it (docs/ADR-0021 §9): the gate
+# also syncs the warehouse list and writes StockMovements, which hr_manager is not granted, and no
+# role but erp_admin grants all three. Since 0211 a service-token tenant carries secondary roles,
+# minted after the primary one into `scope`, which the ERP reads as secondary roles (its ADR-0369).
+# warehouse_clerk lists warehouses and items and creates StockMovements; erp_viewer reads what the
+# library checks characterise (cost centres, the slug table). Space-separated here.
+ERP_SECONDARY_ROLES="${LIVE_ERP_SECONDARY_ROLES-warehouse_clerk erp_viewer}"
+for r in $ERP_ROLE $ERP_SECONDARY_ROLES; do
+  case "$r" in erp_admin|platform_admin) echo "FAIL: the CRM refuses to act as $r (docs/ADR-0002)" >&2; exit 1 ;; esac
+done
+# The Postgres array literal for erp_secondary_roles, e.g. {warehouse_clerk}.
+ERP_SECONDARY_ARRAY="{$(echo $ERP_SECONDARY_ROLES | tr ' ' ',')}"
+# Exported here and not only before §10: the library driver in §9 asks which roles the CRM's token
+# carries to tell a 403 that is RBAC from one that is a bad path.
+export LIVE_ERP_ROLE="$ERP_ROLE"
+export LIVE_ERP_SECONDARY_ROLES="$ERP_SECONDARY_ROLES"
 
 export PGHOST="${PGHOST:-/var/run/postgresql}"
 export PGUSER="${PGUSER:-postgres}"
@@ -330,12 +348,16 @@ BEGIN;
 SELECT set_config('app.current_tenant_id', '$TENANT', true);
 INSERT INTO crm.tenant (tenant_id, display_name)
 VALUES ('$TENANT', 'Live Verify') ON CONFLICT (tenant_id) DO NOTHING;
-INSERT INTO crm.erp_service_principal (tenant_id, erp_role, subject, enabled)
-VALUES ('$TENANT', '$ERP_ROLE', 'crm-service:$TENANT', true)
-ON CONFLICT (tenant_id) DO UPDATE SET erp_role = EXCLUDED.erp_role, enabled = true;
+-- credential = 'service_token' is NAMED: since 0077 a row that names none is an AGENT row, and
+-- the CHECK refuses an agent row carrying a role (docs/ADR-0021 §9, the first thing the re-run found).
+INSERT INTO crm.erp_service_principal (tenant_id, credential, erp_role, erp_secondary_roles, subject, enabled)
+VALUES ('$TENANT', 'service_token', '$ERP_ROLE', '$ERP_SECONDARY_ARRAY', 'crm-service:$TENANT', true)
+ON CONFLICT (tenant_id) DO UPDATE
+  SET credential = 'service_token', agent_id = NULL, erp_role = EXCLUDED.erp_role,
+      erp_secondary_roles = EXCLUDED.erp_secondary_roles, subject = EXCLUDED.subject, enabled = true;
 COMMIT;
 SQL
-ok "crm.erp_service_principal grants '$ERP_ROLE' for this tenant"
+ok "crm.erp_service_principal grants '$ERP_ROLE' (and secondary roles '$ERP_SECONDARY_ROLES') for this tenant"
 
 # ---------------------------------------------------------------------------
 echo "--- 5. a fresh service keypair, and the CRM's JWKS on a socket ---"
@@ -438,14 +460,38 @@ echo "--- 8. the schema the CRM's committed baseline claims to be a capture of -
 curl -fsS -H "authorization: Bearer $(node "$ROOT/scripts/live-erp/token.mjs")" \
   -H "x-tenant-id: $TENANT" "$ERP_BASE_URL/v1/meta/schema" > "$WORK/live-schema.json" \
   || fail "could not read /v1/meta/schema for the baseline comparison"
+# `viewer` is removed from both sides as well as `generatedAt`: the document describes the caller,
+# the baseline is a capture made AS THE AGENT (scripts/verify-live-erp.sh §7, LIVE_RECAPTURE_BASELINE)
+# and this gate reads it with an erp_admin harness token, so the `viewer` block could never agree and
+# the comparison failed on every run whatever the ERP served (docs/ADR-0021 §9). What is compared
+# is what is the same for every caller: the entities, their access lists, formatting and roles.
+#
+# LIVE_ALLOW_BASELINE_DRIFT=1 reports a real drift and carries on, so the rest of the gate can still
+# be run against an ERP newer than the last capture; recapturing is the agent gate's job.
 if command -v jq >/dev/null; then
-  jq -S 'del(.generatedAt)' "$WORK/live-schema.json" > "$WORK/live.norm.json"
-  jq -S 'del(.generatedAt)' "$ROOT/packages/acl/schema/baseline.json" > "$WORK/base.norm.json"
+  jq -S 'del(.generatedAt, .viewer)' "$WORK/live-schema.json" > "$WORK/live.norm.json"
+  jq -S 'del(.generatedAt, .viewer)' "$ROOT/packages/acl/schema/baseline.json" > "$WORK/base.norm.json"
   if diff -q "$WORK/live.norm.json" "$WORK/base.norm.json" >/dev/null; then
-    ok "packages/acl/schema/baseline.json is byte-identical to what this server serves"
+    ok "packages/acl/schema/baseline.json is identical to what this server serves, apart from the caller's own block"
   else
-    diff -u "$WORK/base.norm.json" "$WORK/live.norm.json" | head -40 >&2
-    fail "the committed baseline DRIFTS from the live server — see the diff above"
+    # A summary rather than `diff | head`: under pipefail, head closing the pipe killed diff with
+    # SIGPIPE and the script exited 141 before it could say why (docs/ADR-0021 §9).
+    jq -rn --slurpfile b "$WORK/base.norm.json" --slurpfile l "$WORK/live.norm.json" '
+      ($b[0]) as $B | ($l[0]) as $L |
+      ([$B.entities[].name]) as $bn | ([$L.entities[].name]) as $ln |
+      "    top-level keys only live: \(($L|keys) - ($B|keys) | join(", "))",
+      "    top-level keys only in the baseline: \(($B|keys) - ($L|keys) | join(", "))",
+      "    entities: baseline \($bn|length), live \($ln|length)",
+      "    entities only live: \(($ln - $bn) | join(", "))",
+      "    entities only in the baseline: \(($bn - $ln) | join(", "))",
+      "    entities in both whose definition differs: \([$B.entities[] as $e | ($L.entities[] | select(.name == $e.name)) as $x | select($x != $e) | $e.name] | join(", "))"
+    ' >&2
+    if [ "${LIVE_ALLOW_BASELINE_DRIFT:-0}" = "1" ]; then
+      echo "    WARNING: the committed baseline DRIFTS from the live server (above). LIVE_ALLOW_BASELINE_DRIFT=1," >&2
+      echo "    so the gate carries on; recapture it with scripts/verify-live-erp.sh LIVE_RECAPTURE_BASELINE=1." >&2
+    else
+      fail "the committed baseline DRIFTS from the live server (above); recapture it with the agent gate, or set LIVE_ALLOW_BASELINE_DRIFT=1 to run the rest"
+    fi
   fi
 else
   echo "    (jq not found: skipping the baseline byte comparison)"
@@ -657,6 +703,7 @@ export LIVE_IDP_PEM="$WORK/idp.pem"
 export LIVE_OIDC_ISSUER="https://idp.test"
 export LIVE_OIDC_AUDIENCE="https://crm.test/api"
 export LIVE_ERP_ROLE="$ERP_ROLE"
+export LIVE_ERP_SECONDARY_ROLES="$ERP_SECONDARY_ROLES"
 export CRM_PGUSER="${CRM_PGUSER:-crm_app}"
 export CRM_PGPASSWORD="${CRM_PGPASSWORD:-crm_app}"
 ( cd "$ROOT" \
@@ -946,7 +993,7 @@ PGPASSWORD="$CRM_PGPASSWORD" psql -h "$PGHOST" -U "$CRM_PGUSER" -d "$CRM_DB" \
   -v ON_ERROR_STOP=1 -q -o /dev/null <<SQL || fail "could not downgrade the tenant's ERP role"
 BEGIN;
 SELECT set_config('app.current_tenant_id', '$TENANT', true);
-UPDATE crm.erp_service_principal SET erp_role = 'erp_viewer' WHERE tenant_id = '$TENANT';
+UPDATE crm.erp_service_principal SET erp_role = 'erp_viewer', erp_secondary_roles = '{}' WHERE tenant_id = '$TENANT';
 -- A MINUTE IN THE PAST, not now(): claimDueJobs compares this against the instant the
 -- SCHEDULER supplies (Node's clock, in another process), so a clock a hair behind the server's
 -- leaves the job not-due and this gate waits out the full 30-second cadence for no reason. The
@@ -970,7 +1017,7 @@ node "$ROOT/scripts/live-erp/drive-binaries.mjs" role "$WORK" \
 PGPASSWORD="$CRM_PGPASSWORD" psql -h "$PGHOST" -U "$CRM_PGUSER" -d "$CRM_DB" -v ON_ERROR_STOP=1 -q -o /dev/null <<SQL
 BEGIN;
 SELECT set_config('app.current_tenant_id', '$TENANT', true);
-UPDATE crm.erp_service_principal SET erp_role = '$ERP_ROLE' WHERE tenant_id = '$TENANT';
+UPDATE crm.erp_service_principal SET erp_role = '$ERP_ROLE', erp_secondary_roles = '$ERP_SECONDARY_ARRAY' WHERE tenant_id = '$TENANT';
 COMMIT;
 SQL
 ok "the tenant's role is restored to '$ERP_ROLE'"
@@ -1328,8 +1375,12 @@ REGISTRY_OUT="$(PGDATABASE="$CRM_DB" "$ROOT/scripts/verify-tenant-registry.sh" 2
   printf '%s\n' "$REGISTRY_OUT" >&2
   fail "the tenant registry does not account for every tenant with data in $CRM_DB"
 }
+# The control changed shape at 0075: a tenant with data and no registry row can no longer be
+# planted at all (every tenant-scoped table references crm.tenant), so the script proves the plant
+# is REFUSED and that its derivation still enumerates tenants, instead of detecting a plant. Both
+# phrasings are the control; the old one alone made this case fail on a correct run (docs/ADR-0021 §9).
 case "$REGISTRY_OUT" in
-  *"detects a planted unregistered tenant"*"is registered"*)
+  *"detects a planted unregistered tenant"*"is registered"*|*"cannot be planted at all"*"still enumerates tenants with data"*"is registered"*)
     ok "every tenant with data in $CRM_DB is registered, and the check proved it can say otherwise" ;;
   *) printf '%s\n' "$REGISTRY_OUT" >&2
      fail "the registry check passed without its control, which makes the verdict meaningless" ;;
@@ -1348,7 +1399,7 @@ esac
 # ---------------------------------------------------------------------------
 echo
 echo "--- 16. the retention vocabulary still matches the ERP's own source ---"
-# Migration 0051 takes five obligation codes verbatim from the ERP's RETENTION_OBLIGATIONS so
+# Migration 0051 takes the obligation codes (five, eight since 0212) verbatim from the ERP's RETENTION_OBLIGATIONS so
 # that a deletion recorded on both sides of the boundary reads as one record rather than two
 # dialects. The whole value of that is lost the first time one side renames a code, and a
 # vocabulary copied by hand is a vocabulary that drifts — so this reads the ERP's SOURCE rather

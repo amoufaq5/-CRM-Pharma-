@@ -118,8 +118,13 @@ async function raw(path, token, init = {}) {
   return { status: res.status, body, contentType: res.headers.get("content-type") ?? "" };
 }
 
+/** A list response's rows, or none: a refused or malformed answer must fail its check, not crash the run. */
+function rows(res) {
+  return Array.isArray(res?.body?.data) ? res.body.data : [];
+}
+
 const pool = new pg.Pool({
-  host: process.env["CRM_PGHOST"] ?? "/var/run/postgresql",
+  host: process.env["CRM_PGHOST"] ?? process.env["PGHOST"] ?? "/var/run/postgresql",
   user: process.env["CRM_PGUSER"] ?? "crm_app",
   password: process.env["CRM_PGPASSWORD"] ?? "crm_app",
   database: process.env["CRM_PGDATABASE"] ?? "crm_live1",
@@ -221,26 +226,25 @@ expect(
 // claim"). Live, the CLAIM is authoritative and the header is optional…
 const noHeader = await raw("/v1/cost-centers", goodToken, { tenant: null });
 expect(
-  noHeader.status === 200 && noHeader.body.data.length > 0,
+  noHeader.status === 200 && rows(noHeader).length > 0,
   "with no x-tenant-id at all the tenant comes from the token's claim, and the read succeeds",
   `${noHeader.status}, ${noHeader.body?.data?.length} rows`,
 );
 
-// …but the cross-check only fires when the claim is PRESENT. A validly signed
-// token with no tenant_id claim is accepted and the header alone picks the
-// tenant — the same "only checks the claims that are there" pattern the CRM
-// already records for exp/iss/aud. This is an ERP-side gap, reported and not
-// worked around; what follows is the CRM's side of the defence.
+// …and since CrossEngin's ADR-0448 a foreign token must carry `tenant_id` (and `sub`): a validly
+// signed token with no tenant_id claim is REFUSED, where it used to be accepted with the header
+// alone picking the tenant. This check recorded that gap as OBSERVED; the re-run found it closed
+// (docs/ADR-0021 §9), so it now asserts the refusal.
 const { token: noTenantClaim } = await mintUnsafeNoTenant(signer);
 const headerOnly = await raw("/v1/cost-centers", noTenantClaim, { tenant: TENANT });
 expect(
-  headerOnly.status === 200,
-  "OBSERVED (ERP gap): a token with NO tenant_id claim is accepted and x-tenant-id alone selects the tenant",
-  `${headerOnly.status} ${JSON.stringify(headerOnly.body).slice(0, 70)}`,
+  headerOnly.status === 401,
+  "a token with NO tenant_id claim is refused, so x-tenant-id alone cannot select a tenant (the ERP gap is closed)",
+  `${headerOnly.status} ${JSON.stringify(headerOnly.body).slice(0, 90)}`,
 );
 
-// So the minter's tenant check is not tidiness — it is the only thing between one
-// signing key and every tenant's data. Asserted here, next to the gap it covers.
+// The minter's tenant check stays: it is the CRM's own half of that defence, and it does not
+// depend on which ERP is on the other end. Asserted here, next to the gap it covered.
 let minterRefused = null;
 try {
   await mintServiceToken(signer, {
@@ -307,85 +311,109 @@ expect(
   slugMisses.join("; ") || "no 404s",
 );
 
-// Found live and not predicted by anything in the CRM: WhtCertificate is routed
-// and has an EMPTY access list on all five operations, so no role can reach it.
-const noAccess = entities.filter((e) => e.access.list.length === 0).map((e) => e.name);
+// A 403 is RBAC and not a bad path when none of the token's roles is on the entity's list
+// access. The token used to carry erp_admin, so "nobody may list it" was the same question; it
+// now carries the tenant's roles (docs/ADR-0021 §9), so the question is asked of those roles.
+const tokenRoles = [process.env["LIVE_ERP_ROLE"] ?? "", ...(process.env["LIVE_ERP_SECONDARY_ROLES"] ?? "").split(" ")].filter((r) => r !== "");
+const notListable = entities.filter((e) => !e.access.list.some((r) => tokenRoles.includes(r))).map((e) => e.name);
 expect(
-  slugForbidden.every((name) => noAccess.includes(name)),
-  "every slug that answers 403 is one the schema shows nobody may list, so it is RBAC and not a bad path",
-  `403: [${slugForbidden.join(",")}] ; empty list access: [${noAccess.join(",")}]`,
+  slugForbidden.every((name) => notListable.includes(name)),
+  "every slug that answers 403 is one the token's roles may not list, so it is RBAC and not a bad path",
+  `roles [${tokenRoles.join(",")}]; 403: [${slugForbidden.join(",")}] ; not listable by these roles: [${notListable.join(",")}]`,
 );
 
-const slugFnMisses = entities.filter((e) => resourceSlug(e.name) !== e.slug).map((e) => `${e.name}: ${resourceSlug(e.name)} != ${e.slug}`);
+// The ERP's slugs are English plurals since its ADR-0546, and the old naive spelling of each is
+// still served as a DEPRECATED ALIAS of the same operation, with RFC 9745's `Deprecation` header.
+// So the ACL's fallback pluraliser, which reproduces the old naive rule, still reaches a live route
+// for every entity — through the alias where the canonical slug moved (docs/ADR-0021 §9).
+const fallbackMisses = [];
+const fallbackDeprecated = [];
+for (const e of entities) {
+  const guess = resourceSlug(e.name);
+  if (guess === e.slug) continue;
+  const res = await fetch(`${ERP_BASE}/v1/${guess}?limit=1`, { headers: { authorization: `Bearer ${goodToken}`, "x-tenant-id": TENANT } });
+  await res.text();
+  if (res.status === 404) fallbackMisses.push(`${e.name}: /v1/${guess}`);
+  else if (res.headers.get("deprecation") !== null) fallbackDeprecated.push(`${guess} -> ${e.slug}`);
+  else fallbackMisses.push(`${e.name}: /v1/${guess} answered ${res.status} with no Deprecation header`);
+}
 expect(
-  slugFnMisses.length === 0,
-  "the ACL's fallback pluraliser reproduces the server's slug for every entity, mistakes included",
-  slugFnMisses.join("; ") || "exact on all",
+  fallbackMisses.length === 0,
+  "the ACL's fallback pluraliser reaches a live route for every entity, through a deprecated alias where the slug moved",
+  fallbackMisses.join("; ") || `aliases: ${fallbackDeprecated.join(", ") || "none needed"}`,
 );
 
-for (const [entity, english] of [
-  ["Opportunity", "opportunities"],
-  ["Currency", "currencies"],
+for (const [entity, english, naive] of [
+  ["Opportunity", "opportunities", "opportunitys"],
+  ["Currency", "currencies", "currencys"],
 ]) {
   const declared = schema.slugFor(entity);
-  const guessed = await raw(`/v1/${english}?limit=1`, goodToken);
-  const real = await raw(`/v1/${declared}?limit=1`, goodToken);
+  const canonical = await fetch(`${ERP_BASE}/v1/${english}?limit=1`, { headers: { authorization: `Bearer ${goodToken}`, "x-tenant-id": TENANT } });
+  const alias = await fetch(`${ERP_BASE}/v1/${naive}?limit=1`, { headers: { authorization: `Bearer ${goodToken}`, "x-tenant-id": TENANT } });
+  await canonical.text();
+  await alias.text();
   expect(
-    guessed.status === 404 && real.status === 200,
-    `${entity}: the English plural 404s and the server's naive /${declared} is the live path`,
-    `/${english}=${guessed.status} /${declared}=${real.status}`,
+    declared === english && canonical.status === 200 && canonical.headers.get("deprecation") === null &&
+      alias.status === 200 && alias.headers.get("deprecation") !== null,
+    `${entity}: the schema declares /${english}, served plainly, and the old /${naive} is a deprecated alias`,
+    `declared=/${declared} /${english}=${canonical.status} dep=${canonical.headers.get("deprecation")} /${naive}=${alias.status} dep=${alias.headers.get("deprecation")}`,
   );
 }
 
 // ---------------------------------------------------------------------------
 // 3. The dropped filter and the dropped sort — the reason the ACL exists.
 // ---------------------------------------------------------------------------
-section("3. a filter the ERP does not recognise is silently ignored, not rejected");
+section("3. a filter on a field the ERP does not serve is refused; a name it does not know is ignored");
 
 const CC = "cost-centers";
 const all = await raw(`/v1/${CC}`, goodToken);
-const allCodes = all.body.data.map((r) => r.code).sort();
+const allCodes = rows(all).map((r) => r.code).sort();
 expect(allCodes.length >= 3, "fixture: at least three cost centres exist", allCodes.join(","));
 
+// It used to be DROPPED: a 200 with every row, so data[0] read like a hit. Since CrossEngin's
+// ADR-0359 a filter on a field the entity has but does not serve is a 400 `filter_not_served`,
+// because ignoring it returns exactly the rows the caller asked to exclude. The re-run found the
+// gap closed (docs/ADR-0021 §9). The ACL still refuses it before sending (§3c), which is now a
+// second fence rather than the only one.
 const dropped = await raw(`/v1/${CC}?code%5Beq%5D=${encodeURIComponent(allCodes.at(-1))}`, goodToken);
-const droppedCodes = dropped.body.data.map((r) => r.code);
+const droppedCodes = rows(dropped).map((r) => r.code);
 expect(
-  dropped.status === 200 && droppedCodes.length === allCodes.length,
-  "CostCenter.code is not filterable: ?code[eq]=… returns EVERY row with a 200",
-  `asked for ${allCodes.at(-1)}, got ${droppedCodes.length}/${allCodes.length} rows`,
+  dropped.status === 400 && dropped.body?.error === "filter_not_served" && droppedCodes.length === 0,
+  "CostCenter.code is not filterable: ?code[eq]=… is refused 400 filter_not_served, not answered with every row",
+  `asked for ${allCodes.at(-1)}, got ${dropped.status} ${droppedCodes.length}/${allCodes.length} rows ${JSON.stringify(dropped.body).slice(0, 160)}`,
 );
 expect(
-  droppedCodes[0] !== allCodes.at(-1),
-  "and the first row is the WRONG cost centre, so a caller reading data[0] sees a plausible hit",
-  `data[0].code=${droppedCodes[0]}, asked for ${allCodes.at(-1)}`,
+  String(dropped.body?.detail ?? "").includes("'code'"),
+  "and the refusal names the field, so a caller can tell it from a typo",
+  String(dropped.body?.detail ?? "").slice(0, 120),
 );
 
 const bogus = await raw(`/v1/${CC}?nosuchfield=whatever`, goodToken);
 expect(
-  bogus.status === 200 && bogus.body.data.length === allCodes.length,
+  bogus.status === 200 && rows(bogus).length === allCodes.length,
   "an entirely invented query parameter is ignored rather than rejected",
-  `${bogus.status}, ${bogus.body.data.length} rows`,
+  `${bogus.status}, ${rows(bogus).length} rows`,
 );
 
 // THE CONTROL. Without it, "every filter returns every row" would pass this
 // section while meaning filtering is broken outright rather than selectively.
 const honoured = await raw(`/v1/${CC}?manager_id%5Beq%5D=nobody-at-all`, goodToken);
 expect(
-  honoured.status === 200 && honoured.body.data.length === 0,
-  "CONTROL: a filter the schema DOES declare removes rows, so the drop above is selective",
-  `manager_id[eq]=nobody-at-all -> ${honoured.body.data.length} rows`,
+  honoured.status === 200 && rows(honoured).length === 0,
+  "CONTROL: a filter the schema DOES declare removes rows, so the refusal above is about that field",
+  `manager_id[eq]=nobody-at-all -> ${rows(honoured).length} rows`,
 );
 
-const noSort = (await raw(`/v1/${CC}`, goodToken)).body.data.map((r) => r.code);
-const badSort = (await raw(`/v1/${CC}?sort=code&order=desc`, goodToken)).body.data.map((r) => r.code);
+const noSort = rows(await raw(`/v1/${CC}`, goodToken)).map((r) => r.code);
+const badSort = rows(await raw(`/v1/${CC}?sort=code&order=desc`, goodToken)).map((r) => r.code);
 expect(
   JSON.stringify(badSort) === JSON.stringify(noSort),
   "a sort on a non-sortable field falls back to the view's default order, with a 200",
   `sort=code&order=desc gave ${badSort.join(",")}; unsorted gives ${noSort.join(",")}`,
 );
 
-const skuAsc = (await raw(`/v1/items?sort=sku&order=asc`, goodToken)).body.data.map((r) => r.sku);
-const skuDesc = (await raw(`/v1/items?sort=sku&order=desc`, goodToken)).body.data.map((r) => r.sku);
+const skuAsc = rows(await raw(`/v1/items?sort=sku&order=asc`, goodToken)).map((r) => r.sku);
+const skuDesc = rows(await raw(`/v1/items?sort=sku&order=desc`, goodToken)).map((r) => r.sku);
 expect(
   JSON.stringify(skuDesc) === JSON.stringify([...skuAsc].reverse()) && skuAsc.length > 1,
   "CONTROL: a sort the schema DOES declare reorders, so the fallback above is selective",
@@ -402,21 +430,26 @@ expect(
   `declared=${withUpdatedAt.length} filterable=${filterableUpdatedAt.length}`,
 );
 
-// The dangerous half of that fact: the DATA carries updated_at even though the
-// schema does not, so an incremental poller would look right and filter nothing.
+// The data carries updated_at although no schema declares it. The poller used to be warned that
+// ?updated_at[gte] was IGNORED and returned everything, so an incremental poll looked right and
+// filtered nothing. Since CrossEngin's ADR-0359 it is REFUSED 400 filter_not_served — the field
+// exists on every record and is served as a filter by none. The re-run found that
+// (docs/ADR-0021 §9). The poller's rule stands: it does not filter on updated_at.
 const future = await raw(`/v1/${CC}?updated_at%5Bgte%5D=2099-01-01T00%3A00%3A00Z`, goodToken);
-const carriesUpdatedAt = all.body.data.every((r) => typeof r.updated_at === "string");
+const carriesUpdatedAt = rows(all).every((r) => typeof r.updated_at === "string");
 expect(
-  carriesUpdatedAt && future.status === 200 && future.body.data.length === allCodes.length,
-  "every record CARRIES updated_at while no schema declares it, so ?updated_at[gte]=2099 returns everything",
-  `rows carry updated_at=${carriesUpdatedAt}, future filter -> ${future.body.data.length}/${allCodes.length} rows`,
+  carriesUpdatedAt && future.status === 400 && future.body?.error === "filter_not_served",
+  "every record CARRIES updated_at while no schema declares it, and ?updated_at[gte]=2099 is refused rather than silently ignored",
+  `rows carry updated_at=${carriesUpdatedAt}, future filter -> ${future.status} ${JSON.stringify(future.body).slice(0, 100)}`,
 );
 
 const unsortable = entities.filter((e) => e.sortableFields.length === 0);
+// 34 of 54 when the README was written; counted rather than pinned, because the ERP grows entities
+// (59 at the re-run, 35 of them unsortable) and the fact that matters is that many expose none.
 expect(
-  unsortable.length === 34,
-  `34 of ${entities.length} entities expose no sortable field at all`,
-  `${unsortable.length} of ${entities.length}`,
+  unsortable.length > 0 && unsortable.length < entities.length,
+  `${unsortable.length} of ${entities.length} entities expose no sortable field at all`,
+  unsortable.map((e) => e.name).join(","),
 );
 
 const ccFilterable = schema.entity("CostCenter").filterableFields;
@@ -477,29 +510,35 @@ expect(
 // ---------------------------------------------------------------------------
 // 4. Numbers are text and ISO dates are the exemption — README rule 4.
 // ---------------------------------------------------------------------------
-section("4. the ERP compares numbers as text; ISO-8601 dates are the exemption");
+section("4. the ERP compares decimals as numbers now; ISO-8601 dates were always correct");
 
+// README rule 4 was "numbers are compared as text": ?list_price[gte]=1000 returned 9.00 and 100.00,
+// and ?sort=list_price ordered "100" before "9". Since CrossEngin's ADR-0333 a decimal is filtered
+// and sorted through a guarded numeric cast. The re-run found both corrected (docs/ADR-0021 §9).
+// The ACL still refuses a range filter or sort on a numeric field (§3c's rule 2); that refusal is
+// now stricter than the server needs, and lifting it is left open in ADR-0021.
 const gte1000 = await raw("/v1/items?list_price%5Bgte%5D=1000", goodToken);
-const returnedPrices = gte1000.body.data.map((r) => r.list_price);
-const wrongRows = returnedPrices.filter((p) => p < 1000);
+const returnedPrices = rows(gte1000).map((r) => r.list_price);
+const wrongRows = returnedPrices.filter((p) => Number(p) < 1000);
 expect(
-  wrongRows.length > 0,
-  "?list_price[gte]=1000 returns records BELOW 1000 — the comparison is textual, not numeric",
-  `returned ${JSON.stringify(returnedPrices)}; wrong: ${JSON.stringify(wrongRows)}`,
+  gte1000.status === 200 && returnedPrices.length > 0 && wrongRows.length === 0,
+  "?list_price[gte]=1000 returns only records at or above 1000 — the comparison is numeric",
+  `returned ${JSON.stringify(returnedPrices)}; below 1000: ${JSON.stringify(wrongRows)}`,
 );
 
-const sorted = (await raw("/v1/items?sort=list_price&order=asc", goodToken)).body.data.map((r) => r.list_price);
-const numericallySorted = [...sorted].sort((a, b) => a - b);
+const sorted = rows(await raw("/v1/items?sort=list_price&order=asc", goodToken)).map((r) => r.list_price);
+const numericallySorted = [...sorted].sort((a, b) => Number(a) - Number(b));
 const lexicographically = [...sorted].sort((a, b) => String(a).localeCompare(String(b)));
 expect(
-  JSON.stringify(sorted) !== JSON.stringify(numericallySorted) &&
-    JSON.stringify(sorted) === JSON.stringify(lexicographically),
-  "?sort=list_price orders lexicographically, not numerically",
-  `${JSON.stringify(sorted)} (numeric order would be ${JSON.stringify(numericallySorted)})`,
+  sorted.length > 1 &&
+    JSON.stringify(sorted) === JSON.stringify(numericallySorted) &&
+    JSON.stringify(numericallySorted) !== JSON.stringify(lexicographically),
+  "?sort=list_price orders numerically, and the fixture is one where text order would differ",
+  `${JSON.stringify(sorted)} (text order would be ${JSON.stringify(lexicographically)})`,
 );
 
-const after = (await raw("/v1/leave-requests?start_date%5Bgte%5D=2026-02-01", goodToken)).body.data.map((r) => r.start_date);
-const before = (await raw("/v1/leave-requests?start_date%5Blt%5D=2026-02-01", goodToken)).body.data.map((r) => r.start_date);
+const after = rows(await raw("/v1/leave-requests?start_date%5Bgte%5D=2026-02-01", goodToken)).map((r) => r.start_date);
+const before = rows(await raw("/v1/leave-requests?start_date%5Blt%5D=2026-02-01", goodToken)).map((r) => r.start_date);
 expect(
   after.length > 0 &&
     before.length > 0 &&
@@ -515,7 +554,7 @@ const seen = [];
 for await (const row of client.listAll(TENANT, "Item", { sort: { field: "sku" }, limit: 2 })) {
   seen.push(row.sku);
 }
-const direct = (await raw("/v1/items?limit=500", goodToken)).body.data.map((r) => r.sku).sort();
+const direct = rows(await raw("/v1/items?limit=500", goodToken)).map((r) => r.sku).sort();
 expect(
   new Set(seen).size === seen.length && JSON.stringify([...seen].sort()) === JSON.stringify(direct),
   "listAll walks every page via the cursor, no row repeated or skipped",
@@ -786,7 +825,7 @@ expect(
   `state=${row.state} events=${events.map((e) => e.type).join(",")}`,
 );
 
-const dupCount = (await raw(`/v1/leave-requests?limit=500`, goodToken)).body.data.filter(
+const dupCount = rows(await raw(`/v1/leave-requests?limit=500`, goodToken)).filter(
   (r) => r.request_number === `RT-${stamp}-C`,
 ).length;
 expect(dupCount === 1, "and the ERP holds exactly ONE record, not two", `${dupCount} record(s)`);
@@ -814,10 +853,12 @@ const second = await raw("/v1/leave-requests", goodToken, {
   body: idemBody,
   headers: { "idempotency-key": `crm-${stamp}-idem` },
 });
+// It used to answer 201 with an EMPTY body. Since CrossEngin's ADR-0449 a keyed replay returns the
+// original body; the re-run found that (docs/ADR-0021 §9).
 expect(
-  first.status === 201 && second.status === 201 && second.body === null,
-  "a replay carrying the same Idempotency-Key answers 201 with an EMPTY body (the gateway's in-memory store)",
-  `first=${first.status} second=${second.status} body=${JSON.stringify(second.body)}`,
+  first.status === 201 && second.status === 201 && second.body?.id === idemBody.id && second.body?.id === first.body?.id,
+  "a replay carrying the same Idempotency-Key answers 201 with the ORIGINAL record's body",
+  `first=${first.status} second=${second.status} body.id=${JSON.stringify(second.body?.id)}`,
 );
 
 // 6f. A permanently-bad payload must dead-letter with a reason an operator can act on.
@@ -848,38 +889,35 @@ expect(
 
 // 6g. WHAT the replay classification actually rests on.
 //
-// ADR-0001 item 6 says "treat a unique violation on replay as success", and
-// `classify` has a `kind === "conflict"` branch written for it. The live server
-// does NOT answer 409: it answers 500 `write_failed` carrying node-postgres's
-// message verbatim, and the only thing that rescues the classification is the
-// ALREADY_EXISTS regex over `detail`. That makes a successfully delivered write
-// depend on the ERP leaking a driver string — so the dependency is asserted here
-// rather than left as a happy accident.
+// ADR-0001 item 6 says "treat a unique violation on replay as success", and `classify` has a
+// `kind === "conflict"` branch written for it. For most of this gate's life the live server did
+// NOT answer 409: it answered 500 `write_failed` carrying node-postgres's message, and only the
+// ALREADY_EXISTS regex over `detail` rescued the classification. Since CrossEngin's ADR-0474 a
+// create of an id that exists is 409 `id_conflict`, so the classifier's own conflict branch is
+// what settles it, and the code alone is enough. The re-run found that (docs/ADR-0021 §9).
 const dupProbe = await raw("/v1/leave-requests", goodToken, {
   method: "POST",
   body: { id: dupId, request_number: `RT-${stamp}-C`, employee_id: "emp-1", leave_type: "annual", start_date: "2026-08-01", end_date: "2026-08-02", days: 2, state: "draft" },
 });
 const dupErr = toErpError(dupProbe.status, dupProbe.body);
 expect(
-  dupProbe.status === 500 && dupErr.kind !== "conflict",
-  "a duplicate record id answers 500 write_failed, NOT the 409 conflict the classifier's own branch expects",
+  dupProbe.status === 409 && dupErr.kind === "conflict" && dupErr.code === "id_conflict",
+  "a duplicate record id answers 409 id_conflict, the conflict the classifier's own branch expects",
   `${dupProbe.status} kind=${dupErr.kind} code=${dupErr.code}`,
 );
 expect(
   classify({ error: dupErr, isTransition: false }).kind === "already_delivered",
-  "it still classifies as already_delivered — via the duplicate-key text in detail",
+  "it classifies as already_delivered",
   classify({ error: dupErr, isTransition: false }).kind,
 );
-const stripped = toErpError(dupProbe.status, { error: dupProbe.body.error });
+const stripped = toErpError(dupProbe.status, { error: dupProbe.body?.error });
 expect(
-  classify({ error: stripped, isTransition: false }).kind === "retry_transient",
-  "and WITHOUT that text the identical status and code are, to `classify` ALONE, just a retry — the string is the only thing in the answer, and a string is not evidence",
+  classify({ error: stripped, isTransition: false }).kind === "already_delivered",
+  "and WITHOUT any detail text the status and code alone still settle it — no string is evidence any more",
   classify({ error: stripped, isTransition: false }).kind,
 );
-// That used to be the end of it, and it was the highest-value open item in
-// ADR-0001: a platform that stopped leaking node-postgres's message — ordinary
-// hardening, and the kind of change nobody would think to announce — would have
-// turned a delivered write into a dead letter at a rep. 6h is the close.
+// 6h below still matters: an ERP that answers an ambiguous 500 for a write that landed (a
+// timeout after commit, a proxy, an older ERP) must still settle by reading the record back.
 
 // ---------------------------------------------------------------------------
 // 6h. THE LEAK, CLOSED: the relay ASKS instead of reading the driver's mind.
@@ -944,11 +982,12 @@ function nonLeakingErp({ suppress = new Set(), breakRecordReads = false } = {}) 
       } catch {
         parsed = null;
       }
-      if (res.status === 500 && parsed?.error === "write_failed") {
-        // DERIVED from what the live server actually said, not a constant: the
-        // comparison in (ii) is only worth making if this really is the live body
-        // with its `detail` dropped and nothing else changed.
-        const kept = JSON.stringify({ error: parsed.error });
+      // The live ERP answers a colliding create 409 `id_conflict` since its ADR-0474 (and a 500
+      // `write_failed` with the driver's sentence before it). Either is turned into the same
+      // AMBIGUOUS 500 `write_failed` with nothing else in it: the counterfactual of an ERP that says
+      // neither which record nor why — a timeout after commit looks exactly like this.
+      if ((res.status === 500 && parsed?.error === "write_failed") || (res.status === 409 && parsed?.error === "id_conflict")) {
+        const kept = STRIPPED_WRITE_BODY;
         seen.leaked.push(text);
         seen.writeBodies.push(kept);
         return synthetic(500, kept);
@@ -1013,13 +1052,13 @@ expect(
 const landed = await nonLeakingErp();
 const landedOut = await drainCreate(landed.client, landedId, "F");
 expect(
-  landed.seen.leaked.some((b) => /duplicate key value violates unique constraint/.test(b)),
-  "the live server did answer the collision with the driver sentence — so the shim removed something real",
+  landed.seen.leaked.some((b) => /duplicate key value violates unique constraint|"id_conflict"/.test(b)),
+  "the live server did answer the collision and name it (id_conflict, or the driver sentence) — so the shim removed something real",
   `${JSON.stringify(landed.seen.leaked[0])?.slice(0, 120)}`,
 );
 expect(
   landed.seen.writeBodies.length === 1 && landed.seen.writeBodies[0] === STRIPPED_WRITE_BODY,
-  "and what reached the relay was that body with `detail` dropped and nothing else — a platform that hardened its errors",
+  "and what reached the relay was an ambiguous 500 write_failed and nothing else — an ERP that says nothing about the record",
   `relay was given: ${JSON.stringify(landed.seen.writeBodies)}`,
 );
 expect(
@@ -1048,7 +1087,7 @@ expect(
   "and it records WHICH mechanism settled it — the read-back, not the driver's sentence",
   `settled_by=${JSON.stringify(landedOut.row.settled_by)}`,
 );
-const landedCount = (await raw(`/v1/leave-requests?limit=500`, goodToken)).body.data.filter(
+const landedCount = rows(await raw(`/v1/leave-requests?limit=500`, goodToken)).filter(
   (r) => r.request_number === `RT-${stamp}-F`,
 ).length;
 expect(landedCount === 1, "and the ERP still holds exactly ONE record, not two", `${landedCount} record(s)`);
@@ -1109,7 +1148,7 @@ const fallbackClient = new ErpClient({
 const fallbackOut = await drainCreate(fallbackClient, fallbackId, "H");
 expect(
   fallbackOut.row.state === "delivered",
-  "with the probe unable to answer and the driver sentence still present, the regex settles it as before",
+  "with the probe unable to answer and the ERP's own answer left in (409 id_conflict, or the driver sentence), it settles as before",
   `state=${fallbackOut.row.state} last_error=${JSON.stringify(fallbackOut.row.last_error)?.slice(0, 80)}`,
 );
 

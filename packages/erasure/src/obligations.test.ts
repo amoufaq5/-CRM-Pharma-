@@ -17,13 +17,16 @@ describe("the retention-obligation vocabulary", () => {
    * `scripts/verify-live-erp.sh` compares these against the ERP's own source; this is the
    * cheap copy that fails in the suite.
    */
-  it("carries the ERP's five codes and `none`, spelled as the ERP spells them", () => {
+  it("carries the ERP's eight codes and `none`, spelled as the ERP spells them", () => {
     expect([...ERP_RETENTION_OBLIGATIONS]).toEqual([
       "tax_records_7y",
       "medical_records_10y",
       "audit_logs_3y",
       "financial_transactions_7y",
       "anti_money_laundering_5y",
+      "ksa_vat_einvoices_6y",
+      "uae_tax_records_5y",
+      "egy_tax_records_5y",
       "none",
     ]);
   });

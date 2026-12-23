@@ -320,6 +320,14 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   hcp_licence_event_actor_fkey: { table: "hcp_licence_event", column: "actor", parent: "rep_profile", onDelete: "RESTRICT" },
   hcp_licence_event_import_id_fkey: { table: "hcp_licence_event", column: "import_id", parent: "hcp_licence_import", onDelete: "RESTRICT" },
   hcp_adoption_event_set_by_fkey: { table: "hcp_adoption_event", column: "set_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  // 0210 (docs/ADR-0021): disclosure consent and the transfers-of-value exports.
+  tov_consent_recorded_by_fkey: { table: "tov_consent", column: "recorded_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  tov_disclosure_prepared_by_fkey: { table: "tov_disclosure", column: "prepared_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  tov_disclosure_approved_by_fkey: { table: "tov_disclosure", column: "approved_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  tov_disclosure_discarded_by_fkey: { table: "tov_disclosure", column: "discarded_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  tov_disclosure_supersedes_id_fkey: { table: "tov_disclosure", column: "supersedes_id", parent: "tov_disclosure", onDelete: "RESTRICT" },
+  tov_disclosure_event_disclosure_id_fkey: { table: "tov_disclosure_event", column: "disclosure_id", parent: "tov_disclosure", onDelete: "RESTRICT" },
+  tov_disclosure_event_actor_fkey: { table: "tov_disclosure_event", column: "actor", parent: "rep_profile", onDelete: "RESTRICT" },
 };
 
 /**
@@ -416,6 +424,8 @@ interface Fixture {
   /** 0181's licence import and a licence from it, the parents the register's references need. */
   readonly limp: string;
   readonly lic: string;
+  /** 0210's draft disclosure export, the parent its history and a correction reference. */
+  readonly tovd: string;
 }
 
 const fixture = (p: "a" | "b"): Fixture => ({
@@ -456,11 +466,24 @@ const fixture = (p: "a" | "b"): Fixture => ({
   cpres: `${p}0000000-0000-4000-8000-000000000145`,
   limp: `${p}0000000-0000-4000-8000-000000000181`,
   lic: `${p}0000000-0000-4000-8000-000000001181`,
+  tovd: `${p}0000000-0000-4000-8000-000000000210`,
 });
 
 const A = fixture("a");
 const B = fixture("b");
 const SIG = "0".repeat(64);
+
+/** A whole draft `crm.tov_disclosure` row for the probes (0210): preparer, approver, discarder, superseded. */
+const tovd = (approver: string, discarder: string, supersedes: string): string =>
+  `INSERT INTO crm.tov_disclosure
+     (tenant_id, reporting_year, country, currency, status, prepared_by, content, csv, content_sha256, blocking_issues,
+      approved_by, approved_at, discarded_by, discarded_at, discard_reason, supersedes_id, supersede_reason,
+      rd_amount, rd_source)
+   VALUES ($1, 2026, 'AE', 'AED', ${approver !== "NULL" ? "'final'" : discarder !== "NULL" ? "'discarded'" : "'draft'"}, $2,
+           '{}'::jsonb, 'x', repeat('c', 64), 0,
+           ${approver}, ${approver !== "NULL" ? "now()" : "NULL"}, ${discarder}, ${discarder !== "NULL" ? "now()" : "NULL"},
+           ${discarder !== "NULL" ? "'fk probe discard reason'" : "NULL"},
+           ${supersedes}, ${supersedes !== "NULL" ? "'fk probe supersede reason'" : "NULL"}, 0, 'fk probe R&D source')`;
 
 /** A whole `crm.sample_count_adjustment` row for the probes (0180): count, rep, requester. */
 const sca = (count: string, rep: string, requester: string): string =>
@@ -1495,6 +1518,44 @@ const PROBES: Readonly<Record<string, Probe>> = {
           VALUES ($1, 'acct-fk', 'contact-fk', 'Dr FK', 'item-fk', 'aware', DATE '2026-01-10', 'fk probe', $2)`,
     params: [TENANT_FK_B, A.rep1],
   },
+  tov_consent_recorded_by_fkey: {
+    what: "a disclosure consent recorded by another tenant's rep",
+    sql: `INSERT INTO crm.tov_consent (tenant_id, erp_contact_id, hcp_name, reporting_year, decision, reason, recorded_by)
+          VALUES ($1, 'contact-fk', 'Dr FK', 2026, 'refused', 'fk probe consent reason', $2)`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  tov_disclosure_prepared_by_fkey: {
+    what: "a disclosure prepared by another tenant's rep",
+    sql: tovd("NULL", "NULL", "NULL"),
+    params: [TENANT_FK_B, A.rep1],
+  },
+  tov_disclosure_approved_by_fkey: {
+    what: "a disclosure approved by another tenant's rep",
+    sql: tovd("$3", "NULL", "NULL").replace("2026, 'AE'", "2027, 'AE'"),
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  tov_disclosure_discarded_by_fkey: {
+    what: "a disclosure discarded by another tenant's rep",
+    sql: tovd("NULL", "$3", "NULL"),
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  tov_disclosure_supersedes_id_fkey: {
+    what: "a disclosure superseding another tenant's export",
+    sql: tovd("NULL", "NULL", "$3"),
+    params: [TENANT_FK_B, B.rep1, A.tovd],
+  },
+  tov_disclosure_event_disclosure_id_fkey: {
+    what: "a disclosure history entry for another tenant's export",
+    sql: `INSERT INTO crm.tov_disclosure_event (tenant_id, disclosure_id, kind, actor, content_sha256)
+          VALUES ($1, $2, 'prepared', $3, repeat('c', 64))`,
+    params: [TENANT_FK_B, A.tovd, B.rep1],
+  },
+  tov_disclosure_event_actor_fkey: {
+    what: "a disclosure history entry by another tenant's rep",
+    sql: `INSERT INTO crm.tov_disclosure_event (tenant_id, disclosure_id, kind, actor, content_sha256)
+          VALUES ($1, $2, 'prepared', $3, repeat('c', 64))`,
+    params: [TENANT_FK_B, B.tovd, A.rep1],
+  },
 };
 
 /** Thrown when a probe's row was NOT refused, to force the probe transaction to roll back. */
@@ -1592,6 +1653,13 @@ describe("a cross-tenant reference is refused by the database", () => {
                                       valid_from, source, import_id, recorded_by)
          VALUES ($1, $2, 'contact-fk', 'Dr FK', 'FK-LIC-1', 'FK Authority', 'AE', DATE '2026-01-01', 'import', $3, $4)`,
         [f.lic, tenant, f.limp, f.rep1],
+      );
+      // 0210: a draft disclosure export, the parent its history and a correction name.
+      await tx.query(
+        `INSERT INTO crm.tov_disclosure (id, tenant_id, reporting_year, country, currency, prepared_by, content, csv,
+                                         content_sha256, blocking_issues)
+         VALUES ($1, $2, 2025, 'AE', 'AED', $3, '{}'::jsonb, 'x', repeat('d', 64), 0)`,
+        [f.tovd, tenant, f.rep1],
       );
       await tx.query(
         `INSERT INTO crm.sample_issue (id, tenant_id, erp_movement_id, rep_profile_id, erp_location_id, erp_item_id,
@@ -1779,6 +1847,8 @@ describe("a cross-tenant reference is refused by the database", () => {
     "content_review_event", "content_version_area", "content_version_product", "content_version",
     // 0180-0181: the approval request and the licence register refuse deletion; history is append-only.
     "sample_count_adjustment", "hcp_licence_event", "hcp_licence", "hcp_licence_import",
+    // 0210: an export refuses deletion and its history and consent are append-only.
+    "tov_disclosure_event", "tov_disclosure", "tov_consent",
   ];
 
   const unseed = async (tenant: string): Promise<void> => {
@@ -1792,6 +1862,8 @@ describe("a cross-tenant reference is refused by the database", () => {
         "attachment_access", "attachment_blob", "attachment",
         // 0180-0181: the register's history before the licence, the licence before its import.
         "sample_count_adjustment", "hcp_licence_event", "hcp_licence", "hcp_licence_import",
+        // 0210: the export's history before the export; consent names a rep.
+        "tov_disclosure_event", "tov_disclosure", "tov_consent",
         // 0135-0137, children before parents: the links and the checks name the pin and the
         // pharmacy, and the pin names the pharmacy.
         "visit_place_check", "prescriber_pharmacy_link", "place_location_change", "place_location",

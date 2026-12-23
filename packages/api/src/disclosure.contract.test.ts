@@ -1,0 +1,398 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createHash, createSign, generateKeyPairSync } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import { withTenantContext } from "@crm/db";
+import {
+  appPool,
+  fixtureApprovers,
+  registerFixtureTenant,
+  withFixtureAttribution,
+  TENANT_DISCLOSURE as TENANT,
+  TENANT_DISCLOSURE_OTHER as OTHER,
+} from "@crm/db/testing";
+
+import { startApi, type RunningApi } from "./server.js";
+import type { JwksKey } from "./jwt.js";
+
+/**
+ * The transfers-of-value disclosure through the real API, as `crm_app`, against a real Postgres —
+ * docs/ADR-0021. Every figure is worked out by hand beside the assertion.
+ */
+const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const KEYS: readonly JwksKey[] = [{ kid: "k1", alg: "RS256", key: rsa.publicKey }];
+const ISSUER = "https://idp.test/";
+const AUDIENCE = "crm-pharma";
+const WHY = "compliance preparing the disclosure in the suite";
+
+const b64 = (o: unknown): string => Buffer.from(JSON.stringify(o)).toString("base64url");
+function token(sub: string): string {
+  const header = b64({ alg: "RS256", kid: "k1", typ: "JWT" });
+  const payload = b64({ iss: ISSUER, aud: AUDIENCE, exp: Math.floor(Date.now() / 1000) + 3600, sub });
+  const sig = createSign("RSA-SHA256").update(Buffer.from(`${header}.${payload}`)).sign(rsa.privateKey);
+  return `${header}.${payload}.${sig.toString("base64url")}`;
+}
+
+const PREPARER = "fixture-four-eyes-compliance-proposer";
+const APPROVER = "fixture-four-eyes-compliance-approver";
+const REP = "idp|tov-rep";
+
+const ACCOUNT = "acct_tov";
+const HANA = "ct_tov_hana";
+const OMAR = "ct_tov_omar";
+const LAILA = "ct_tov_laila";
+
+const OWN_TABLES = [
+  "tov_disclosure_event", "tov_disclosure", "tov_consent", "tov_recipient", "tov_expense_treatment", "tov_line_classification",
+  "marketing_request", "marketing_fx_rate", "expense_claim", "sample_transaction", "sample_lot",
+  "contact_snapshot", "account_snapshot",
+];
+const SILENCED = [
+  "tov_disclosure_event", "tov_disclosure", "tov_consent", "tov_recipient", "tov_expense_treatment", "tov_line_classification",
+  "marketing_request", "marketing_fx_rate", "expense_claim", "sample_transaction", "sample_lot", "config_change",
+];
+
+describe("the transfers-of-value disclosure, through the API", () => {
+  let p: Pool;
+  let fx: PoolClient;
+  let api: RunningApi;
+  let baseUrl = "";
+  const ids: Record<string, string> = {};
+
+  const call = async (
+    method: string,
+    path: string,
+    opts: { body?: unknown; sub?: string; tenant?: string } = {},
+  ): Promise<{ status: number; body: any; text: string; headers: Headers }> => {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${token(opts.sub ?? PREPARER)}`,
+      "x-tenant-id": opts.tenant ?? TENANT,
+    };
+    if (opts.body !== undefined) headers["content-type"] = "application/json";
+    const res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers,
+      ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+    });
+    const text = await res.text();
+    let body: unknown = null;
+    try {
+      body = text === "" ? null : JSON.parse(text);
+    } catch {
+      body = null;
+    }
+    return { status: res.status, body, text, headers: res.headers };
+  };
+
+  const sql = <T extends Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T[]> =>
+    withTenantContext(fx, TENANT, async (tx) => (await tx.query<T>(text, params)).rows);
+
+  const cleanup = async (): Promise<void> => {
+    for (const t of [TENANT, OTHER]) {
+      await withTenantContext(fx, t, async (tx) => {
+        for (const table of SILENCED) await tx.query(`ALTER TABLE crm.${table} DISABLE TRIGGER USER`);
+        for (const table of OWN_TABLES) await tx.query(`DELETE FROM crm.${table} WHERE tenant_id = $1`, [t]);
+        await tx.query(
+          `DELETE FROM crm.config_change WHERE tenant_id = $1
+              AND table_name IN ('tov_recipient', 'tov_expense_treatment', 'tov_line_classification', 'marketing_fx_rate')`,
+          [t],
+        );
+        for (const table of SILENCED) await tx.query(`ALTER TABLE crm.${table} ENABLE TRIGGER USER`);
+      });
+    }
+  };
+
+  beforeAll(async () => {
+    p = appPool();
+    fx = await p.connect();
+    await registerFixtureTenant(fx, TENANT, "api — disclosure");
+    await registerFixtureTenant(fx, OTHER, "api — disclosure, other");
+    api = await startApi({
+      pool: p,
+      auth: { issuer: ISSUER, audience: AUDIENCE, jwks: KEYS },
+      onError: (e) => console.error("disclosure.contract: internal error", e),
+    });
+    baseUrl = `http://127.0.0.1:${api.port}`;
+    await cleanup();
+    await withTenantContext(fx, TENANT, async (tx) => {
+      const pair = await fixtureApprovers(tx, TENANT, "compliance");
+      const rep = (
+        await tx.query<{ id: string }>(
+          `INSERT INTO crm.rep_profile (tenant_id, subject, employee_number, display_name, status)
+           VALUES ($1, $2, 'TOV-R1', 'Disclosure Rep', 'active')
+           ON CONFLICT (tenant_id, subject) DO UPDATE SET display_name = EXCLUDED.display_name RETURNING id`,
+          [TENANT, REP],
+        )
+      ).rows[0]!.id;
+      ids["rep"] = rep;
+
+      await tx.query(
+        `INSERT INTO crm.account_snapshot (tenant_id, erp_account_id, name, legal_name, country)
+         VALUES ($1, $2, 'City Hospital', 'City Hospital LLC', 'AE')`,
+        [TENANT, ACCOUNT],
+      );
+      await tx.query(
+        `INSERT INTO crm.contact_snapshot (tenant_id, erp_contact_id, erp_account_id, given_name, family_name, name_withheld)
+         VALUES ($1, $2, $5, 'Hana', 'Saleh', false), ($1, $3, $5, 'Omar', 'Haddad', false), ($1, $4, $5, 'ليلى', 'منصور', false)`,
+        [TENANT, HANA, OMAR, LAILA, ACCOUNT],
+      );
+
+      // Completed marketing requests, written with their filing rules off: filing and approval
+      // are ADR-0015's subject, not this suite's.
+      await tx.query("ALTER TABLE crm.marketing_request DISABLE TRIGGER USER");
+      const req = async (
+        contact: string,
+        name: string,
+        category: string,
+        paidTo: string,
+        cost: string,
+        currency: string,
+        on: string,
+      ): Promise<string> =>
+        (
+          await tx.query<{ id: string }>(
+            `INSERT INTO crm.marketing_request
+               (tenant_id, rep_profile_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id, request_type, planned_on,
+                estimated_cost, currency, justification, tov_category, paid_to, hcp_country, required_steps, state,
+                actual_cost, actual_currency, actual_on, actual_recorded_by, actual_recorded_at, manager_decided_by, manager_decided_at)
+             VALUES ($1, $2, $3, $4, $5, 'item_tov', 'other', $6::date, $7, $8, 'a disclosure suite request', $9, $10, 'AE',
+                     ARRAY['manager'], 'completed', $7, $8, $6::date, $2, now(), $11, now())
+             RETURNING id`,
+            [TENANT, rep, ACCOUNT, contact, name, on, cost, currency, category, paidTo, pair.approver],
+          )
+        ).rows[0]!.id;
+      // Hana: registration 1000 (paid to the congress organiser) and a speaker fee 2000.
+      ids["m1"] = await req(HANA, "Dr Hana Saleh", "event_registration", "third_party", "1000.00", "AED", "2026-03-10");
+      ids["m2"] = await req(HANA, "Dr Hana Saleh", "fee_for_service", "hcp", "2000.00", "AED", "2026-05-01");
+      // Omar: travel 500 USD, at 3.6725 = 1836.25 AED.
+      ids["m3"] = await req(OMAR, "Dr Omar Haddad", "event_travel_accommodation", "third_party", "500.00", "USD", "2026-06-01");
+      // A grant to the hospital, 5000.
+      ids["m4"] = await req(LAILA, "Dr Laila Mansour", "donation_grant", "hco", "5000.00", "AED", "2026-07-01");
+      // Filed as "other": compliance must classify it.
+      ids["m5"] = await req(LAILA, "Dr Laila Mansour", "other", "third_party", "300.00", "AED", "2026-08-01");
+      // Last year: not in this disclosure.
+      ids["m6"] = await req(HANA, "Dr Hana Saleh", "event_registration", "third_party", "999.00", "AED", "2025-12-31");
+      await tx.query("ALTER TABLE crm.marketing_request ENABLE TRIGGER USER");
+
+      await tx.query("ALTER TABLE crm.expense_claim DISABLE TRIGGER USER");
+      const claim = async (contact: string, name: string, category: string, amount: string, on: string): Promise<string> =>
+        (
+          await tx.query<{ id: string }>(
+            `INSERT INTO crm.expense_claim (tenant_id, rep_profile_id, crm_category, amount, currency, incurred_on,
+                                            erp_ledger_account_code, state, submitted_at, approved_at, approved_by,
+                                            erp_account_id, erp_contact_id, hcp_name)
+             VALUES ($1, $2, $3, $4, 'AED', $5::date, '6000', 'approved', now(), now(), $9, $6, $7, $8) RETURNING id`,
+            [TENANT, rep, category, amount, on, ACCOUNT, contact, name, pair.approver],
+          )
+        ).rows[0]!.id;
+      ids["e1"] = await claim(OMAR, "Dr Omar Haddad", "tov_meals", "120.00", "2026-06-02");
+      ids["e2"] = await claim(HANA, "Dr Hana Saleh", "tov_congress_travel", "400.00", "2026-03-11");
+      await tx.query("ALTER TABLE crm.expense_claim ENABLE TRIGGER USER");
+    });
+    // The USD rate, as Marketing settings keep it.
+    await withTenantContext(fx, TENANT, (tx) =>
+      withFixtureAttribution(tx, TENANT, (t) =>
+        t.query(
+          "INSERT INTO crm.marketing_fx_rate (tenant_id, from_currency, to_currency, valid_from, rate) VALUES ($1, 'USD', 'AED', '2026-01-01', 3.6725)",
+          [TENANT],
+        ),
+      ),
+    );
+  });
+
+  afterAll(async () => {
+    await cleanup();
+    await api.close();
+    fx.release();
+    await p.end();
+  });
+
+  const q = "year=2026&country=AE&currency=AED";
+
+  it("is for compliance and administrators only", async () => {
+    expect((await call("GET", `/v1/disclosure/preview?${q}`, { sub: REP })).status).toBe(403);
+    expect((await call("POST", "/v1/disclosure/exports", { sub: REP, body: { year: 2026, country: "AE", currency: "AED" } })).status).toBe(403);
+    expect((await call("GET", `/v1/disclosure/preview?${q}`, { sub: APPROVER })).status).toBe(200);
+  });
+
+  it("names every line it cannot place before anything is fixed", async () => {
+    const r = await call("GET", `/v1/disclosure/preview?${q}`);
+    expect(r.status).toBe(200);
+    const codes = (r.body.issues as { code: string; sourceId?: string }[]).map((i) => `${i.code}:${i.sourceId ?? ""}`).sort();
+    expect(codes).toEqual(
+      [
+        `category_other:${ids["m5"]}`,
+        `expense_category_unmapped:${ids["e1"]}`,
+        `expense_category_unmapped:${ids["e2"]}`,
+        "rd_not_stated:",
+        // The hospital is always named, and has no city or address yet.
+        "recipient_details_missing:",
+      ].sort(),
+    );
+    // Nobody has consented: every doctor is in the aggregate.
+    expect(r.body.individual.hcp).toEqual([]);
+    expect(r.body.individual.hco.map((x: { erpId: string }) => x.erpId)).toEqual([ACCOUNT]);
+  });
+
+  it("refuses a grant of consent without evidence", async () => {
+    const r = await call("POST", "/v1/disclosure/consents", {
+      body: { erpContactId: HANA, hcpName: "Dr Hana Saleh", year: 2026, decision: "granted", reason: WHY },
+    });
+    expect(r.status).toBe(422);
+  });
+
+  it("takes compliance's decisions, attributed", async () => {
+    const ok = (s: number): void => expect(s).toBeLessThan(300);
+    ok((await call("PUT", "/v1/disclosure/expense-treatments/tov_meals", { body: { treatment: "excluded_meal", reason: WHY } })).status);
+    ok((await call("PUT", "/v1/disclosure/expense-treatments/tov_congress_travel", { body: { treatment: "event_travel_accommodation", reason: WHY } })).status);
+    ok((await call("PUT", `/v1/disclosure/lines/marketing/${ids["m5"]}`, { body: { treatment: "fee_for_service_expenses", recipient: "hcp", reason: WHY } })).status);
+    // A fee without whom it was paid to is refused.
+    expect((await call("PUT", `/v1/disclosure/lines/marketing/${ids["m5"]}`, { body: { treatment: "fee_for_service", reason: WHY } })).status).toBe(422);
+    ok((await call("PUT", `/v1/disclosure/recipients/hco/${ACCOUNT}`, { body: { city: "Dubai", address: "Hospital Street 1", reason: WHY } })).status);
+    ok((await call("PUT", `/v1/disclosure/recipients/hcp/${HANA}`, { body: { city: "Dubai", address: "Clinic Road 7", uniqueIdentifier: "DHA-123", reason: WHY } })).status);
+    ok((await call("POST", "/v1/disclosure/consents", { body: { erpContactId: HANA, hcpName: "Dr Hana Saleh", year: 2026, decision: "granted", evidenceReference: "form TOV-2026-001", reason: WHY } })).status);
+    ok((await call("POST", "/v1/disclosure/consents", { body: { erpContactId: OMAR, hcpName: "Dr Omar Haddad", year: 2026, decision: "refused", reason: WHY } })).status);
+    const logged = await sql<{ n: string }>(
+      "SELECT count(*)::text AS n FROM crm.config_change WHERE table_name IN ('tov_recipient', 'tov_expense_treatment', 'tov_line_classification')",
+    );
+    expect(Number(logged[0]!.n)).toBe(5);
+    // Consent is append-only.
+    await expect(sql("UPDATE crm.tov_consent SET decision = 'refused' WHERE erp_contact_id = $1", [HANA])).rejects.toThrow(/append-only/);
+  });
+
+  let draft = "";
+
+  it("prepares a draft with individual and aggregate rows, consent respected", async () => {
+    const r = await call("POST", "/v1/disclosure/exports", {
+      body: { year: 2026, country: "AE", currency: "AED", rdAmount: "0.00", rdSource: "R&D ledger 2026, finance" },
+    });
+    expect(r.status).toBe(201);
+    draft = r.body.id;
+    expect(r.body.status).toBe("draft");
+    expect(r.body.blockingIssues).toBe(0);
+    const c = r.body.content;
+    // Hana consented: named, registration 1000, travel 400 (the claim), fee 2000 = 3400.
+    expect(c.individual.hcp).toHaveLength(1);
+    expect(c.individual.hcp[0]).toMatchObject({
+      erpId: HANA,
+      fullName: "Hana Saleh",
+      city: "Dubai",
+      address: "Clinic Road 7",
+      uniqueIdentifier: "DHA-123",
+      total: "3400.00",
+    });
+    expect(c.individual.hcp[0].amounts).toMatchObject({ event_registration: "1000.00", event_travel_accommodation: "400.00", fee_for_service: "2000.00" });
+    // Omar refused, Laila never asked: aggregate — travel 1836.25 (Omar), related expenses 300 (Laila).
+    expect(c.aggregate.hcp.amounts).toMatchObject({ event_travel_accommodation: "1836.25", fee_for_service_expenses: "300.00" });
+    expect(c.aggregate.hcp.total).toBe("2136.25");
+    expect(c.aggregate.hcp.totalRecipients).toBe(2);
+    // 2 of 3 doctors are in the aggregate.
+    expect(c.aggregate.hcp.totalPercent).toBe("66.67");
+    // Travel: Hana and Omar have travel, Omar is aggregate = 50%.
+    expect(c.aggregate.hcp.percent.event_travel_accommodation).toBe("50.00");
+    // The hospital: the grant, named.
+    expect(c.individual.hco[0]).toMatchObject({ erpId: ACCOUNT, fullName: "City Hospital LLC", total: "5000.00" });
+    // The meal is excluded and counted; last year's request is not here at all.
+    expect(c.exclusions.meals).toEqual({ lines: 1, amount: "120.00" });
+    expect(c.linesIncluded).toBe(6);
+    const events = await call("GET", `/v1/disclosure/exports/${draft}`);
+    expect(events.body.events.map((e: { kind: string }) => e.kind)).toEqual(["prepared"]);
+  });
+
+  it("refuses the preparer's own approval", async () => {
+    const r = await call("POST", `/v1/disclosure/exports/${draft}/approve`, { body: {} });
+    expect(r.status).toBe(403);
+  });
+
+  it("refuses to approve a draft whose records changed since it was prepared", async () => {
+    // Laila consents after the draft was prepared: the draft no longer says what the records say.
+    expect(
+      (await call("POST", "/v1/disclosure/consents", { body: { erpContactId: LAILA, hcpName: "Dr Laila Mansour", year: 2026, decision: "granted", evidenceReference: "form TOV-2026-002", reason: WHY } })).status,
+    ).toBe(201);
+    const r = await call("POST", `/v1/disclosure/exports/${draft}/approve`, { sub: APPROVER, body: {} });
+    expect(r.status).toBe(409);
+    expect(r.body.detail).toMatch(/changed since it was prepared/);
+    expect((await call("POST", `/v1/disclosure/exports/${draft}/discard`, { body: { reason: "superseded by the late consent of Dr Mansour" } })).status).toBe(200);
+  });
+
+  let final = "";
+
+  it("approves a fresh draft by a second person, then holds it immutable", async () => {
+    // Laila now named, so she needs details.
+    await call("PUT", `/v1/disclosure/recipients/hcp/${LAILA}`, { body: { city: "Abu Dhabi", address: "Corniche 3", reason: WHY } });
+    const prep = await call("POST", "/v1/disclosure/exports", {
+      body: { year: 2026, country: "AE", currency: "AED", rdAmount: "0.00", rdSource: "R&D ledger 2026, finance" },
+    });
+    expect(prep.status).toBe(201);
+    expect(prep.body.blockingIssues).toBe(0);
+    expect(prep.body.content.individual.hcp.map((x: { erpId: string }) => x.erpId)).toEqual([HANA, LAILA]);
+    final = prep.body.id;
+    const ok = await call("POST", `/v1/disclosure/exports/${final}/approve`, { sub: APPROVER, body: { note: "checked against finance" } });
+    expect(ok.status).toBe(200);
+    expect(ok.body.status).toBe("final");
+    expect(ok.body.current).toBe(true);
+    expect(ok.body.events.map((e: { kind: string }) => e.kind)).toEqual(["prepared", "approved"]);
+
+    expect((await call("POST", `/v1/disclosure/exports/${final}/approve`, { sub: APPROVER, body: {} })).status).toBe(409);
+    expect((await call("POST", `/v1/disclosure/exports/${final}/discard`, { body: { reason: "trying to discard a final export" } })).status).toBe(409);
+    await expect(sql("UPDATE crm.tov_disclosure SET csv = 'tampered' WHERE id = $1", [final])).rejects.toThrow(/tov-disclosure-immutable/);
+    await expect(sql("UPDATE crm.tov_disclosure SET status = 'discarded' WHERE id = $1", [final])).rejects.toThrow(/tov-disclosure-immutable/);
+    await expect(sql("DELETE FROM crm.tov_disclosure WHERE id = $1", [final])).rejects.toThrow(/never deleted/);
+  });
+
+  it("serves the final file exactly as approved, and records every download", async () => {
+    const stored = await sql<{ csv: string; content_sha256: string }>("SELECT csv, content_sha256 FROM crm.tov_disclosure WHERE id = $1", [final]);
+    const f = await call("GET", `/v1/disclosure/exports/${final}/file?format=csv`);
+    expect(f.status).toBe(200);
+    expect(f.text).toBe(stored[0]!.csv);
+    expect(createHash("sha256").update(f.text, "utf8").digest("hex")).toBe(stored[0]!.content_sha256);
+    expect(f.headers.get("x-content-sha256")).toBe(stored[0]!.content_sha256);
+    expect(f.headers.get("content-disposition")).toContain("transfers-of-value-2026-AE-AED.csv");
+    expect(f.text).toContain("individual,HCP,amount,ليلى منصور,Abu Dhabi,AE,Corniche 3,");
+    expect(f.text).toContain("aggregate,R&D,amount");
+    // Read as bytes: a text decoder would swallow the byte-order mark this format exists to send.
+    const xl = await fetch(`${baseUrl}/v1/disclosure/exports/${final}/file?format=excel`, {
+      headers: { authorization: `Bearer ${token(PREPARER)}`, "x-tenant-id": TENANT },
+    });
+    const bytes = Buffer.from(await xl.arrayBuffer());
+    expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(bytes.subarray(3).toString("utf8")).toBe(stored[0]!.csv);
+    const note = await call("GET", `/v1/disclosure/exports/${final}/file?format=note`);
+    expect(note.text).toContain("Section 1.02");
+    const detail = await call("GET", `/v1/disclosure/exports/${final}`);
+    expect(detail.body.events.filter((e: { kind: string }) => e.kind === "downloaded").map((e: { detail: string }) => e.detail)).toEqual([
+      "csv",
+      "excel",
+      "note",
+    ]);
+    // A draft's file says it is a draft on its first line.
+    const d = await call("GET", `/v1/disclosure/exports/${draft}/file`);
+    expect(d.text.split("\r\n")[0]).toMatch(/^DISCARDED - not approved; do not publish/);
+  });
+
+  it("corrects a final disclosure only by a new export that supersedes it", async () => {
+    const noReason = await call("POST", "/v1/disclosure/exports", {
+      body: { year: 2026, country: "AE", currency: "AED", rdAmount: "0.00", rdSource: "R&D ledger 2026, finance" },
+    });
+    expect(noReason.status).toBe(422);
+    const prep = await call("POST", "/v1/disclosure/exports", {
+      body: { year: 2026, country: "AE", currency: "AED", rdAmount: "1500.00", rdSource: "R&D ledger 2026, restated", supersedeReason: "the R&D aggregate was restated by finance" },
+    });
+    expect(prep.status).toBe(201);
+    expect(prep.body.supersedesId).toBe(final);
+    const ok = await call("POST", `/v1/disclosure/exports/${prep.body.id}/approve`, { sub: APPROVER, body: {} });
+    expect(ok.status).toBe(200);
+    const list = await call("GET", "/v1/disclosure/exports?year=2026&country=AE");
+    const byId = new Map((list.body.data as { id: string; status: string; current: boolean }[]).map((x) => [x.id, x]));
+    expect(byId.get(final)).toMatchObject({ status: "final", current: false });
+    expect(byId.get(prep.body.id)).toMatchObject({ status: "final", current: true });
+    expect(byId.get(draft)).toMatchObject({ status: "discarded" });
+  });
+
+  it("shows another tenant nothing", async () => {
+    await withTenantContext(fx, OTHER, (tx) => fixtureApprovers(tx, OTHER, "compliance"));
+    const r = await call("GET", "/v1/disclosure/exports", { tenant: OTHER });
+    expect(r.status).toBe(200);
+    expect(r.body.data).toEqual([]);
+    expect((await call("GET", `/v1/disclosure/exports/${final}`, { tenant: OTHER })).status).toBe(404);
+  });
+});

@@ -37,8 +37,14 @@ export interface ServiceTokenRequest {
   readonly issuer: string;
   readonly audience: string;
   readonly tenantId: string;
-  /** EXACTLY ONE ERP role. See the validation below for why this is not a list. */
+  /** The primary ERP role: the first entry of `scope`. */
   readonly role: string;
+  /**
+   * Further ERP roles, after the primary one in `scope`. The ERP reads every space-separated
+   * scope, the first as the primary role and the rest as secondary roles (CrossEngin ADR-0369),
+   * so a tenant that needs what two roles grant names both (docs/ADR-0021 §9).
+   */
+  readonly secondaryRoles?: readonly string[];
   readonly subject: string;
   readonly ttlSeconds: number;
   readonly nowSeconds: number;
@@ -82,16 +88,21 @@ export async function mintServiceToken(
     throw new ServiceTokenError(`tenant_id must be a UUID; got ${JSON.stringify(req.tenantId)}`);
   }
 
-  // One role, no whitespace. The ERP splits `scope` on spaces and reads only the
-  // first entry as the principal's role, so "sales_rep controller" would grant
-  // sales_rep and discard the rest — while reading as though it granted both.
-  if (req.role === "") throw new ServiceTokenError("role must not be empty");
-  if (/\s/.test(req.role)) {
-    throw new ServiceTokenError(
-      `role must be a single scope with no whitespace; got ${JSON.stringify(req.role)}. ` +
-        `The ERP reads only the first space-separated scope as the role, so the rest would be silently ignored.`,
-    );
+  // Each role is one scope: no whitespace and not empty. The claim is space-separated, so a role
+  // containing a space would arrive as two roles, neither of them the one configured. The ERP used
+  // to read only the first scope; since CrossEngin ADR-0369 it reads every one, the first as the
+  // primary role, which is why a list is now meaningful (docs/ADR-0021 §9).
+  const scopes = [req.role, ...(req.secondaryRoles ?? [])];
+  for (const role of scopes) {
+    if (role === "") throw new ServiceTokenError("role must not be empty");
+    if (/\s/.test(role)) {
+      throw new ServiceTokenError(
+        `role must be a single scope with no whitespace; got ${JSON.stringify(role)}. ` +
+          `The ERP splits scope on spaces, so it would read this as two roles, neither of them this one.`,
+      );
+    }
   }
+  const scope = [...new Set(scopes)].join(" ");
 
   if (!Number.isInteger(req.ttlSeconds) || req.ttlSeconds < MIN_TTL_SECONDS || req.ttlSeconds > MAX_TTL_SECONDS) {
     throw new ServiceTokenError(
@@ -117,7 +128,7 @@ export async function mintServiceToken(
     // the `x-tenant-id` header, rejecting a mismatch as `tenant_mismatch`. The
     // header alone is spoofable; this is what makes it not matter.
     tenant_id: req.tenantId,
-    scope: req.role,
+    scope,
     iat: req.nowSeconds,
     nbf: req.nowSeconds - NOT_BEFORE_SKEW_SECONDS,
     exp,

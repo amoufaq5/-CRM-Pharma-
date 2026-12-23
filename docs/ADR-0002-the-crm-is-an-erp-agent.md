@@ -182,8 +182,9 @@ every claim), or post the claim another way. Until then, expense claims do not r
   is still an ERP change, recorded there.
 - ~~An agent-key rotation has no overlap.~~ Closed by ADR-0008 §1: the CRM moves to a second
   agent, verified and confirmed before the first is revoked.
-- The service-token gate was not re-run. ~~Its drivers still assume a role that can write
-  `LeaveRequest`.~~ Answered by ADR-0016 §16: they default to `hr_manager`, the role the pinned ERP
-  manifest grants those writes; the re-run itself stays open.
+- ~~The service-token gate was not re-run. Its drivers still assume a role that can write
+  `LeaveRequest`.~~ Answered by ADR-0016 §16 (the drivers default to `hr_manager`) and closed by
+  ADR-0021 §9: the gate was re-run and passes, with a service token now carrying `hr_manager` plus
+  the secondary roles that let it read what it reads.
 - ~~The live gate runs the ERP as the cluster superuser.~~ Closed by ADR-0008 §3: it runs as
   `crossengin_app`, created by the ERP's own `app-role.sql`.

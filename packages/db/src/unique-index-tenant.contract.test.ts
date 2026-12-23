@@ -270,7 +270,7 @@ describe("every unique index on a tenant-scoped table (0035, 0032, 0043)", () =>
    * cannot be classified mechanically: what matters is that each one's key is already confined,
    * which the rule above covers, and that somebody has looked at the predicate.
    */
-  it("has seventeen partial unique indexes, none of them confined by their predicate", async () => {
+  it("has twenty-one partial unique indexes, none of them confined by their predicate", async () => {
     const { rows } = await client.query<{ index: string; pred: string }>(
       `SELECT i.relname AS index, pg_get_expr(ix.indpred, ix.indrelid) AS pred
          FROM pg_index ix
@@ -312,6 +312,13 @@ describe("every unique index on a tenant-scoped table (0035, 0032, 0043)", () =>
       "uq_service_key_one_active",
       // 0100: a company code is optional, so the key covers only the tenants that have one.
       "uq_tenant_sign_in_code",
+      // 0210 (docs/ADR-0021): one first final disclosure per year and country, each superseded
+      // once; one detail row per doctor and per organisation. Every key carries tenant_id; the
+      // predicates are the status and the recipient kind.
+      "uq_tov_disclosure_first_final",
+      "uq_tov_disclosure_superseded_once",
+      "uq_tov_recipient_hco",
+      "uq_tov_recipient_hcp",
     ]);
     // EVERY predicate selects by STATE — a status, a state, a non-null transfer — and never by
     // tenant. That matters because a predicate is evaluated with row security disabled like the

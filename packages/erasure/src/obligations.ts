@@ -1,7 +1,7 @@
 /**
  * The retention-obligation vocabulary, and which half of it is not ours.
  *
- * Mirrors `crm.retention_obligations()` (migration 0051), which in turn takes five codes
+ * Mirrors `crm.retention_obligations()` (migrations 0051 and 0212), which in turn takes eight codes
  * verbatim from CrossEngin's `RETENTION_OBLIGATIONS` in
  * `packages/tenant-lifecycle/src/gdpr-deletion.ts`. The spellings are deliberate: a CRM
  * obligation the ERP's enum can express uses the ERP's word for it, so a deletion recorded on
@@ -21,6 +21,11 @@ export const ERP_RETENTION_OBLIGATIONS = [
   "audit_logs_3y",
   "financial_transactions_7y",
   "anti_money_laundering_5y",
+  // The ERP's per-jurisdiction e-invoice retention (its ADR-0538, ADR-0545), added by 0212 after
+  // the service-token gate's re-run found the two vocabularies apart (docs/ADR-0021 §9).
+  "ksa_vat_einvoices_6y",
+  "uae_tax_records_5y",
+  "egy_tax_records_5y",
   "none",
 ] as const;
 

@@ -220,6 +220,7 @@ async function main(): Promise<void> {
           tenantId: e.tenantId,
           kid: e.kid,
           role: e.role,
+          secondaryRoles: e.secondaryRoles,
           jti: e.jti,
           expiresAt: new Date(e.expiresAtSeconds * 1000).toISOString(),
         }),
