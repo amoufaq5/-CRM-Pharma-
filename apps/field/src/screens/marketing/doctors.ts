@@ -21,13 +21,15 @@ import {
 } from "./api.js";
 import { t, th } from "./i18n.js";
 import { requestRows } from "./requests.js";
+import { doctorLabel, ensureDoctorNames } from "../doctors/directory.js";
 
 /**
  * A doctor's page (docs/ADR-0015 §2–§3): the adoption stage per product with its history, the
  * control that sets it, what the company spent on the doctor, and their marketing requests.
  *
- * The CRM keeps no list of doctors of its own — contacts live in the ERP — so a doctor is opened
- * by account and contact id, from the finder below or from a link that carries them.
+ * A doctor is opened by account and contact id, from the doctor list (`screens/doctors`, docs/
+ * ADR-0017) or from a link that carries them. The name comes from the CRM's mirror of the ERP's
+ * contacts when it holds one, and otherwise from the link's `?name=` as the rep typed it.
  */
 
 interface CostCard {
@@ -68,39 +70,6 @@ function value(root: ParentNode, name: string): string {
   return el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement ? el.value.trim() : "";
 }
 
-// ---- the finder -------------------------------------------------------------------------------
-
-export function renderFinder(): string {
-  const accounts = state.accounts
-    .map((a) => `<option value="${escapeHtml(a.erp_account_id)}">${escapeHtml(text(a.name, a.erp_account_id))}</option>`)
-    .join("");
-  return section({
-    heading: th("finderHeading"),
-    body: `${notice("note", th("finderNote"))}<form id="mkt-finder">
-      ${field(th("account"), `<select name="mkt-find-account"><option value="">${th("chooseAccount")}</option>${accounts}</select>`)}
-      ${field(th("contactId"), `<input type="text" name="mkt-find-contact" dir="ltr" autocomplete="off" />`)}
-      ${field(th("hcpName"), `<input type="text" name="mkt-find-name" maxlength="200" />`)}
-      ${actions(button({ label: th("open"), id: "mkt-find" }))}
-    </form>`,
-  });
-}
-
-export function wireFinder(root: HTMLElement): void {
-  root.querySelector("#mkt-find")?.addEventListener("click", () => {
-    const account = value(root, "mkt-find-account");
-    const contact = value(root, "mkt-find-contact");
-    const name = value(root, "mkt-find-name");
-    if (account === "" || contact === "" || name === "") {
-      captureFormDraft();
-      say("error", t("fillFinder"));
-      render();
-      return;
-    }
-    clearFormDraft();
-    globalThis.location.hash = href("/doctors/:accountId/:contactId", { accountId: account, contactId: contact }, { name });
-  });
-}
-
 // ---- the page ---------------------------------------------------------------------------------
 
 function costPath(contactId: string, q: URLSearchParams): string {
@@ -123,6 +92,7 @@ export async function loadDoctor(ctx: RouteContext): Promise<void> {
     call<CostCard>("GET", costPath(contactId, ctx.query)),
     loadMe(),
     loadProducts(),
+    ensureDoctorNames([contactId]),
   ]);
   if (page.ok) {
     view.page = page.body;
@@ -191,7 +161,7 @@ function renderCost(ctx: RouteContext): string {
 export function renderDoctor(ctx: RouteContext): string {
   const accountId = ctx.params["accountId"] ?? "";
   const contactId = ctx.params["contactId"] ?? "";
-  const name = ctx.query.get("name") ?? contactId;
+  const name = doctorLabel(contactId, ctx.query.get("name"));
   if (view.failed !== null) return state.online ? errorState(escapeHtml(view.failed)) : offlineState();
   const p = view.page;
   if (p === null) return loadingState();
@@ -256,7 +226,7 @@ export function renderDoctor(ctx: RouteContext): string {
 export function wireDoctor(ctx: RouteContext, root: HTMLElement): void {
   const accountId = ctx.params["accountId"] ?? "";
   const contactId = ctx.params["contactId"] ?? "";
-  const name = ctx.query.get("name") ?? contactId;
+  const name = doctorLabel(contactId, ctx.query.get("name"));
   root.querySelector("#mkt-stage-save")?.addEventListener("click", () => {
     const body = {
       erpAccountId: accountId,

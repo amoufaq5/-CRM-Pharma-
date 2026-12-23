@@ -18,7 +18,6 @@ export const en = {
   menuApprovals: "Marketing approvals",
   menuApprovalsDescription: "Requests waiting for your decision as the rep's manager or as a marketing approver.",
   menuDoctors: "Doctors",
-  menuDoctorsDescription: "A doctor's adoption stage for each product, what the company has spent on them, and their requests.",
   menuReport: "Acquisition cost and conversion",
   menuReportDescription: "For a period and a product: doctors targeted, converted, the spend on them and the cost per conversion.",
   menuSettings: "Marketing settings",
@@ -121,12 +120,9 @@ export const en = {
   queueHeading: "Waiting for my decision",
   queueEmpty: "Nothing is waiting for you.",
 
-  // ---- doctor finder ----
-  finderHeading: "Open a doctor",
-  finderNote:
-    "Choose the account where you see the doctor and type their ERP contact id and name. The stage, the cost and the requests are read from the server.",
-  open: "Open",
-  fillFinder: "Choose an account and type the contact id and the name.",
+  // ---- the doctor, carried from the doctor list or a visit (docs/ADR-0017) ----
+  doctorCarried: "For {name} at {account}.",
+  pickDoctorHint: "Opened without a doctor: pick one from the doctor list to fill these in, or type the ERP contact id and name.",
 
   // ---- doctor page ----
   doctorHeading: "{name}",

@@ -8,6 +8,7 @@ import { actions, button, emptyState, list, listItem, notice, section } from "..
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
 import { loadVisitPlaceCheck, renderVisitPlaceCheck } from "../places/review.js";
+import { doctorLabel, doctorLabelHtml, ensureDoctorNames, knownDoctor } from "../doctors/directory.js";
 import { seg, sendJson, VisitOnly, type LedgerRow, type VisitLine } from "./api.js";
 import { t, th } from "./i18n.js";
 import { fromServer, isFinalVisit, queuedVisits, visitActions, type ViewVisit } from "./model.js";
@@ -54,7 +55,13 @@ function renderBody(v: ViewVisit, lines: readonly VisitLine[], now: number): str
     ...(v.durationMinutes !== null ? [[t("duration"), t("minutesValue", { count: v.durationMinutes })]] : []),
     ...(v.outcome !== null ? [[t("outcome"), outcomeLabel(v.outcome)]] : []),
   ] as const;
-  const factList = `<dl class="facts">${facts.map(([k, val]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(val)}</dd>`).join("")}</dl>`;
+  // The doctor, by name from the contact mirror (docs/ADR-0017), linking to their page; trusted
+  // HTML from the directory, which escapes what it inserts.
+  const doctorFact =
+    v.contactId !== null
+      ? `<dt>${escapeHtml(t("doctor"))}</dt><dd><a href="${escapeHtml(href("/doctors/:contactId", { contactId: v.contactId }))}">${doctorLabelHtml(v.contactId)}</a></dd>`
+      : "";
+  const factList = `<dl class="facts">${facts.map(([k, val]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(val)}</dd>`).join("")}${doctorFact}</dl>`;
 
   const notes = v.notes !== null && v.notes !== "" ? `<p class="prewrap" dir="auto">${escapeHtml(v.notes)}</p>` : notice("note", th("noNotes"));
 
@@ -122,7 +129,8 @@ function renderSamples(v: ViewVisit, now: number): string {
       : actions(
           linkButton(href("/samples", {}, { visit: v.id, account: v.accountId }), th("handOutSamples"), { secondary: true }),
           // A marketing request filed from the visit names it (docs/ADR-0015).
-          linkButton(href("/marketing/new", {}, { visit: v.id, account: v.accountId }), th("requestMarketing"), { secondary: true }),
+          // It carries the visit's doctor too (docs/ADR-0017), so the form does not ask again.
+          linkButton(href("/marketing/new", {}, marketingQuery(v)), th("requestMarketing"), { secondary: true }),
         );
   const body = v.queued
     ? queued.length === 0
@@ -226,6 +234,23 @@ async function addNote(id: string, note: string): Promise<void> {
 
 /** Entering the screen: the visit, and the ledger for what was handed over during it. */
 export async function enterVisitDetail(id: string): Promise<void> {
-  const queued = queuedVisits(state.outbox, authorId()).some((v) => v.id === id);
+  const queuedVisit = queuedVisits(state.outbox, authorId()).find((v) => v.id === id) ?? null;
+  const queued = queuedVisit !== null;
   await Promise.all([queued ? Promise.resolve() : loadVisit(id), loadLedger(), queued ? Promise.resolve() : loadVisitPlaceCheck(id)]);
+  const contact = queuedVisit?.contactId ?? visits.detail.get(id).data?.visit.erp_contact_id ?? null;
+  await ensureDoctorNames([contact]);
+}
+
+/** The query a marketing request raised from a visit carries: the visit, its account and doctor. */
+export function marketingQuery(v: Pick<ViewVisit, "id" | "accountId" | "contactId">): Record<string, string> {
+  const q: Record<string, string> = { visit: v.id, account: v.accountId };
+  if (v.contactId !== null) {
+    q["contact"] = v.contactId;
+    const known = knownDoctor(v.contactId);
+    if (known !== null) {
+      const name = doctorLabel(v.contactId);
+      if (name !== v.contactId) q["name"] = name;
+    }
+  }
+  return q;
 }

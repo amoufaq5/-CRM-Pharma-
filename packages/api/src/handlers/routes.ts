@@ -201,6 +201,7 @@ import { applyOrganisationProposal, registerOrganisationRoutes } from "./organis
 import { registerPlaceRoutes } from "./places-routes.js";
 import { registerContentRoutes } from "./content-routes.js";
 import { registerMarketingRoutes } from "./marketing-routes.js";
+import { registerDoctorRoutes } from "./doctors.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 import { addSignInRoutes, type SignInDeps } from "./signin.js";
@@ -4408,6 +4409,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   registerContentRoutes(router, helpers);
   // Marketing requests, adoption stages, cost per doctor (0145–0148); docs/ADR-0015.
   registerMarketingRoutes(router, helpers);
+  // Doctors by name: the contact mirror as a list, a search and a lookup (0170); docs/ADR-0017.
+  registerDoctorRoutes(router, helpers);
 
   return router;
 }

@@ -1,7 +1,7 @@
 import { state } from "../../app/state.js";
 import { registerRoute } from "../../router.js";
 import { currentMe } from "./api.js";
-import { loadDoctor, renderDoctor, renderFinder, wireDoctor, wireFinder } from "./doctors.js";
+import { loadDoctor, renderDoctor, wireDoctor } from "./doctors.js";
 import { t } from "./i18n.js";
 import { loadReport, renderReport, wireReport } from "./report.js";
 import {
@@ -45,7 +45,7 @@ registerRoute({
   area: "marketing",
   title: () => t("formHeading"),
   render: (ctx) => renderForm(ctx),
-  load: () => loadForm(),
+  load: (ctx) => loadForm(ctx),
   wire: (_ctx, root) => wireForm(root),
 });
 
@@ -58,15 +58,8 @@ registerRoute({
   wire: (_ctx, root) => wireOne(root),
 });
 
-registerRoute({
-  path: "/doctors",
-  area: "marketing",
-  title: () => t("menuDoctors"),
-  render: () => renderFinder(),
-  wire: (_ctx, root) => wireFinder(root),
-  menu: { order: 42, label: () => t("menuDoctors"), description: () => t("menuDoctorsDescription") },
-});
-
+// The doctor finder that stood at `/doctors` (an account, a typed id and a typed name) is replaced by
+// the doctor list in `screens/doctors` (docs/ADR-0017), which links to the page below.
 registerRoute({
   path: "/doctors/:accountId/:contactId",
   area: "marketing",

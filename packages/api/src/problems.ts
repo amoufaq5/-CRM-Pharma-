@@ -218,6 +218,15 @@ export function toProblem(err: unknown): ApiError {
   const name = (err as { name?: string })?.name ?? "";
   const message = (err as { message?: string })?.message ?? "";
 
+  // 0170 (docs/ADR-0017): a decision naming a doctor the contact mirror does not hold, or holds at
+  // another account. Raised by one trigger on five tables, whatever store wrote the row, so it is
+  // recognised here by its rule's prefix rather than by a class each store would have to throw.
+  // A 422: the request names the wrong doctor, and picking from the list is the remedy. The
+  // sentence names when the contacts last synced, so it travels intact.
+  if ((err as { code?: string })?.code === "23514" && message.startsWith("named-contact: ")) {
+    return new ApiError("validation_failed", message.slice("named-contact: ".length), { erpContactId: "named_contact" });
+  }
+
   switch (name) {
     case "OutsideTerritoryError":
       return new ApiError("outside_territory", message);

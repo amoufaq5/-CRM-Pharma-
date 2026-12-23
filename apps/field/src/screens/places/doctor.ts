@@ -7,6 +7,7 @@ import { render } from "../../shell/render.js";
 import { actions, button, errorState, field, list, listItem, loadingState, notice, offlineState, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
+import { doctorLabel, doctorLabelHtml, ensureDoctorNames } from "../doctors/directory.js";
 import { t, th } from "./i18n.js";
 import { widerRadius, type Link, type NearbyPharmacy, type Place } from "./model.js";
 import { decideChange, renderPin, savePin } from "./pin.js";
@@ -24,6 +25,8 @@ import { call, currentPosition, distanceText, failed, mapsLink, needsNetwork, se
 
 interface DoctorScreen {
   accountId: string | null;
+  /** The one doctor at the account whose own practice this is (`?contact=`, ADR-0017), or null. */
+  contactId: string | null;
   loaded: boolean;
   failed: string | null;
   forbidden: boolean;
@@ -39,6 +42,7 @@ interface DoctorScreen {
 
 const doctor: DoctorScreen = {
   accountId: null,
+  contactId: null,
   loaded: false,
   failed: null,
   forbidden: false,
@@ -60,6 +64,11 @@ function storage(): Storage | null {
   } catch {
     return null;
   }
+}
+
+/** The device cache key: one per account, and one per doctor with a practice of their own. */
+export function nearbyKey(accountId: string, contactId: string | null): string {
+  return contactId === null ? accountId : `${accountId}:${contactId}`;
 }
 
 function cacheNearby(accountId: string, data: readonly NearbyPharmacy[], radiusKm: number): void {
@@ -85,9 +94,15 @@ function cachedNearby(accountId: string): { at: number; radiusKm: number; data: 
 const accountLabel = (accountId: string): string =>
   state.accounts.find((a) => a.erp_account_id === accountId)?.name ?? accountId;
 
-export async function loadDoctor(accountId: string): Promise<void> {
-  if (doctor.accountId !== accountId) {
+/** The query the screen's reads carry for the doctor, empty for the account's own pin. */
+function contactQuery(prefix: "?" | "&"): string {
+  return doctor.contactId === null ? "" : `${prefix}contact=${seg(doctor.contactId)}`;
+}
+
+export async function loadDoctor(accountId: string, contactId: string | null = null): Promise<void> {
+  if (doctor.accountId !== accountId || doctor.contactId !== contactId) {
     doctor.accountId = accountId;
+    doctor.contactId = contactId;
     doctor.loaded = false;
     doctor.nearby = null;
     doctor.nearbyAt = null;
@@ -97,15 +112,19 @@ export async function loadDoctor(accountId: string): Promise<void> {
   doctor.failed = null;
   doctor.forbidden = false;
   const [place, links] = await Promise.all([
-    call<{ place: Place | null }>("GET", `/v1/places/accounts/${seg(accountId)}`),
-    call<{ data: Link[] }>("GET", `/v1/accounts/${seg(accountId)}/pharmacy-links?history=true`),
+    call<{ place: Place | null }>("GET", `/v1/places/accounts/${seg(accountId)}${contactQuery("?")}`),
+    call<{ data: Link[] }>(
+      "GET",
+      `/v1/accounts/${seg(accountId)}/pharmacy-links?history=true${contactId === null ? "" : `&contactId=${seg(contactId)}`}`,
+    ),
+    ensureDoctorNames([contactId]),
   ]);
   if (!place.ok) {
     doctor.forbidden = place.status === 403 || place.status === 404;
     doctor.failed = place.text;
     doctor.loaded = false;
     // Offline: the nearby list may still be on the device.
-    const cached = cachedNearby(accountId);
+    const cached = cachedNearby(nearbyKey(accountId, contactId));
     if (place.status === null && cached !== null) {
       doctor.nearby = cached.data;
       doctor.nearbyAt = cached.at;
@@ -126,14 +145,16 @@ export async function loadDoctor(accountId: string): Promise<void> {
 async function loadNearby(from?: { latitude: number; longitude: number }): Promise<void> {
   const accountId = doctor.accountId;
   if (accountId === null) return;
+  const key = nearbyKey(accountId, doctor.contactId);
   const q = new URLSearchParams({ accountId, radiusKm: String(doctor.radiusKm) });
+  if (doctor.contactId !== null) q.set("contactId", doctor.contactId);
   if (from !== undefined) {
     q.set("lat", String(from.latitude));
     q.set("lng", String(from.longitude));
   }
   const answer = await call<{ data: NearbyPharmacy[] }>("GET", `/v1/pharmacies/nearby?${q.toString()}`);
   if (!answer.ok) {
-    const cached = cachedNearby(accountId);
+    const cached = cachedNearby(key);
     if (answer.status === null && cached !== null) {
       doctor.nearby = cached.data;
       doctor.nearbyAt = cached.at;
@@ -147,12 +168,12 @@ async function loadNearby(from?: { latitude: number; longitude: number }): Promi
   doctor.nearby = answer.body.data;
   doctor.nearbyAt = null;
   doctor.nearbyFailed = null;
-  if (from === undefined) cacheNearby(accountId, answer.body.data, doctor.radiusKm);
+  if (from === undefined) cacheNearby(key, answer.body.data, doctor.radiusKm);
   render();
 }
 
-export function renderDoctor(accountId: string, now: number): string {
-  if (doctor.accountId !== accountId) return loadingState();
+export function renderDoctor(accountId: string, now: number, contactId: string | null = null): string {
+  if (doctor.accountId !== accountId || doctor.contactId !== contactId) return loadingState();
   if (!doctor.loaded) {
     if (doctor.forbidden) return notice("warn", th("doctorNotCovered"));
     if (doctor.failed !== null) {
@@ -161,7 +182,12 @@ export function renderDoctor(accountId: string, now: number): string {
     }
     return loadingState();
   }
-  return `<p><strong>${escapeHtml(accountLabel(accountId))}</strong></p>${renderPin(doctor.place, "doctor-pin", th("practiceHeading"))}${renderLinks()}${renderNearby(now)}`;
+  const heading =
+    contactId === null
+      ? `<p><strong>${escapeHtml(accountLabel(accountId))}</strong></p>`
+      : `<p><strong>${doctorLabelHtml(contactId)}</strong> · ${escapeHtml(accountLabel(accountId))}</p>${notice("note", th("contactPinHelp"))}`;
+  const pinHeading = contactId === null ? th("practiceHeading") : th("contactPracticeHeading", { doctor: doctorLabel(contactId) });
+  return `${heading}${renderPin(doctor.place, "doctor-pin", pinHeading)}${renderLinks()}${renderNearby(now)}`;
 }
 
 function renderLinks(): string {
@@ -231,14 +257,21 @@ function renderNearby(now: number): string {
   });
 }
 
-export function wireDoctor(accountId: string, root: HTMLElement): void {
+export function wireDoctor(accountId: string, root: HTMLElement, contactId: string | null = null): void {
   wireFill(root);
-  root.querySelector("#places-doctor-retry")?.addEventListener("click", () => void loadDoctor(accountId));
+  const reload = (): Promise<void> => loadDoctor(accountId, contactId);
+  root.querySelector("#places-doctor-retry")?.addEventListener("click", () => void reload());
   root.querySelector("#doctor-pin-save")?.addEventListener("click", () => {
-    void savePin("doctor-pin", `/v1/places/accounts/${seg(accountId)}/location`, doctor.place !== null, () => loadDoctor(accountId));
+    void savePin(
+      "doctor-pin",
+      `/v1/places/accounts/${seg(accountId)}/location`,
+      doctor.place !== null,
+      reload,
+      contactId === null ? {} : { contactId },
+    );
   });
   for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-places-withdraw]")) {
-    b.addEventListener("click", () => void decideChange(b.dataset["placesWithdraw"] ?? "", "withdraw", "", () => loadDoctor(accountId)));
+    b.addEventListener("click", () => void decideChange(b.dataset["placesWithdraw"] ?? "", "withdraw", "", reload));
   }
   root.querySelector("#places-nearby-wider")?.addEventListener("click", () => {
     const wider = widerRadius(doctor.radiusKm);
@@ -258,20 +291,26 @@ export function wireDoctor(accountId: string, root: HTMLElement): void {
     });
   });
   for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-places-link]")) {
-    b.addEventListener("click", () => void link(accountId, b.dataset["placesLink"] ?? ""));
+    b.addEventListener("click", () => void link(accountId, b.dataset["placesLink"] ?? "", reload, contactId));
   }
   for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-places-end-link]")) {
-    b.addEventListener("click", () => void endLink(accountId, b.dataset["placesEndLink"] ?? ""));
+    b.addEventListener("click", () => void endLink(b.dataset["placesEndLink"] ?? "", reload));
   }
 }
 
-export async function link(accountId: string, pharmacyId: string, reload: () => Promise<void> = () => loadDoctor(accountId)): Promise<void> {
+export async function link(
+  accountId: string,
+  pharmacyId: string,
+  reload: () => Promise<void> = () => loadDoctor(accountId),
+  contactId: string | null = null,
+): Promise<void> {
   if (needsNetwork()) return;
   const share = value("places-link-share");
   const note = value("places-link-note");
   const answer = await call("POST", `/v1/accounts/${seg(accountId)}/pharmacy-links`, {
     id: mintId(),
     pharmacyId,
+    ...(contactId !== null ? { contactId } : {}),
     ...(share !== "" && Number.isFinite(Number(share)) ? { sharePct: Number(share) } : {}),
     ...(note !== "" ? { note } : {}),
   });
@@ -284,7 +323,7 @@ export async function link(accountId: string, pharmacyId: string, reload: () => 
   await reload();
 }
 
-async function endLink(accountId: string, linkId: string): Promise<void> {
+async function endLink(linkId: string, reload: () => Promise<void>): Promise<void> {
   if (needsNetwork()) return;
   const answer = await call("POST", `/v1/pharmacy-links/${seg(linkId)}/end`, {});
   if (!answer.ok) {
@@ -292,12 +331,13 @@ async function endLink(accountId: string, linkId: string): Promise<void> {
     return;
   }
   say("good", t("endedSay"));
-  await loadDoctor(accountId);
+  await reload();
 }
 
 /** For tests: forget the screen. */
 export function resetDoctorForTest(): void {
   doctor.accountId = null;
+  doctor.contactId = null;
   doctor.loaded = false;
   doctor.nearby = null;
 }

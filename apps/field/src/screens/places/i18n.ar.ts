@@ -74,6 +74,8 @@ export const ar: TranslationOf<typeof en> = {
   // ---- الطبيب
   doctorNotCovered: "هذا الطبيب ليس ضمن من تغطيهم.",
   practiceHeading: "موقع العيادة",
+  contactPracticeHeading: "موقع عيادة {doctor} الخاصة",
+  contactPinHelp: "الموقع المحدَّد هنا هو عيادة هذا الطبيب الخاصة، للطبيب الذي يمارس بعيدًا عن عنوان الحساب. إلى أن يُحدَّد، يُستخدم موقع الحساب لإيجاد الصيدليات القريبة منه.",
   nearbyHeading: "الصيدليات القريبة",
   nearbyRadius: "ضمن {distance}",
   nearbyNone: "لا توجد في السجل صيدليات ضمن هذه المسافة.",

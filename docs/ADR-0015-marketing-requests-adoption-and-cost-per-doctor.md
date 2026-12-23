@@ -261,13 +261,15 @@ composite-FK test probes all eleven new tenant-scoped references.
 
 - **No cost history.** Samples are costed at today's standard cost. A sample cost snapshotted at
   disbursement, or the ERP's cost history, would fix it.
-- **No contact mirror.** Doctors are opened by ERP contact id; a doctor list, search and the doctor's
-  name from the ERP wait for one.
+- ~~**No contact mirror.** Doctors are opened by ERP contact id; a doctor list, search and the doctor's
+  name from the ERP wait for one.~~ Closed by ADR-0017 (0170): the mirror holds names, and the doctor
+  list replaces the finder that asked for an id.
 - **The threshold uses today's rate** for the estimate, not the planned date's.
 - **A rep with no supervisor** cannot get past a manager step; the request waits and can be
   cancelled. A company in that shape should turn the manager step off.
 - **Budgets are not converted when the reporting currency changes**; each keeps its own currency.
-- **The visit link does not carry the doctor**: the visit screen's model does not hold its contact,
-  so the form asks for it.
+- ~~**The visit link does not carry the doctor**: the visit screen's model does not hold its contact,
+  so the form asks for it.~~ Closed by ADR-0017: the visit carries its `erp_contact_id`, and the
+  request form opened from it names the doctor instead of asking.
 - **Disclosure export** (the EFPIA template) is not built; the fields it needs are recorded.
 - **Expense claims carry no product**, so they are counted per doctor and never per product.

@@ -7,6 +7,7 @@ import {
   REP_PROJECTION,
   WAREHOUSE_PROJECTION,
   CONTACT_PROJECTION,
+  contactNameWithheld,
 } from "./projection.js";
 import { CoercionError } from "./coerce.js";
 
@@ -151,11 +152,11 @@ describe("the projection registry", () => {
     expect(PROJECTIONS.map((p) => p.name)).toEqual(["product", "rep", "account", "warehouse", "contact"]);
   });
 
-  it("mirrors a contact's id and account, and never its names, email or phone (0151)", () => {
+  it("mirrors a contact's id, account and name, and never its email or phone (0151, 0170)", () => {
     const row = CONTACT_PROJECTION.project({
       id: "ct_1",
       account_id: "acc_1",
-      given_name: "Amira",
+      given_name: "  Amira ",
       family_name: "Haddad",
       email: "a@example.org",
       phone: "+971500000000",
@@ -164,9 +165,41 @@ describe("the projection registry", () => {
       updated_at: "2026-12-01T10:00:00Z",
     });
     expect(Object.keys(row).sort()).toEqual([...CONTACT_PROJECTION.columns].sort());
-    expect(row).toMatchObject({ erp_contact_id: "ct_1", erp_account_id: "acc_1", title: "Consultant", is_primary: true });
-    expect(JSON.stringify(row)).not.toMatch(/Amira|Haddad|example\.org|\+971/);
+    expect(row).toMatchObject({
+      erp_contact_id: "ct_1",
+      erp_account_id: "acc_1",
+      title: "Consultant",
+      is_primary: true,
+      given_name: "Amira",
+      family_name: "Haddad",
+      name_withheld: false,
+    });
+    expect(JSON.stringify(row)).not.toMatch(/example\.org|\+971/);
     expect(() => CONTACT_PROJECTION.project({ id: "ct_2" })).toThrow(/account_id/);
+  });
+
+  it("records a name the ERP withheld as withheld, never as an empty name (0170)", () => {
+    // The ERP's gateway DROPS a classified field the caller may not read; it does not null it.
+    const redacted = CONTACT_PROJECTION.project({ id: "ct_3", account_id: "acc_1", title: null, is_primary: false });
+    expect(redacted).toMatchObject({ given_name: null, family_name: null, name_withheld: true });
+    // Half a name is not a name.
+    const half = CONTACT_PROJECTION.project({ id: "ct_4", account_id: "acc_1", given_name: "Omar" });
+    expect(half).toMatchObject({ given_name: null, family_name: null, name_withheld: true });
+    expect(contactNameWithheld({ given_name: null, family_name: null })).toBe(false);
+  });
+
+  it("keeps an Arabic name as the ERP spelled it and refuses one past the column's bound without logging it", () => {
+    const row = CONTACT_PROJECTION.project({ id: "ct_5", account_id: "acc_1", given_name: "أحمد", family_name: "الشامي" });
+    expect(row).toMatchObject({ given_name: "أحمد", family_name: "الشامي" });
+    const long = "x".repeat(201);
+    let message = "";
+    try {
+      CONTACT_PROJECTION.project({ id: "ct_6", account_id: "acc_1", given_name: long, family_name: "Y" });
+    } catch (err) {
+      message = String(err);
+    }
+    expect(message).toMatch(/201 characters/);
+    expect(message).not.toContain(long);
   });
 
   it("looks up by name and refuses an unknown one", () => {

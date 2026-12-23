@@ -8,6 +8,7 @@ import { actions, button, emptyState, list, listItem, notice, section } from "..
 import { escapeHtml, text } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
 import { Plan, PlanProductList, seg, sendJson, Supersession, Target, type Adherence, type Fetched, type PlanDetail, type TargetAdherence } from "./api.js";
+import { doctorLabel, ensureDoctorNames } from "../doctors/directory.js";
 import { t, th } from "./i18n.js";
 import { localDay, planCapabilities, type PlanCapabilities } from "./model.js";
 import { cycleName } from "./plans.js";
@@ -71,12 +72,15 @@ function renderTargets(plan: PlanDetail, adherence: Adherence | null, caps: Plan
     const meta: string[] = [];
     meta.push(a !== null ? th("callsLine", { actual: a.actual_calls, target: target.target_calls }) : th("targetCalls", { count: target.target_calls }));
     if (a?.last_call_at != null) meta.push(th("lastCall", { date: formatDate(a.last_call_at) }));
+    if (target.erp_contact_id !== null) meta.push(th("withDoctor", { doctor: doctorLabel(target.erp_contact_id) }));
     if (target.segment !== null) meta.push(th("segmentLine", { segment: target.segment }));
     if (target.notes !== null) meta.push(escapeHtml(target.notes));
     const buttons: string[] = [];
     if (caps.recordFromTargets) {
-      buttons.push(linkButton(href("/visits/new", {}, { account: target.erp_account_id }), th("recordVisit")));
-      buttons.push(linkButton(href("/visits/new", {}, { account: target.erp_account_id, mode: "planned", on: localDay(now) }), th("planToday"), { secondary: true }));
+      // A target naming a doctor carries the doctor into the form, so it does not ask (ADR-0017).
+      const carry = { account: target.erp_account_id, ...(target.erp_contact_id !== null ? { contact: target.erp_contact_id } : {}) };
+      buttons.push(linkButton(href("/visits/new", {}, carry), th("recordVisit")));
+      buttons.push(linkButton(href("/visits/new", {}, { ...carry, mode: "planned", on: localDay(now) }), th("planToday"), { secondary: true }));
     }
     if (caps.editable && mine) {
       buttons.push(button({ label: th("remove"), variant: "secondary", data: { removeTarget: target.id }, disabled: !state.online || visits.busy }));
@@ -264,4 +268,5 @@ export async function enterPlanDetail(id: string): Promise<void> {
     visits.roster.data === null ? loadRoster() : Promise.resolve(),
     ensureProducts(),
   ]);
+  void ensureDoctorNames((visits.plan.get(id).data?.targets ?? []).map((t) => t.erp_contact_id));
 }

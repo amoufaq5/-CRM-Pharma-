@@ -11,6 +11,8 @@ import { render } from "../../shell/render.js";
 import { actions, button, notice, section } from "../../ui/components.js";
 import { escapeHtml, text } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
+import { doctorLabel, ensureDoctorNames, ensureDoctorsAt, knownDoctorsAt } from "../doctors/directory.js";
+import { doctorName } from "../doctors/model.js";
 import { readResult, VisitDetail, type VisitLine, type VisitRow } from "./api.js";
 import { t, th } from "./i18n.js";
 import { defaultMinutes, isoFromPg, localDay, productLinesFrom, visitBodyFrom, type RecordFormInput } from "./model.js";
@@ -50,17 +52,25 @@ export interface RecordParams {
   readonly accountId: string | null;
   readonly mode: "completed" | "planned";
   readonly plannedFor: string | null;
+  /** The doctor carried from a doctor's page or a plan target (`?contact=`), if any (ADR-0017). */
+  readonly contactId: string | null;
+  /** The name the link carried, shown until the directory answers. */
+  readonly contactName: string | null;
 }
 
 export function recordParams(query: URLSearchParams): RecordParams {
   const visit = query.get("visit");
   const mode = query.get("mode") === "planned" ? "planned" : "completed";
   const on = query.get("on");
+  const contact = query.get("contact");
+  const name = query.get("name");
   return {
     visitId: visit !== null && /^[0-9a-f-]{36}$/i.test(visit) ? visit : null,
     accountId: query.get("account"),
     mode: visit !== null ? "completed" : mode,
     plannedFor: on !== null && /^\d{4}-\d{2}-\d{2}$/.test(on) ? on : null,
+    contactId: contact !== null && /^[A-Za-z0-9_-]{1,200}$/.test(contact) ? contact : null,
+    contactName: name !== null && name.trim() !== "" ? name.trim().slice(0, 400) : null,
   };
 }
 
@@ -109,6 +119,8 @@ export function renderRecordForm(params: RecordParams, now: number): string {
           </select>
         </label>`;
 
+  const doctorControl = renderDoctorControl(accountId, existing?.visit.erp_contact_id ?? params.contactId, params.contactName);
+
   const modeControl =
     existing !== null
       ? `<input type="hidden" name="mode" value="completed" />`
@@ -151,6 +163,7 @@ export function renderRecordForm(params: RecordParams, now: number): string {
     heading: existing !== null ? th("finishHeading", { account: accountName(accountId) }) : th("recordHeading"),
     body: `<form id="visit-record">
       ${accountControl}
+      ${doctorControl}
       ${modeControl}
       <div class="row">
         <label>${th("type")}
@@ -220,9 +233,37 @@ export async function enterRecordForm(params: RecordParams, key: string, now: nu
   if (visits.cycles.data === null) tasks.push(loadCycles());
   if (visits.myPlans.data === null) tasks.push(loadMyPlans());
   await Promise.all(tasks);
+  // The doctor the form names, and the doctors at the account for the picker — quietly, since the
+  // form works with ids alone (ADR-0017).
+  const visit = params.visitId !== null ? existingVisit(params.visitId)?.visit : undefined;
+  const account = visit?.erp_account_id ?? params.accountId;
+  void ensureDoctorNames([visit?.erp_contact_id ?? params.contactId]);
+  if (account !== null && account !== undefined && account !== "") void ensureDoctorsAt(account);
   const cycle = currentCycle(now);
   const plan = cycle !== null ? myLivePlanFor(cycle.id) : null;
   if (plan !== null && visits.plan.get(plan.id).data === null) await loadPlan(plan.id);
+}
+
+/**
+ * Which doctor the visit is with (ADR-0017). A doctor carried by the link — or already on the visit
+ * being completed — is named and kept in a hidden field, so the form does not ask again; otherwise
+ * the doctors the mirror holds at the account are offered, and "no particular doctor" is a choice.
+ */
+export function renderDoctorControl(accountId: string, contactId: string | null | undefined, typedName: string | null): string {
+  if (contactId !== null && contactId !== undefined && contactId !== "") {
+    const label = doctorLabel(contactId, typedName);
+    return `<input type="hidden" name="erpContactId" value="${escapeHtml(contactId)}" /><p class="meta">${th("doctor")}: <bdi>${escapeHtml(label)}</bdi></p>`;
+  }
+  if (accountId === "") return "";
+  const doctors = knownDoctorsAt(accountId);
+  if (doctors.length === 0) return "";
+  return `<label>${th("doctor")}
+      <select name="erpContactId">
+        <option value="">${th("doctorNone")}</option>
+        ${doctors.map((d) => `<option value="${escapeHtml(d.contactId)}">${escapeHtml(doctorName(d) ?? `${d.contactId}`)}</option>`).join("")}
+      </select>
+    </label>
+    <p class="meta">${th("doctorPickHint")} <a href="${href("/doctors", {}, { account: accountId })}">${th("doctorListLink")}</a></p>`;
 }
 
 async function saveRecord(params: RecordParams, el: HTMLFormElement): Promise<void> {
@@ -248,6 +289,7 @@ async function saveRecord(params: RecordParams, el: HTMLFormElement): Promise<vo
     notes: fields.get("notes") ?? "",
     products: productLinesFrom(fields, offered),
     // A visit that was STARTED keeps the moment it started; anything else happened now.
+    contactId: fields.get("erpContactId") ?? "",
     occurredAt: isoFromPg(existing?.visit.occurred_at) ?? new Date(now).toISOString(),
     checkin: mode === "completed" && fields.get("useLocation") === "on" ? await currentPosition() : null,
   };

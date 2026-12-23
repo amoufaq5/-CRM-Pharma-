@@ -20,7 +20,7 @@ cannot do (20 recorded risks; §13 is the important part).
 | `packages/acl/` | The anti-corruption layer: the ERP HTTP client, generated types, error normalisation, the `ChangeSource` seam. |
 | `packages/acl/schema/` | A captured `/v1/meta/schema`, so CI can check for drift without a live ERP. |
 | `packages/relay/` | The outbox relay: claim, dispatch, classify, settle. Multi-worker safe, with leases. |
-| `packages/sync/` | Snapshot refresh: strict coercion into typed columns, incremental + full sweep. |
+| `packages/sync/` | Snapshot refresh: strict coercion into typed columns, incremental + full sweep. The contact mirror holds doctors' names (not their email or phone), and a name the ERP withholds as withheld (docs/ADR-0017). |
 | `packages/scheduler/` | The background process. Drives the relay, the refresher and the expiry sweep per tenant, on a timer. |
 | `packages/territory/` | Territories, rep assignment, supervision, and the row-level scoping the ERP cannot do; the dated sales organisation, sales lines and the CSV import that sales operations maintain from the app (docs/ADR-0012). |
 | `packages/visit/` | Visits and detailing lines. Offline-first, territory-scoped, immutable once final. |
@@ -234,7 +234,9 @@ sign-in routes need a CRM session.
 | `POST /v1/admin/erp-connection/rotation` | stage the next ERP agent (**administrator**, with a reason); `202` — the scheduler verifies it |
 | `POST /v1/admin/erp-connection/rotation/switch` | make the verified next agent current; refused without a fresh clean verification |
 | `DELETE /v1/admin/erp-connection/rotation` | abandon a staged rotation (with a reason) |
-| `GET\|PUT /v1/places/accounts/:accountId[/location]`, `PUT /v1/pharmacies/:id/location` | a practice's or pharmacy's pin: `201` pins an unpinned place, `202` proposes moving a pinned one, which somebody else decides (docs/ADR-0013) |
+| `GET /v1/doctors?q=&territory=&account=&limit=&offset=` | the doctors (ERP contacts) at the accounts the caller covers, by name, title or id — case- and accent-folded in English and Arabic — with the territories to filter by and how fresh the contact mirror is (docs/ADR-0017) |
+| `GET /v1/doctors?ids=a,b,…`, `GET /v1/doctors/:contactId` | names for up to 200 contact ids, and which of them the caller cannot see; one doctor with their territories and the caller's last visits to them |
+| `GET\|PUT /v1/places/accounts/:accountId[/location]`, `PUT /v1/pharmacies/:id/location` | a practice's or pharmacy's pin (`?contact=` / `contactId` for one doctor's own practice): `201` pins an unpinned place, `202` proposes moving a pinned one, which somebody else decides (docs/ADR-0013) |
 | `GET /v1/team/place-changes`, `POST /v1/place-changes/:id/approve\|reject\|withdraw` | proposed moves the caller may decide (the proposer's supervisor, or an **administrator**) |
 | `GET\|POST /v1/pharmacies`, `GET /v1/pharmacies/:id`, `POST /v1/pharmacies/:id/approve\|reject` | the company-wide pharmacy register; a rep's addition is `pending` until somebody else confirms it; same licence refused, a namesake within 75 m refused unless `confirmDistinct` |
 | `GET /v1/pharmacies/nearby` | nearest first, from `?accountId=` (a doctor's pin) or `?lat&lng` (not stored), `?radiusKm` up to 50 |
