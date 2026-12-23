@@ -29,10 +29,10 @@ closes it or says exactly why it stays open. Each closed item is struck through 
 | ADR-0007 | No admin list of a rep's sessions; revocation all-or-nothing | **Closed, §6.** |
 | ADR-0007 | Sign-in activity shows only the latest events | **Closed, §7.** |
 | ADR-0008 | The agent key file is read at boot; a rotation needs a scheduler restart | **Closed, §8.** |
-| ADR-0005 | A manager's approval for a count's adjustment of a non-controlled lot | **Left, §9.** |
+| ADR-0005 | A manager's approval for a count's adjustment of a non-controlled lot | **Left, §9.** Closed since by ADR-0018. |
 | ADR-0005 | Nothing compares a custody route's response with the client schema that reads it | **Closed, §10.** |
 | ADR-0005 | ERP follow-ups F1, F2, F3 | **Already closed by ADR-0009** (which closes F1–F5). Struck through. |
-| ADR-0005 | A prescriber licence register | **Left, §11.** |
+| ADR-0005 | A prescriber licence register | **Left, §11.** Closed since by ADR-0018. |
 | ADR-0009 | Serial formats: case and whitespace | **Closed, §12.** |
 | ADR-0009 | Expiry write-offs are not mirrored; the ERP had no type | **Answered, §13**: still not mirrored, now named in the reconciliation. |
 | ADR-0010 | A trial step that keeps failing escalates nothing | **Closed, §14.** |
@@ -124,6 +124,8 @@ reload says so. Nothing logs a key.
 
 ## 9. Left: a manager's approval for a count's adjustment
 
+*Closed by ADR-0018: a count whose difference is larger than the company allows waits for the rep's supervisor, and the adjustment reaches the ledger and the ERP only once someone other than the rep approves it.*
+
 `crm.commit_sample_count` writes a non-controlled lot's difference as an adjustment in the commit.
 Routing it through a manager means a count that commits without moving stock, a pending-adjustment
 state with its own four-eyes route, an offline client that can hold a count in that state, and a
@@ -140,6 +142,8 @@ schema the screen uses. Each list is asserted non-empty first, because an empty 
 any row schema.
 
 ## 11. Left: a prescriber licence register
+
+*Closed by ADR-0018: the company keeps the register (by hand or by CSV import, each with a reason), and a hand-over that needs a licence is refused by name when the prescriber holds no valid one.*
 
 Whether a controlled sample may be handed to a prescriber depends on a licence the CRM has no source
 for: the ERP's `Contact` carries none, and a national register is per country. Building a register
@@ -204,7 +208,7 @@ was outside this change's resources. Re-running it stays open in ADR-0002.
 
 ## Open
 
-- A manager's approval for a count's adjustment (§9) and a prescriber licence register (§11).
+- ~~A manager's approval for a count's adjustment (§9) and a prescriber licence register (§11).~~ Closed by ADR-0018.
 - The service-token gate has not been re-run (§16).
 - A mirror only validates once it has synced; a tenant whose `Contact` sync never succeeds keeps the
   shape-only check, and the snapshot's freshness says so.

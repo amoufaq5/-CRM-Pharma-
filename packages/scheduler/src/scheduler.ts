@@ -6,7 +6,14 @@ import {
   type EndpointProbeRunner,
   type NotificationDispatcher,
 } from "@crm/notify";
-import { pollIssues, reconcileAll, sweepExpiredStock, type StockMovementReader } from "@crm/sample";
+import {
+  notifyPendingCountApprovals,
+  pollIssues,
+  reconcileAll,
+  sweepExpiredStock,
+  warnExpiringLicences,
+  type StockMovementReader,
+} from "@crm/sample";
 import {
   advanceErpApprovals,
   summariseErpApprovalPass,
@@ -537,10 +544,17 @@ export class Scheduler {
         const r = await withTenantContext(client, tenantId, (tx) =>
           sweepExpiredStock(tx, tenantId, { asOf: this.now() }),
         );
+        // 0181 (docs/ADR-0018): prescriber licences about to run out, in the same nightly pass —
+        // the other expiry this product watches. Its own transaction, so a warning that cannot
+        // be raised never takes the stock sweep with it, and the line says which half did what.
+        const l = await withTenantContext(client, tenantId, (tx) =>
+          warnExpiringLicences(tx, tenantId, this.now().toISOString().slice(0, 10)),
+        );
         return (
           `expired=${r.expiredHoldings} opened=${r.opened} resolved=${r.resolved} ` +
           `overdue=${r.markedOverdue} autoWrittenOff=${r.autoWrittenOff} ` +
-          `unattributed=${r.unattributed} graceDays=${r.policy.grace_days}`
+          `unattributed=${r.unattributed} graceDays=${r.policy.grace_days} ` +
+          `licencesExpiring=${l.expiring} licenceWarnings=${l.notified}`
         );
       }
       case "notify_prune": {
@@ -603,6 +617,10 @@ export class Scheduler {
           // scheduler cannot control is a job no test can pin.
           notifyPendingApprovals(tx, tenantId, { asOf: this.now() }),
         );
+        // 0180 (docs/ADR-0018): stock counts waiting for a manager. Re-asking the approver chain
+        // on every pass is what makes escalation reach people: when a level's time is up the
+        // next one up is told, once. Its own transaction, like the licence warnings.
+        const c = await withTenantContext(client, tenantId, (tx) => notifyPendingCountApprovals(tx, tenantId));
         return (
           // 0064. An escalation is the loudest thing this job can report and the rarest:
           // it means a proposal passed its deadline undecided and everybody who could have
@@ -614,7 +632,8 @@ export class Scheduler {
           // case where a non-zero `blocked` produced no notification and never will.
           `${r.unreportable > 0 ? `UNREPORTABLE=${r.unreportable} ` : ""}` +
           `pending=${r.pending} overdue=${r.overdue} ` +
-          `notified=${r.notified} alreadyKnown=${r.alreadyKnown}`
+          `notified=${r.notified} alreadyKnown=${r.alreadyKnown} ` +
+          `countsPending=${c.pending} countApprovers=${c.told}`
         );
       }
       case "referential_check": {

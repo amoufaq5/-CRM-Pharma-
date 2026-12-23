@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { withTenantContext } from "@crm/db";
+import { withAttribution, withTenantContext } from "@crm/db";
 import { TENANT_SAMPLE as TENANT, testPool, registerFixtureTenant} from "@crm/db/testing";
 
 import {
@@ -155,6 +155,16 @@ describe("sample custody", () => {
         `INSERT INTO crm.account_assignment (tenant_id, territory_id, erp_account_id, valid_from)
          VALUES ($1,$2,'SM-ACC-1','2026-01-01') ON CONFLICT DO NOTHING`,
         [TENANT, TERRITORY],
+      );
+      // 0180 (docs/ADR-0018): a count's difference now waits for a manager unless the company
+      // lets it through. These tests are about the ledger a commit writes, so the company lets
+      // every difference through; the approval itself is count-approval.contract.test.ts.
+      await withAttribution(tx, { repProfileId: STOCKKEEPER, reason: "fixture: counts commit without approval" }, (a) =>
+        a.query(
+          `INSERT INTO crm.count_approval_policy (tenant_id, auto_approve_units, controlled_always)
+           VALUES ($1, 1000000, false) ON CONFLICT (tenant_id) DO NOTHING`,
+          [TENANT],
+        ),
       );
     });
   });

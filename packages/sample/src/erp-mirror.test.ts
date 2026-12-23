@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  erpCountAdjustmentMirror,
   erpDestructionMirror,
   erpDisbursementMirror,
   erpMirrorFor,
@@ -49,6 +50,7 @@ function tx(kind: TransactionKind, overrides: Partial<SampleTransaction> = {}): 
     issue_id: null,
     declared_by: null,
     witness_rep_profile_id: null,
+    count_id: null,
     occurred_at: new Date("2026-10-05T09:00:00.000Z"),
     recorded_at: new Date("2026-10-05T11:00:00.000Z"),
     ...overrides,
@@ -294,5 +296,21 @@ describe("mirrorRecordId", () => {
     // resolveRecordId accepts ^[A-Za-z0-9_-]{1,200}$; a uuid plus the prefix fits.
     const id = mirrorRecordId("2b1f1c22-5e2a-4a5f-9f4a-0c1d2e3f4a5b");
     expect(id).toMatch(/^[A-Za-z0-9_-]{1,200}$/);
+  });
+});
+
+describe("erpCountAdjustmentMirror (docs/ADR-0018)", () => {
+  /**
+   * The direction is the sign: a count that found less sends a negative `adjustment`, one that
+   * found more a positive one — at the rep's custody location, never the source warehouse.
+   */
+  it("signs the quantity by direction at the rep's location", () => {
+    const down = erpCountAdjustmentMirror(tx("adjustment_out", { quantity: "3.000", count_id: "c1", reason: "count" }), LOT, "REP-LOC-1");
+    expect(down.payload["movement_type"]).toBe("adjustment");
+    expect(down.payload["quantity"]).toBe(-3);
+    expect(down.payload["warehouse_id"]).toBe("REP-LOC-1");
+    const up = erpCountAdjustmentMirror(tx("adjustment_in", { quantity: "2.000", count_id: "c1" }), LOT, "REP-LOC-1");
+    expect(up.payload["quantity"]).toBe(2);
+    expect(String(up.payload["reason"])).toContain("count adjustment");
   });
 });

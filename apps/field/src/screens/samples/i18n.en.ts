@@ -27,6 +27,9 @@ export const en = {
   countBlockedQueued:
     "A count recorded on this device is still waiting to send. Sync it, or discard it below, before counting again.",
   countBlockedOpen: "A count of your bag is still open. Settle it below before starting another.",
+  countBlockedAwaiting: "A count of your bag found a difference and is waiting for your manager. Another can be started once it is approved or sent back.",
+  awaitingCountHeading: "Waiting for your manager ({count})",
+  awaitingCountMeta: "Count of {date}. Nothing in your bag changes until your manager approves the difference; if they send it back, count again.",
 
   // obligations
   obligationsHeading: "To dispose of ({count})",

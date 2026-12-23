@@ -278,6 +278,36 @@ export function erpDestructionMirror(
   };
 }
 
+/**
+ * A stock count's adjustment at the rep's custody location (docs/ADR-0018): the ERP's
+ * `adjustment`, whose quantity is SIGNED — up for a count that found more, down for one that found
+ * less. Mirrored once the adjustment is in the ledger, which for a difference that needed a manager
+ * is only after they approved it, so the ERP never hears of a difference nobody approved.
+ */
+export function erpCountAdjustmentMirror(
+  transaction: SampleTransaction,
+  lot: SampleLot,
+  repLocationId: string,
+  trace: TraceFacts = UNKNOWN_TRACE,
+): ErpStockMirror {
+  const sign = transaction.kind === "adjustment_out" ? "-" : "";
+  return {
+    entity: "StockMovement",
+    operation: "create",
+    targetRecordId: mirrorRecordId(transaction.id),
+    payload: {
+      item_id: lot.erp_item_id,
+      warehouse_id: repLocationId,
+      movement_type: "adjustment",
+      quantity: erpDecimal("quantity", `${sign}${transaction.quantity}`),
+      occurred_at: transaction.occurred_at.toISOString(),
+      reference: transaction.id,
+      ...traceFieldsFor(lot, trace),
+      reason: truncate(`${reasonFor("count adjustment", lot)}${transaction.reason !== null ? `: ${transaction.reason}` : ""}`, 200),
+    },
+  };
+}
+
 function truncate(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
@@ -449,6 +479,19 @@ export async function enqueueErpMirror(
       const location = await locationOf(transaction.rep_profile_id);
       if (location === null) return NOT_APPLICABLE;
       return unmirrored(tx, tenantId, transaction, "unwitnessed_write_off");
+    }
+    case "adjustment_in":
+    case "adjustment_out": {
+      // docs/ADR-0018: only a COUNT's adjustment is mirrored — the count is the one evidence that
+      // the bag holds a different quantity, and when the difference needed a manager it is in the
+      // ledger only because they approved it. A rep with no custody location never held this
+      // stock in the ERP, so there is nothing to adjust there.
+      if (transaction.count_id === null) return NOT_APPLICABLE;
+      if (!(await freshOrKnown(tx, transaction))) return NOT_APPLICABLE;
+      const location = await locationOf(transaction.rep_profile_id);
+      if (location === null) return NOT_APPLICABLE;
+      const mirror = erpCountAdjustmentMirror(transaction, lot, location, await traceFactsFor(tx, transaction, lot));
+      return enqueueOne(tx, tenantId, transaction, mirror);
     }
     case "transfer_in": {
       // An accepted transfer between reps. Mirrored at acceptance and not at sending: until the

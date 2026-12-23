@@ -140,7 +140,8 @@ sign-in routes need a CRM session.
 | `POST /v1/samples/transfers/:id/recall` | take it back — **sender only**; a new ledger row, never an edit |
 | `GET\|POST /v1/samples/counts` | the rep's cycle counts / open one, under a device-minted id |
 | `POST /v1/samples/counts/:id/lines` | one counted lot; keeps the device's own expected figure beside the server's |
-| `POST /v1/samples/counts/:id/commit` | one adjustment per difference — **idempotent**, so a lost reply is not a refusal |
+| `POST /v1/samples/counts/:id/commit` | one adjustment per difference — **idempotent**, so a lost reply is not a refusal; a difference larger than the company allows answers `awaiting_approval` and waits for a manager (docs/ADR-0018) |
+| `GET /v1/samples/count-adjustments[/:id]`, `GET /v1/samples/counts/:id/adjustments` | a count's requests for approval: the caller's own or a supervised rep's, with the approvers |
 | `POST /v1/samples/counts/:id/cancel` | abandon it; the only way out of a count whose line was refused |
 | `GET /v1/samples/ledger` | the append-only custody log |
 | `POST /v1/sync/disbursements` | offline flush, **per-row** results |
@@ -157,6 +158,10 @@ sign-in routes need a CRM session.
 | `POST /v1/team/samples/issues/:id/resolve` | settle a disputed issue — accept what was reported, confirm what was issued, or nothing received |
 | `GET /v1/team/samples/reconciliation` | each rep's latest comparison of CRM custody with the ERP location's issues and returns |
 | `GET\|PUT /v1/admin/samples/stock-locations[/:repId]` | each rep's custody location: resolved from the ERP's `field_custody` warehouse for the rep's employee, or a hand-set override that wins (docs/ADR-0009) — **administrator** |
+| `GET /v1/team/samples/count-adjustments`, `POST …/:id/approve\|reject` | the counts waiting for the caller's decision; **never the rep's own** (`four_eyes`); escalates a level after `escalate_after_hours`, then to administrators (docs/ADR-0018) |
+| `GET\|PUT /v1/admin/samples/count-approval-policy` | which differences need approval and when they escalate — **administrator**, with a reason |
+| `GET /v1/hcp-licences?contact=&on=` | a prescriber's licence standing on a day |
+| `GET\|POST /v1/admin/hcp-licences`, `GET\|PATCH /v1/admin/hcp-licences/:id`, `POST …/:id/revoke`, `POST …/import`, `GET …/expiring`, `GET\|PUT …/policy` | the prescriber licence register: recorded, amended, revoked or imported from CSV, each with a reason; a hand-over the policy covers is refused `licence-invalid` without a valid licence — **compliance**, **administrator** (docs/ADR-0018) |
 | `GET /v1/team/visits` | one rep's activity |
 | `GET /v1/samples/obligations` | what the caller must dispose of, with the deadline |
 | `GET /v1/samples/obligations/:lotId/history` | the whole continuation chain for one lot, with each link's resolution and the ledger movement that discharged it |

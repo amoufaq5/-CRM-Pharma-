@@ -159,6 +159,16 @@ describe("custody that starts in the ERP", () => {
          VALUES ($1,$2,'CI-ACC-1','2026-01-01') ON CONFLICT DO NOTHING`,
         [TENANT, TERRITORY],
       );
+      // 0180 (docs/ADR-0018): a count's difference now waits for a manager unless the company
+      // lets it through. This suite is about what a commit writes, not about who approves it, so
+      // the company lets every difference through; the approval is count-approval.contract.test.ts.
+      await withAttribution(tx, { repProfileId: MANAGER, reason: "fixture: counts commit without approval" }, (a) =>
+        a.query(
+          `INSERT INTO crm.count_approval_policy (tenant_id, auto_approve_units, controlled_always)
+           VALUES ($1, 1000000, false) ON CONFLICT (tenant_id) DO NOTHING`,
+          [TENANT],
+        ),
+      );
     });
   });
 

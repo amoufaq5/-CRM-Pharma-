@@ -355,11 +355,13 @@ describe("retention dispositions and the erasure plan (0051)", () => {
     // decided for the visit itself, which is still open. Forty-two since 0143 (docs/ADR-0014):
     // the content library's nine tables — the certified material, its review log and what was
     // shown at a visit — answer to promotional-material retention rules and to the visit
-    // decision, neither of which this CRM may decide for Compliance.
+    // decision, neither of which this CRM may decide for Compliance. Forty-three since 0180
+    // (docs/ADR-0018): a count's approval request is the evidence a manager signed off a stock
+    // difference, and answers to the same custody retention rule as the adjustment it authorised.
     const { rows } = await client.query<{ n: string }>(
       "SELECT count(*)::text AS n FROM crm.data_disposition WHERE disposition = 'undecided'",
     );
-    expect(rows[0]!.n).toBe("42");
+    expect(rows[0]!.n).toBe("43");
   });
 
   it("counts real rows, in one snapshot", async () => {

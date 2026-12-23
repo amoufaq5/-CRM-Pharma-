@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createHash, createSign, generateKeyPairSync, randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
-import { withTenantContext } from "@crm/db";
+import { withAttribution, withTenantContext } from "@crm/db";
 import { ingestLocationMovements, reconcileAll } from "@crm/sample";
 import {
   appPool,
@@ -75,6 +75,10 @@ describe("the API, end to end", () => {
     "crm.sample_unit_movement",
     "crm.sample_reconciliation",
     "crm.rep_stock_location",
+    // 0180 (docs/ADR-0018): a count's approval request is never deleted, and its count's
+    // status guard refuses some writes the reset's deletes do not care about.
+    "crm.sample_count_adjustment",
+    "crm.count_approval_policy",
   ];
 
   beforeAll(async () => {
@@ -159,6 +163,8 @@ describe("the API, end to end", () => {
         await tx.query("DELETE FROM crm.sample_count_unit WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.sample_unit_movement WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.sample_count_line WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.count_approval_policy WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.sample_count_adjustment WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.sample_transaction WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.sample_issue WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.sample_unit WHERE tenant_id = $1", [t]);
@@ -1776,6 +1782,20 @@ describe("the API, end to end", () => {
     });
 
     describe("supervised cycle counts", () => {
+      // 0180 (docs/ADR-0018): these tests are about the counts and the ledger a commit writes, so
+      // the company lets their differences through without a manager; the approval has its own
+      // suite (count-approval-routes.contract.test.ts).
+      beforeEach(async () => {
+        await withTenantContext(admin, TENANT, (tx) =>
+          withAttribution(tx, { repProfileId: manager, reason: "fixture: counts commit without approval" }, (a) =>
+            a.query(
+              `INSERT INTO crm.count_approval_policy (tenant_id, auto_approve_units, controlled_always) VALUES ($1, 100, false)`,
+              [TENANT],
+            ),
+          ),
+        );
+      });
+
       it("records a manager's count of a rep's bag and commits the variance", async () => {
         let lotId = "";
         await withTenantContext(admin, TENANT, async (tx) => {
@@ -1815,6 +1835,7 @@ describe("the API, end to end", () => {
 
         const committed = await call("POST", `/v1/samples/counts/${countId}/commit`, { auth: mgr(), body: {} });
         expect(committed.body.adjustments).toBe(1);
+        expect(committed.body.status).toBe("committed");
 
         // The balance moved through the ledger, not by an edit.
         const ledger = await call("GET", `/v1/team/samples/ledger?rep=${rep}`, { auth: mgr() });

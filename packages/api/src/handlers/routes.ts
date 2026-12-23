@@ -154,7 +154,7 @@ import {
 import {
   acceptTransfer,
   cancelCount,
-  commitCount,
+  submitCount,
   countLines,
   disburseSamples,
   enqueueErpMirror,
@@ -201,6 +201,8 @@ import { applyOrganisationProposal, registerOrganisationRoutes } from "./organis
 import { registerPlaceRoutes } from "./places-routes.js";
 import { registerContentRoutes } from "./content-routes.js";
 import { registerMarketingRoutes } from "./marketing-routes.js";
+import { registerCountApprovalRoutes } from "./count-approval-routes.js";
+import { registerLicenceRoutes } from "./licence-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 import { addSignInRoutes, type SignInDeps } from "./signin.js";
@@ -1802,10 +1804,14 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   });
 
   /**
-   * Commits the count: one adjustment per variance, written through the ledger.
+   * Commits the count: one adjustment per variance, written through the ledger — or, since
+   * 0180 (docs/ADR-0018), files it for a manager's approval when the difference is outside the
+   * company's threshold or touches a controlled lot.
    *
    * Returns how many were written, because that number is the finding — a count that
-   * produced three adjustments is a different conversation from one that produced none.
+   * produced three adjustments is a different conversation from one that produced none — and
+   * `status`, because "nothing written yet, a manager has it" is a third answer. The written
+   * adjustments are queued for the ERP in the same transaction.
    */
   router.add({
     method: "POST",
@@ -1813,11 +1819,16 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       const countId = parse(UUID, ctx.params["id"]);
       const p = ctx.principal;
-      const adjustments = await inTenant(deps, p, async (tx) => {
+      const result = await inTenant(deps, p, async (tx) => {
         await requireOwnOrSupervisedCount(tx, p, countId);
-        return commitCount(tx, countId);
+        return submitCount(tx, p.tenantId, countId, p.repProfileId);
       });
-      return { status: 200, body: { adjustments } };
+      // 200 either way: the request was served, and an offline client that already treats a
+      // 200 as "done" must not start treating the waiting case as a failure to retry.
+      return {
+        status: 200,
+        body: { adjustments: result.adjustments, status: result.status, adjustmentId: result.adjustmentId },
+      };
     },
   });
 
@@ -4408,6 +4419,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   registerContentRoutes(router, helpers);
   // Marketing requests, adoption stages, cost per doctor (0145–0148); docs/ADR-0015.
   registerMarketingRoutes(router, helpers);
+  registerCountApprovalRoutes(router, helpers);
+  registerLicenceRoutes(router, helpers);
 
   return router;
 }

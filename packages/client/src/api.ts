@@ -420,7 +420,8 @@ export const Count = z
     id: Uuid,
     rep_profile_id: Uuid,
     counted_by: Uuid,
-    status: z.enum(["open", "committed", "cancelled"]),
+    // `awaiting_approval` since 0180 (docs/ADR-0018): a difference waiting for a manager.
+    status: z.enum(["open", "awaiting_approval", "committed", "cancelled"]),
     counted_at: z.string(),
     committed_at: z.string().nullable(),
     note: z.string().nullable(),
@@ -430,8 +431,16 @@ export type Count = z.infer<typeof Count>;
 
 export const CountList = z.object({ data: z.array(Count) });
 
-/** What `POST /v1/samples/counts/:id/commit` answers: the finding, as a number. */
-export const CommitResult = z.object({ adjustments: z.number().int() });
+/**
+ * What `POST /v1/samples/counts/:id/commit` answers: the finding, as a number — and, since 0180
+ * (docs/ADR-0018), whether it was applied or is waiting for a manager. The two later fields are
+ * optional so a reply from a server that predates them still parses.
+ */
+export const CommitResult = z.object({
+  adjustments: z.number().int(),
+  status: z.enum(["committed", "awaiting_approval"]).optional(),
+  adjustmentId: Uuid.nullable().optional(),
+});
 
 // ---- getting material out of custody --------------------------------------
 

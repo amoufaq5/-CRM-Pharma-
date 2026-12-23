@@ -29,6 +29,11 @@ export const PROBLEM_TYPES = {
   invalid_transition: "invalid-transition",
   lot_expired: "lot-expired",
   insufficient_stock: "insufficient-stock",
+  // 0181 (docs/ADR-0018): a sample hand-over to a prescriber who holds no valid licence that day,
+  // where the company requires one. Its own type, like `lot_expired`, because the remedy is
+  // outside the request: compliance records the licence or its renewal, and the field app says
+  // which reason (absent, expired, not yet valid, revoked, unnamed) in `errors.licence`.
+  licence_invalid: "licence-invalid",
   last_administrator: "last-administrator",
   // ITS OWN TYPE, not `forbidden`, and the reason is what a client does with it. Every other
   // 403 here is about this caller — wrong role, wrong territory, suspended profile — and the
@@ -77,6 +82,7 @@ const STATUS: Readonly<Record<ProblemKind, number>> = {
   // lot means bin it, a short balance means re-count the bag.
   lot_expired: 409,
   insufficient_stock: 409,
+  licence_invalid: 409,
   // Its own type because it is the one refusal an administrator must be able to act on
   // without reading prose: a client can say "appoint a successor first" and offer the
   // grant form, where a bare 409 would just look like a failed request.
@@ -116,6 +122,7 @@ const TITLE: Readonly<Record<ProblemKind, string>> = {
   invalid_transition: "Transition not allowed",
   lot_expired: "Lot is expired or withdrawn",
   insufficient_stock: "Not enough stock on hand",
+  licence_invalid: "Prescriber has no valid licence",
   last_administrator: "Last administrator",
   tenant_deleted: "Tenant deleted",
   unmapped_category: "Category not mapped to an account",
@@ -265,6 +272,34 @@ export function toProblem(err: unknown): ApiError {
     case "LotExpiredError":
     case "LotNotReleasedError":
       return new ApiError("lot_expired", message);
+    // 0180/0181 (docs/ADR-0018). The refusal carries its rule as a code; the status follows it.
+    case "HcpLicenceError": {
+      const code = (err as { code?: string }).code ?? "";
+      if (["prescriber_unnamed", "absent", "expired", "not_yet_valid", "revoked"].includes(code)) {
+        return new ApiError("licence_invalid", message, { licence: code });
+      }
+      if (code === "contact" || code === "reason") return new ApiError("validation_failed", message, { licence: code });
+      return new ApiError("conflict", message, { licence: code });
+    }
+    case "LicenceImportError": {
+      const problems = (err as { problems?: ReadonlyArray<{ line: number; problem: string }> }).problems ?? [];
+      const errors: Record<string, string> = {};
+      for (const p of problems.slice(0, 50)) {
+        const key = `line ${String(p.line)}`;
+        errors[key] = errors[key] === undefined ? p.problem : `${errors[key]}; ${p.problem}`;
+      }
+      return new ApiError("validation_failed", message, errors);
+    }
+    case "CountAdjustmentError": {
+      const code = (err as { code?: string }).code ?? "";
+      // The rep, the counter and anyone outside the approver chain are refused as who they
+      // are (403), not as a state; a request decided already is a conflict; a rejection with
+      // no reason is a form to correct.
+      if (code === "four_eyes" || code === "not_approver") return new ApiError("forbidden", message, { approval: code });
+      if (code === "not_found") return new ApiError("not_found", message);
+      if (code === "reason" || code === "decision") return new ApiError("validation_failed", message, { approval: code });
+      return new ApiError("conflict", message, { approval: code });
+    }
     case "InsufficientHoldingError":
       return new ApiError("insufficient_stock", message);
     case "IncompleteRecordError":
