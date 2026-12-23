@@ -36,6 +36,8 @@ export interface MintEvent {
   readonly tenantId: string;
   readonly kid: string;
   readonly role: string;
+  /** The further roles the token carries after `role` (0211), in order. */
+  readonly secondaryRoles: readonly string[];
   readonly jti: string;
   readonly expiresAtSeconds: number;
 }
@@ -119,11 +121,13 @@ export class ServiceCredential implements BearerTenantCredential {
     // `erp_admin` creates agents, changes tenant settings and approves agents' requests, and a
     // process that also serves reps must not hold it. Refused at mint rather than by a CHECK on
     // the row, because a CHECK would also block disabling a row that already holds it (0077).
-    if (CRM_REFUSED_ERP_ROLES.includes(resolved.role)) {
+    const secondaryRoles = resolved.secondaryRoles ?? [];
+    const refused = [resolved.role, ...secondaryRoles].find((r) => CRM_REFUSED_ERP_ROLES.includes(r));
+    if (refused !== undefined) {
       throw new ServiceRoleUnavailableError(
         tenantId,
-        `the configured ERP role ${resolved.role} is one the CRM refuses to act as (CRM_REFUSED_ERP_ROLES); ` +
-          `give the tenant a narrower role, or move it to an ERP agent key`,
+        `the configured ERP role ${refused} is one the CRM refuses to act as (CRM_REFUSED_ERP_ROLES); ` +
+          `give the tenant narrower roles, or move it to an ERP agent key`,
       );
     }
     const minted = await mintServiceToken(this.opts.signer, {
@@ -131,6 +135,7 @@ export class ServiceCredential implements BearerTenantCredential {
       audience: this.opts.audience,
       tenantId,
       role: resolved.role,
+      secondaryRoles,
       subject: resolved.subject ?? `${this.subjectPrefix}:${tenantId}`,
       ttlSeconds: this.ttl,
       nowSeconds,
@@ -140,6 +145,7 @@ export class ServiceCredential implements BearerTenantCredential {
       tenantId,
       kid: minted.kid,
       role: resolved.role,
+      secondaryRoles,
       jti: minted.jti,
       expiresAtSeconds: minted.expiresAtSeconds,
     });

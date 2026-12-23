@@ -46,9 +46,10 @@ async function put(slug, record) {
     created += 1;
     return;
   }
-  // The JSONB store surfaces the unique violation as a 500 carrying the driver's
-  // message; that is this fixture already being there, not a failure.
-  if (/duplicate key/.test(text)) {
+  // The fixture already being there, not a failure. The ERP used to surface the unique
+  // violation as a 500 carrying the driver's message; since its ADR-0474 a create of an id that
+  // exists is 409 `id_conflict` (found by the re-run of this gate, docs/ADR-0021 §9). Both are read.
+  if (/duplicate key/.test(text) || (res.status === 409 && /"id_conflict"/.test(text))) {
     present += 1;
     return;
   }
@@ -120,6 +121,22 @@ for (const [id, code, name, status] of [
     status,
   });
 }
+
+// Stock on hand for the issue the CRM's receipt mirrors. Since CrossEngin's ADR-0431 the ERP
+// refuses a StockMovement that takes more than the warehouse holds (`stock_insufficient`), so the
+// API write in §10 — an issue of 12 of SKU-1 from DEPOT-1 — died in the relay until the depot held
+// stock. The re-run found that (docs/ADR-0021 §9). One receipt of 1000, recorded the way a
+// warehouse records one.
+await put("stock-movements", {
+  id: "sm-opening-1",
+  item_id: "itm-1",
+  warehouse_id: "wh-1",
+  movement_type: "receipt",
+  quantity: "1000",
+  reference: "OPENING-1",
+  reason: "opening stock for the live gate",
+  occurred_at: "2026-01-01T00:00:00Z",
+});
 
 // Leave requests straddling 2026-02-01, so the ISO-date check has a non-empty
 // result on BOTH sides of the boundary. A one-sided check passes against a

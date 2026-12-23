@@ -276,5 +276,7 @@ composite-FK test probes all eleven new tenant-scoped references.
 - ~~**The visit link does not carry the doctor**: the visit screen's model does not hold its contact,
   so the form asks for it.~~ Closed by ADR-0017: the visit carries its `erp_contact_id`, and the
   request form opened from it names the doctor instead of asking.
-- **Disclosure export** (the EFPIA template) is not built; the fields it needs are recorded.
+- ~~**Disclosure export** (the EFPIA template) is not built; the fields it needs are recorded.~~ Closed by
+  ADR-0021: a per-year, per-country export in the template's structure, with consent, an approval step
+  and final exports that never change.
 - **Expense claims carry no product**, so they are counted per doctor and never per product.

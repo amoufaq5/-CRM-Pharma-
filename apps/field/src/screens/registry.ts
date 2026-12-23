@@ -23,6 +23,7 @@ import "./erp/index.js";
 import "./expenses/index.js";
 import "./home/index.js";
 import "./licences/index.js";
+import "./disclosure/index.js";
 import "./marketing/index.js";
 import "./notifications/index.js";
 import "./notify-admin/index.js";

@@ -169,4 +169,22 @@ describe("the isolation rule at mint (docs/ADR-0002)", () => {
     await expect(credential.token(TENANT)).rejects.toThrow(ServiceRoleUnavailableError);
     await expect(credential.token(TENANT)).rejects.toThrow(/refuses to act as/);
   });
+
+  it("refuses erp_admin as a secondary role too, and mints the secondary roles otherwise", async () => {
+    const g = generateServiceKeyPair();
+    const events: unknown[] = [];
+    const make = (secondaryRoles: string[]) =>
+      new ServiceCredential({
+        signer: LocalEd25519Signer.fromPkcs8Pem(g.privateKeyPem),
+        roles: new StaticServiceRoleSource({ [TENANT]: { role: "hr_manager", secondaryRoles, subject: null } }),
+        issuer: "https://crm.example.com/",
+        audience: "crossengin-erp",
+        onMint: (e) => events.push(e),
+      });
+    await expect(make(["warehouse_clerk", "erp_admin"]).token(TENANT)).rejects.toThrow(/erp_admin is one the CRM refuses/);
+    const token = await make(["warehouse_clerk"]).token(TENANT);
+    const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { scope: string };
+    expect(payload.scope).toBe("hr_manager warehouse_clerk");
+    expect(events).toEqual([expect.objectContaining({ role: "hr_manager", secondaryRoles: ["warehouse_clerk"] })]);
+  });
 });

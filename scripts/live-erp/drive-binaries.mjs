@@ -58,6 +58,8 @@ const KID = process.env["LIVE_KID"];
 // Set by scripts/verify-live-erp-service-token.sh, which refuses an administrator role.
 const ERP_ROLE = process.env["LIVE_ERP_ROLE"];
 if (ERP_ROLE === undefined || ERP_ROLE === "") throw new Error("LIVE_ERP_ROLE must be set");
+// The secondary roles the tenant's row carries (0211, docs/ADR-0021 §9), space-separated.
+const ERP_SECONDARY_ROLES = (process.env["LIVE_ERP_SECONDARY_ROLES"] ?? "").split(" ").filter((r) => r !== "");
 
 const STATE = `${WORK}/binaries.json`;
 
@@ -592,8 +594,11 @@ if (PHASE === "drain") {
   // credential. Nothing handed it a token.
   const credential = out.parsed.find((l) => l.type === "credential");
   expect(
-    credential?.kind === "signing" && credential?.kid === KID,
-    "the scheduler built a SIGNING credential at boot from the key file, not a static token",
+    // `per_tenant` since 0077: one credential that answers each tenant with its row's kind (an agent
+    // key or a minted token). It carries the signing key it loaded, which is what is checked; the
+    // label `signing` this check expected predates the agent path (docs/ADR-0021 §9).
+    credential?.kind === "per_tenant" && credential?.kid === KID,
+    "the scheduler built a per-tenant credential at boot carrying the signing key from the key file, not a static token",
     `kind=${credential?.kind} kid=${credential?.kid}`,
   );
 
@@ -603,9 +608,13 @@ if (PHASE === "drain") {
   const minted = out.parsed.filter((l) => l.type === "token_minted");
   const mint = minted[0];
   expect(
-    mint !== undefined && mint.tenantId === TENANT && mint.role === ERP_ROLE && typeof mint.kid === "string",
-    "it minted a per-tenant token under the ERP role resolved from crm.erp_service_principal",
-    `mints=${minted.length} tenant=${mint?.tenantId} role=${mint?.role} kid=${mint?.kid}`,
+    mint !== undefined &&
+      mint.tenantId === TENANT &&
+      mint.role === ERP_ROLE &&
+      JSON.stringify(mint.secondaryRoles) === JSON.stringify(ERP_SECONDARY_ROLES) &&
+      typeof mint.kid === "string",
+    "it minted a per-tenant token under the ERP roles resolved from crm.erp_service_principal",
+    `mints=${minted.length} tenant=${mint?.tenantId} role=${mint?.role} secondary=${JSON.stringify(mint?.secondaryRoles)} kid=${mint?.kid}`,
   );
   expect(
     typeof mint?.jti === "string" && typeof mint?.expiresAt === "string",
@@ -645,17 +654,14 @@ if (PHASE === "drain") {
     "the mirrored StockMovement is at the live ERP, built by the CRM and sent by the scheduler",
     `${landed.status} type=${landed.body?.movement_type} qty=${landed.body?.quantity} wh=${landed.body?.warehouse_id}`,
   );
-  // AND IT IS STORED AS A NUMBER. The check above coerces, so it passed just as happily on
-  // the string "12.000" the CRM used to send — node-postgres returns `NUMERIC` as text and
-  // that text went into the payload verbatim. `operate-runtime/src/validation.ts` validates
-  // a `decimal` with `Number(value)` and then stores what it was SENT, uncoerced, so the ERP
-  // held a string in a field its own schema calls a number: correct only while that
-  // validator stays lenient, and 422 for every movement the day it tightens. This is the
-  // assertion that could not have passed before, and the only place it can be made — the
-  // ERP's own storage is the thing being claimed.
+  // THE QUANTITY ROUND-TRIPS EXACTLY. This used to assert the ERP held a NUMBER, because the CRM
+  // once sent node-postgres's NUMERIC text verbatim and the ERP stored whatever it was sent. Since
+  // CrossEngin's ADR-0332 the ERP serves every decimal as its canonical decimal string at the
+  // field's scale ("12.000" for decimal(16,3)), whatever the client sent, so the number check could
+  // no longer pass and the right claim is the exact one (docs/ADR-0021 §9).
   expect(
-    typeof landed.body?.quantity === "number",
-    "and the ERP holds the quantity as a NUMBER, not as the text node-postgres handed us",
+    typeof landed.body?.quantity === "string" && /^\d+\.\d{3}$/.test(landed.body.quantity) && Number(landed.body.quantity) === 12,
+    "and the ERP holds the quantity exactly, served as its canonical decimal string (12.000)",
     `typeof quantity = ${typeof landed.body?.quantity} (${JSON.stringify(landed.body?.quantity)})`,
   );
   expect(
@@ -742,17 +748,17 @@ if (PHASE === "drain") {
     (snaps[0]?.detail ?? "").slice(0, 150),
   );
 
-  // 11f. WHY packages/sync EXISTS, demonstrated across both binaries and the live
-  // server in one line. The ERP compares `list_price` as TEXT — §4 of this gate
-  // measures `?list_price[gte]=1000` returning 1000, 20 and 9 — and the API answers
-  // the same question off the typed snapshot the scheduler just wrote.
+  // 11f. The ERP and the CRM's typed snapshot now AGREE. This was the demonstration of why
+  // packages/sync exists: the ERP compared `list_price` as TEXT and answered `>= 1000` with 1000,
+  // 20 and 9. Since CrossEngin's ADR-0333 it compares decimals numerically, so both answer one row
+  // (docs/ADR-0021 §9). The snapshot still matters — it is what the CRM reads without a round trip.
   const erpNumeric = await erpGet("/v1/items?list_price[gte]=1000");
   const apiNumeric = await api("/v1/products?minPrice=1000", { token: humanToken() });
   const erpPrices = (erpNumeric.body?.data ?? []).map((r) => String(r.list_price));
   const apiPrices = (apiNumeric.body?.data ?? []).map((r) => String(r.list_price));
   expect(
-    erpPrices.length === 3 && apiPrices.length === 1 && apiPrices[0].startsWith("1000"),
-    "the ERP answers `>= 1000` with three rows and the CRM's API with one — the snapshot is typed",
+    erpPrices.length === 1 && erpPrices[0].startsWith("1000") && apiPrices.length === 1 && apiPrices[0].startsWith("1000"),
+    "the ERP and the CRM's API both answer `>= 1000` with the one row at 1000 — the ERP compares numbers now, and the snapshot is typed",
     `ERP=[${erpPrices.join(",")}] API=[${apiPrices.join(",")}]`,
   );
 }
@@ -784,7 +790,7 @@ if (PHASE === "role") {
   // behave exactly like the last one.
   const mint = out.parsed.find((l) => l.type === "token_minted");
   expect(
-    mint?.role === "erp_viewer",
+    mint?.role === "erp_viewer" && Array.isArray(mint?.secondaryRoles) && mint.secondaryRoles.length === 0,
     "with the tenant's row flipped to erp_viewer and nothing else changed, the token carries erp_viewer",
     `role=${mint?.role} tenant=${mint?.tenantId}`,
   );

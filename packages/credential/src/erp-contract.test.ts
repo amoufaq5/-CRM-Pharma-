@@ -123,10 +123,13 @@ function erpVerify(
   return { outcome: "authenticated" };
 }
 
-/** apps/operate-server/src/principals.ts — only the FIRST scope becomes the role. */
-function erpPrimaryRole(scopeClaim: unknown): string {
+/**
+ * apps/operate-server/src/principals.ts `principalRolesFromScopes` — the first scope is the primary
+ * role and the rest are secondary roles (CrossEngin ADR-0369; it read only the first before).
+ */
+function erpRoles(scopeClaim: unknown): { primaryRole: string; secondaryRoles: string[] } {
   const scopes = typeof scopeClaim === "string" ? scopeClaim.split(" ").filter((s) => s.length > 0) : [];
-  return scopes[0] ?? "anonymous";
+  return { primaryRole: scopes[0] ?? "anonymous", secondaryRoles: scopes.slice(1) };
 }
 
 async function mint(overrides: Partial<Parameters<typeof mintServiceToken>[1]> = {}) {
@@ -174,9 +177,14 @@ describe("a minted token against the ERP's verifier", () => {
     expect(payload["aud"]).toBe(ERP_AUDIENCE);
   });
 
-  it("resolves to the single role we asked for", async () => {
+  it("resolves to the role we asked for, and to every secondary role too (docs/ADR-0021 §9)", async () => {
     const { minted } = await mint();
-    expect(erpPrimaryRole(decodeUnverified(minted.token)?.payload["scope"])).toBe("controller");
+    expect(erpRoles(decodeUnverified(minted.token)?.payload["scope"])).toEqual({ primaryRole: "controller", secondaryRoles: [] });
+    const { minted: several } = await mint({ role: "hr_manager", secondaryRoles: ["warehouse_clerk", "erp_viewer"] });
+    expect(erpRoles(decodeUnverified(several.token)?.payload["scope"])).toEqual({
+      primaryRole: "hr_manager",
+      secondaryRoles: ["warehouse_clerk", "erp_viewer"],
+    });
   });
 
   it("asserts the tenant in the claim the gateway treats as authoritative", async () => {

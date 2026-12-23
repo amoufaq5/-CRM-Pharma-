@@ -76,16 +76,24 @@ describe("mintServiceToken validation", () => {
   });
 
   /**
-   * A space in the role would read as two scopes, and the ERP takes only the first
-   * as the principal's role. 'sales_rep controller' would look like it granted both
-   * and would grant sales_rep.
+   * A space inside one role would read as two scopes, neither of them the one configured.
+   * The ERP reads every scope since CrossEngin ADR-0369, so several roles are a list, never a
+   * string with a space in it (docs/ADR-0021 §9).
    */
   it("refuses a role containing whitespace, explaining what the ERP would do with it", async () => {
-    await expect(mintServiceToken(signer(), req({ role: "sales_rep controller" }))).rejects.toThrow(
-      /only the first space-separated scope/,
-    );
+    await expect(mintServiceToken(signer(), req({ role: "sales_rep controller" }))).rejects.toThrow(/splits scope on spaces/);
     await expect(mintServiceToken(signer(), req({ role: "controller\n" }))).rejects.toThrow(ServiceTokenError);
     await expect(mintServiceToken(signer(), req({ role: "" }))).rejects.toThrow(/must not be empty/);
+    await expect(mintServiceToken(signer(), req({ secondaryRoles: ["warehouse_clerk", "a b"] }))).rejects.toThrow(/splits scope/);
+    await expect(mintServiceToken(signer(), req({ secondaryRoles: [""] }))).rejects.toThrow(/must not be empty/);
+  });
+
+  it("carries secondary roles after the primary one in scope, once each", async () => {
+    const t = await mintServiceToken(signer(), req({ role: "hr_manager", secondaryRoles: ["warehouse_clerk", "hr_manager", "erp_viewer", "warehouse_clerk"] }));
+    const payload = JSON.parse(Buffer.from(t.token.split(".")[1] ?? "", "base64url").toString("utf8")) as { scope: string };
+    expect(payload.scope).toBe("hr_manager warehouse_clerk erp_viewer");
+    const single = await mintServiceToken(signer(), req({ role: "controller" }));
+    expect((JSON.parse(Buffer.from(single.token.split(".")[1] ?? "", "base64url").toString("utf8")) as { scope: string }).scope).toBe("controller");
   });
 
   it("refuses an empty issuer, audience or subject", async () => {

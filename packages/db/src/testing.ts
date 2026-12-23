@@ -489,6 +489,14 @@ export const TENANT_LICENCE = "fa181000-0000-4000-8000-000000000181";
 export const TENANT_API_COUNT_APPROVAL = "fa180002-0000-4000-8000-000000000180";
 
 /**
+ * The transfers-of-value disclosure (migration 0210, packages/api — disclosure.contract;
+ * docs/ADR-0021). Ids derived from the migration number. One company, and one bystander the RLS
+ * assertion must not reach.
+ */
+export const TENANT_DISCLOSURE = "fa210000-0000-4000-8000-000000000210";
+export const TENANT_DISCLOSURE_OTHER = "fa210001-0000-4000-8000-000000000210";
+
+/**
  * A rep to attribute a fixture's configuration write to.
  *
  * Two rules need one. 0060 refuses a notification endpoint that names nobody, because adding

@@ -14,6 +14,8 @@ export interface ServiceRoleSource {
 
 export interface ResolvedServiceRole {
   readonly role: string;
+  /** Further roles the token carries after `role` (0211). Absent means none. */
+  readonly secondaryRoles?: readonly string[];
   /** Null means "use the minter's default subject for this tenant". */
   readonly subject: string | null;
 }
@@ -33,7 +35,12 @@ export type ResolvedErpPrincipal =
       /** The agent a key rotation is moving to (0092), or null. Never used for a record request. */
       readonly nextAgentId: string | null;
     }
-  | { readonly credential: "service_token"; readonly role: string; readonly subject: string | null };
+  | {
+      readonly credential: "service_token";
+      readonly role: string;
+      readonly secondaryRoles: readonly string[];
+      readonly subject: string | null;
+    };
 
 /** Resolves a tenant's ERP principal, whichever credential it uses. */
 export interface ErpPrincipalSource {
@@ -83,7 +90,7 @@ export class StaticServiceRoleSource implements ServiceRoleSource, ErpPrincipalS
 
   async principalFor(tenantId: string): Promise<ResolvedErpPrincipal> {
     const r = await this.roleFor(tenantId);
-    return { credential: "service_token", role: r.role, subject: r.subject };
+    return { credential: "service_token", role: r.role, secondaryRoles: r.secondaryRoles ?? [], subject: r.subject };
   }
 }
 
@@ -142,6 +149,7 @@ export class PostgresServiceRoleSource implements ServiceRoleSource, ErpPrincipa
     type Row = {
       credential: string;
       erp_role: string | null;
+      erp_secondary_roles: string[];
       subject: string | null;
       agent_id: string | null;
       next_agent_id: string | null;
@@ -152,7 +160,7 @@ export class PostgresServiceRoleSource implements ServiceRoleSource, ErpPrincipa
     try {
       row = await withTenantContext(client, tenantId, async (tx: PoolClient) => {
         const { rows } = await tx.query<Row>(
-          `SELECT credential, erp_role, subject, agent_id::text AS agent_id,
+          `SELECT credential, erp_role, erp_secondary_roles, subject, agent_id::text AS agent_id,
                   next_agent_id::text AS next_agent_id, enabled
              FROM crm.erp_service_principal WHERE tenant_id = $1`,
           [tenantId],
@@ -176,7 +184,12 @@ export class PostgresServiceRoleSource implements ServiceRoleSource, ErpPrincipa
         nextAgentId: row.next_agent_id === null ? null : row.next_agent_id.toLowerCase(),
       };
     } else if (row.credential === "service_token" && row.erp_role !== null) {
-      value = { credential: "service_token", role: row.erp_role, subject: row.subject };
+      value = {
+        credential: "service_token",
+        role: row.erp_role,
+        secondaryRoles: row.erp_secondary_roles,
+        subject: row.subject,
+      };
     } else {
       throw new ServiceRoleUnavailableError(tenantId, `the row's credential ${JSON.stringify(row.credential)} is incomplete`);
     }
@@ -197,7 +210,7 @@ export class PostgresServiceRoleSource implements ServiceRoleSource, ErpPrincipa
         "this tenant reaches the ERP with an agent key (credential = 'agent_key'), so it has no service-token role",
       );
     }
-    return { role: p.role, subject: p.subject };
+    return { role: p.role, secondaryRoles: p.secondaryRoles, subject: p.subject };
   }
 
   /** Drops the cache, so a role change takes effect without a restart. */

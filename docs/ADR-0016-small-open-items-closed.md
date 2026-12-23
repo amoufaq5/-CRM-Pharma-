@@ -38,7 +38,7 @@ closes it or says exactly why it stays open. Each closed item is struck through 
 | ADR-0010 | A trial step that keeps failing escalates nothing | **Closed, §14.** |
 | ADR-0010 | The scheduler needs the webhook secret although it never verifies one | **Closed, §15.** |
 | ADR-0011 | ADR-0010 cites the ERP's old ADR numbers (0530–0532) | **Already closed by commit `bb79afb`**, which moved ADR-0010 and the billing sources to 0524–0526. Migration 0120 keeps the old numbers on purpose: an applied migration's text is checksummed. Struck through. |
-| ADR-0002 | The service-token gate's drivers assume a role that can write `LeaveRequest` | **Partly closed, §16**: the drivers now carry `hr_manager` by default; the gate itself was not re-run. |
+| ADR-0002 | The service-token gate's drivers assume a role that can write `LeaveRequest` | **Partly closed, §16**: the drivers now carry `hr_manager` by default; ~~the gate itself was not re-run~~ re-run in ADR-0021 §9. |
 
 ---
 
@@ -209,7 +209,8 @@ was outside this change's resources. Re-running it stays open in ADR-0002.
 ## Open
 
 - ~~A manager's approval for a count's adjustment (§9) and a prescriber licence register (§11).~~ Closed by ADR-0018.
-- The service-token gate has not been re-run (§16).
+- ~~The service-token gate has not been re-run (§16).~~ Closed by ADR-0021 §9: re-run and passing, once
+  what it found was fixed.
 - A mirror only validates once it has synced; a tenant whose `Contact` sync never succeeds keeps the
   shape-only check, and the snapshot's freshness says so. **Answered by ADR-0017**: still so, by
   design, and now every doctor screen and every refusal says how fresh the mirror is.
