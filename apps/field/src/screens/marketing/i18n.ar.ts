@@ -19,7 +19,6 @@ export const ar: TranslationOf<typeof en> = {
   menuApprovals: "موافقات التسويق",
   menuApprovalsDescription: "طلبات بانتظار قرارك بصفتك مدير المندوب أو بصفتك معتمدًا في التسويق.",
   menuDoctors: "الأطباء",
-  menuDoctorsDescription: "مرحلة تبنّي الطبيب لكل منتج، وما أنفقته الشركة عليه، وطلباته.",
   menuReport: "تكلفة الاستقطاب والتحويل",
   menuReportDescription: "لفترة ومنتج: الأطباء المستهدفون والمحوَّلون والإنفاق عليهم وتكلفة كل تحويل.",
   menuSettings: "إعدادات التسويق",
@@ -129,12 +128,9 @@ export const ar: TranslationOf<typeof en> = {
   queueHeading: "بانتظار قراري",
   queueEmpty: "لا شيء بانتظارك.",
 
-  // ---- doctor finder ----
-  finderHeading: "افتح صفحة طبيب",
-  finderNote:
-    "اختر الحساب الذي ترى فيه الطبيب واكتب معرّف جهة الاتصال واسمه. تُقرأ المرحلة والتكلفة والطلبات من الخادم.",
-  open: "افتح",
-  fillFinder: "اختر حسابًا واكتب معرّف جهة الاتصال والاسم.",
+  // ---- الطبيب المنقول من قائمة الأطباء أو من زيارة (docs/ADR-0017) ----
+  doctorCarried: "لـ {name} في {account}.",
+  pickDoctorHint: "فُتح هذا دون طبيب: اختر طبيبًا من قائمة الأطباء لملء هذه الحقول، أو اكتب معرّف جهة الاتصال في النظام والاسم.",
 
   // ---- doctor page ----
   doctorHeading: "{name}",

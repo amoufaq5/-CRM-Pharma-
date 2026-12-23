@@ -2,6 +2,7 @@ import type { z } from "zod";
 
 import { state } from "../../app/state.js";
 import { render } from "../../shell/render.js";
+import { ensureDoctorNames } from "../doctors/directory.js";
 import {
   Adherence,
   CycleList,
@@ -211,7 +212,10 @@ export async function ensureProducts(): Promise<void> {
 export function loadVisitList(): Promise<void> {
   const status = visits.listFilter;
   const qs = status === "" ? "" : status === "open" ? "?status=planned&status=in_progress" : `?status=${encodeURIComponent(status)}`;
-  return fill(visits.list, `/v1/visits${qs}`, VisitList, dataOf);
+  return fill(visits.list, `/v1/visits${qs}`, VisitList, dataOf).then(() => {
+    // Name the doctors the rows carry (ADR-0017); quietly, the rows show ids until it answers.
+    void ensureDoctorNames((visits.list.data ?? []).map((v) => v.erp_contact_id));
+  });
 }
 
 export function loadVisit(id: string): Promise<void> {
@@ -290,6 +294,7 @@ export function loadToday(now: number): Promise<void> {
       loadMyPlans(),
       loadRoster(),
     ]);
+    void ensureDoctorNames([...(visits.open.data ?? []), ...(visits.doneToday.data ?? [])].map((v) => v.erp_contact_id));
     const cycle = currentCycle(now);
     const plan = cycle !== null ? myLivePlanFor(cycle.id) : null;
     const tasks: Promise<void>[] = [];

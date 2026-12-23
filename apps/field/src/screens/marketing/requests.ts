@@ -21,6 +21,7 @@ import {
   type RequestType,
 } from "./api.js";
 import { t, th } from "./i18n.js";
+import { doctorLabel, ensureDoctorNames, knownDoctor } from "../doctors/directory.js";
 
 /**
  * Marketing requests on the phone: the rep's own list, the form, one request with what the reader
@@ -122,8 +123,9 @@ export function renderQueue(): string {
 
 // ---- the form ---------------------------------------------------------------------------------
 
-export async function loadForm(): Promise<void> {
-  await Promise.all([loadMe(), loadProducts()]);
+export async function loadForm(ctx?: RouteContext): Promise<void> {
+  const contact = ctx?.query.get("contact") ?? null;
+  await Promise.all([loadMe(), loadProducts(), ensureDoctorNames([contact])]);
   render();
 }
 
@@ -131,6 +133,31 @@ function options<V extends string>(values: readonly V[], label: (v: V) => string
   return values
     .map((v) => `<option value="${escapeHtml(v)}"${v === selected ? " selected" : ""}>${escapeHtml(label(v))}</option>`)
     .join("");
+}
+
+/**
+ * Who the request is for. A link that carries the doctor — from the doctor list, a doctor's page or
+ * a visit (docs/ADR-0017) — names them and the account, and the form does not ask again; the ids
+ * travel as hidden fields. Opened without one, the form asks as it always did and points to the
+ * doctor list.
+ */
+function doctorControls(q: URLSearchParams, accountSelect: string): string {
+  const account = q.get("account") ?? "";
+  const contact = q.get("contact") ?? "";
+  const known = knownDoctor(contact);
+  const carried = account !== "" && contact !== "" && (known !== null || (q.get("name") ?? "") !== "");
+  if (carried) {
+    const name = doctorLabel(contact, q.get("name"));
+    const accountName = text(state.accounts.find((a) => a.erp_account_id === account)?.name ?? known?.accountName ?? null, account);
+    return `<p class="lead">${th("doctorCarried", { name, account: accountName })}</p>
+      <input type="hidden" name="mkt-account" value="${escapeHtml(account)}" />
+      <input type="hidden" name="mkt-contact" value="${escapeHtml(contact)}" />
+      <input type="hidden" name="mkt-name" value="${escapeHtml(name)}" />`;
+  }
+  return `${notice("note", `${th("pickDoctorHint")} <a href="${escapeHtml(href("/doctors"))}">${th("findDoctor")}</a>`)}
+    ${field(th("account"), accountSelect)}
+    ${field(th("contactId"), `<input type="text" name="mkt-contact" dir="ltr" autocomplete="off" value="${escapeHtml(contact)}" />`)}
+    ${field(th("hcpName"), `<input type="text" name="mkt-name" maxlength="200" value="${escapeHtml(q.get("name") ?? "")}" />`)}`;
 }
 
 export function renderForm(ctx: RouteContext): string {
@@ -154,9 +181,7 @@ export function renderForm(ctx: RouteContext): string {
   const currency = currentMe()?.policy.reportingCurrency ?? "";
   const visit = q.get("visit");
   const body = `${notice("note", th("formNote"))}${visit !== null ? notice("note", th("fromVisit")) : ""}<form id="mkt-request-form">
-    ${field(th("account"), accountSelect)}
-    ${field(th("contactId"), `<input type="text" name="mkt-contact" dir="ltr" autocomplete="off" value="${escapeHtml(q.get("contact") ?? "")}" />`)}
-    ${field(th("hcpName"), `<input type="text" name="mkt-name" maxlength="200" value="${escapeHtml(q.get("name") ?? "")}" />`)}
+    ${doctorControls(q, accountSelect)}
     ${field(th("product"), productSelect)}
     ${field(th("requestType"), `<select name="mkt-type">${options(REQUEST_TYPES, (v) => t(`type_${v}`))}</select>`)}
     ${field(th("plannedOn"), `<input type="date" name="mkt-planned" />`)}

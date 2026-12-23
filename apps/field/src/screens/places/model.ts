@@ -176,3 +176,9 @@ export function daysBefore(today: string, days: number): string {
   d.setUTCDate(d.getUTCDate() - days);
   return d.toISOString().slice(0, 10);
 }
+
+/** The doctor a practice screen is for (`?contact=`, ADR-0017): an ERP id, or null for the account. */
+export function contactParam(query: URLSearchParams): string | null {
+  const v = query.get("contact");
+  return v !== null && /^[A-Za-z0-9_-]{1,200}$/.test(v) ? v : null;
+}

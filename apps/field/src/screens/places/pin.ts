@@ -56,7 +56,13 @@ export function renderPin(place: Place | null, prefix: string, heading: string):
  * Sends the pin form to `path` (a PUT) and reloads with `reload` on success. A move without a
  * reason is caught here, before the round trip, with the same sentence the server would send.
  */
-export async function savePin(prefix: string, path: string, hasPin: boolean, reload: () => Promise<void>): Promise<void> {
+export async function savePin(
+  prefix: string,
+  path: string,
+  hasPin: boolean,
+  reload: () => Promise<void>,
+  extra: Readonly<Record<string, unknown>> = {},
+): Promise<void> {
   if (needsNetwork()) return;
   const body = pinBody(prefix);
   if (body === null) {
@@ -67,7 +73,7 @@ export async function savePin(prefix: string, path: string, hasPin: boolean, rel
     failed({ text: t("moveNeedsReason"), status: 0 });
     return;
   }
-  const answer = await call<{ outcome: "set" | "proposed" }>("PUT", path, body);
+  const answer = await call<{ outcome: "set" | "proposed" }>("PUT", path, { ...body, ...extra });
   if (!answer.ok) {
     failed(answer);
     return;

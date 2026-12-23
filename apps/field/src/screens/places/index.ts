@@ -2,6 +2,7 @@ import { registerRoute } from "../../router.js";
 import { isManager } from "../team/state.js";
 import { loadDoctor, renderDoctor, wireDoctor } from "./doctor.js";
 import { t } from "./i18n.js";
+import { contactParam } from "./model.js";
 import { isAdministrator, loadPharmacy, loadRegister, renderPharmacy, renderRegister, wirePharmacy, wireRegister } from "./register.js";
 import { loadAdmin, loadApprovals, loadChecks, renderAdmin, renderApprovals, renderChecks, wireAdmin, wireApprovals, wireChecks } from "./review.js";
 
@@ -25,9 +26,10 @@ registerRoute({
   path: "/places/accounts/:id",
   area: "places",
   title: () => t("doctorTitle"),
-  render: (ctx) => renderDoctor(ctx.params["id"] ?? "", ctx.now),
-  load: (ctx) => loadDoctor(ctx.params["id"] ?? ""),
-  wire: (ctx, root) => wireDoctor(ctx.params["id"] ?? "", root),
+  // `?contact=` for the one doctor at the account who practises elsewhere (ADR-0017).
+  render: (ctx) => renderDoctor(ctx.params["id"] ?? "", ctx.now, contactParam(ctx.query)),
+  load: (ctx) => loadDoctor(ctx.params["id"] ?? "", contactParam(ctx.query)),
+  wire: (ctx, root) => wireDoctor(ctx.params["id"] ?? "", root, contactParam(ctx.query)),
 });
 
 registerRoute({

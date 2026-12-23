@@ -73,6 +73,8 @@ export const en = {
   // ---- doctor
   doctorNotCovered: "This doctor is not one you cover.",
   practiceHeading: "Practice location",
+  contactPracticeHeading: "{doctor}'s own practice location",
+  contactPinHelp: "A pin set here is this doctor's own practice, for a doctor who practises away from the account's address. Until one is set, the account's pin is used to find the pharmacies near them.",
   nearbyHeading: "Pharmacies nearby",
   nearbyRadius: "Within {distance}",
   nearbyNone: "No pharmacies in the register within that distance.",

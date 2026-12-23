@@ -209,28 +209,45 @@ export const WAREHOUSE_PROJECTION: SnapshotProjection = {
 };
 
 /**
- * The ERP's contacts (0151, docs/ADR-0016).
+ * The ERP's contacts (0151, docs/ADR-0016; 0170, docs/ADR-0017).
  *
- * Read to VALIDATE an id, like the warehouse mirror: an expense claim names the healthcare
- * professional it benefited, and until this mirror existed any id of the right shape was accepted
- * and grouped on in the transparency report. What is copied is what that check needs — the id and
- * the account the contact belongs to — plus title and the primary flag for a reader. The names,
- * email and phone are `pii` at the ERP, are not shown to the CRM's agent, and are deliberately not
- * read here: a field not copied cannot leak.
+ * Read for two things: to VALIDATE an id a decision names (an expense claim, a call-plan target,
+ * a marketing request, a practice pin), and since 0170 to let a rep find a doctor BY NAME. So the
+ * projection copies the id, the account the contact belongs to, title, the primary flag and the
+ * two names — and not the email or the phone, which the CRM has no use for: a field not copied
+ * cannot leak.
+ *
+ * The names are what the ERP SHOWS the CRM's agent. Its gateway drops a classified field the
+ * caller's roles may not read from the record altogether, so a record with no `given_name` key is
+ * a redaction, not a contact with no name: `name_withheld` is set and both names stay null. Nothing
+ * here asks the ERP for more than its grants give the agent.
  */
 export const CONTACT_PROJECTION: SnapshotProjection = {
   name: "contact",
   entity: "Contact",
   table: "crm.contact_snapshot",
   idColumn: "erp_contact_id",
-  columns: ["erp_contact_id", "erp_account_id", "title", "is_primary", "erp_updated_at"],
+  columns: [
+    "erp_contact_id",
+    "erp_account_id",
+    "title",
+    "is_primary",
+    "given_name",
+    "family_name",
+    "name_withheld",
+    "erp_updated_at",
+  ],
   project(r) {
+    const withheld = contactNameWithheld(r);
     return {
       erp_contact_id: coerceRequiredRecordId("id", r["id"]),
-      // Required at the ERP and load-bearing here: the rule is "a contact AT the claim's account".
+      // Required at the ERP and load-bearing here: the rule is "a contact AT the account named".
       erp_account_id: coerceRequiredRecordId("account_id", r["account_id"]),
       title: coerceText("title", r["title"]),
       is_primary: coerceBoolean("is_primary", r["is_primary"]),
+      given_name: withheld ? null : boundedName("given_name", r["given_name"]),
+      family_name: withheld ? null : boundedName("family_name", r["family_name"]),
+      name_withheld: withheld,
       erp_updated_at: coerceTimestamp("updated_at", r["updated_at"]),
     };
   },
@@ -307,6 +324,28 @@ export const EXCHANGE_RATE_PROJECTION: SnapshotProjection = {
     };
   },
 };
+
+/**
+ * Whether the ERP withheld a contact's name from the CRM: either name key absent from the record.
+ *
+ * Both are required at the ERP, so a record carrying one and not the other is a redaction of one,
+ * and half a name is not shown as a name — both are treated as withheld.
+ */
+export function contactNameWithheld(r: Readonly<Record<string, unknown>>): boolean {
+  return !Object.prototype.hasOwnProperty.call(r, "given_name") || !Object.prototype.hasOwnProperty.call(r, "family_name");
+}
+
+/** A name, trimmed, at most 200 characters (the column's CHECK), or null when empty. */
+function boundedName(field: string, value: unknown): string | null {
+  const text = coerceText(field, value);
+  if (text === null) return null;
+  const trimmed = text.trim();
+  if (trimmed === "") return null;
+  // The value is NOT put in the error: a rejection is logged, and a person's name does not
+  // belong in a log line. Its length is what the reader needs.
+  if (trimmed.length > 200) throw new CoercionError(field, `<${String(trimmed.length)} characters>`, "a name longer than 200 characters");
+  return trimmed;
+}
 
 export const PROJECTIONS: readonly SnapshotProjection[] = [
   PRODUCT_PROJECTION,

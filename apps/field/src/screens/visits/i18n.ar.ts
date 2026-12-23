@@ -345,4 +345,11 @@ export const ar: TranslationOf<typeof en> = {
     many: "فتح الخطة (بقي {count} عميلًا)",
     other: "فتح الخطة (بقي {count} عميل)",
   },
+
+  // ---- الطبيب (docs/ADR-0017)
+  doctor: "الطبيب",
+  withDoctor: "مع {doctor}",
+  doctorNone: "دون طبيب محدد",
+  doctorPickHint: "الأطباء في هذا الحساب من جهات اتصال نظام تخطيط الموارد. للبحث عن طبيب باسمه استخدم قائمة الأطباء.",
+  doctorListLink: "افتح قائمة الأطباء",
 };

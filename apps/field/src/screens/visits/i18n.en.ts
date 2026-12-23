@@ -269,4 +269,11 @@ export const en = {
   planThisCycle: "Plan this cycle",
   allTargetsMet: "Every target is met. Well done.",
   moreTargets: { one: "Open plan ({count} more to call)", other: "Open plan ({count} more to call)" },
+
+  // ---- the doctor (docs/ADR-0017)
+  doctor: "Doctor",
+  withDoctor: "with {doctor}",
+  doctorNone: "No particular doctor",
+  doctorPickHint: "Doctors at this account, from the ERP's contacts. To find one by name, use the doctor list.",
+  doctorListLink: "Open the doctor list",
 } satisfies Catalog;

@@ -207,7 +207,8 @@ was outside this change's resources. Re-running it stays open in ADR-0002.
 - A manager's approval for a count's adjustment (§9) and a prescriber licence register (§11).
 - The service-token gate has not been re-run (§16).
 - A mirror only validates once it has synced; a tenant whose `Contact` sync never succeeds keeps the
-  shape-only check, and the snapshot's freshness says so.
+  shape-only check, and the snapshot's freshness says so. **Answered by ADR-0017**: still so, by
+  design, and now every doctor screen and every refusal says how fresh the mirror is.
 - ~~An expiry write-off of promotional material by the expiry sweep is not passed through the mirror
   at all, so it is not named in the reconciliation either.~~ Closed by ADR-0019 §4: it reaches the ERP
   as a negative `adjustment` and the reconciliation compares it.

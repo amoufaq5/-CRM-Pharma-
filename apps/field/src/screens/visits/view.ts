@@ -1,3 +1,4 @@
+import { doctorLabel } from "../doctors/directory.js";
 import { clearFormDraft } from "../../app/draft.js";
 import { state } from "../../app/state.js";
 import { ago, formatDate, formatDateTime, formatDecimal } from "../../i18n/format.js";
@@ -119,6 +120,9 @@ export function visitRow(v: ViewVisit, opts: { readonly actions?: string; readon
   const meta = [`${escapeHtml(visitStatusLabel(v.status))} · ${escapeHtml(visitTypeLabel(v.type))} · ${escapeHtml(visitWhen(v))}`];
   if (v.outcome !== null) meta.push(escapeHtml(outcomeLabel(v.outcome)));
   if (v.queued) meta.push(v.queuedReason !== null ? th("queuedWithReason", { reason: v.queuedReason }) : th("queued"));
+  // The doctor by name from the contact mirror (docs/ADR-0017); a screen listing visits asks
+  // `ensureDoctorNames` for the ids it shows, and until the answer arrives the id stands in.
+  if (v.contactId !== null) meta.unshift(th("withDoctor", { doctor: doctorLabel(v.contactId) }));
   const name = escapeHtml(accountName(v.accountId));
   return listItem({
     name: opts.link === false ? name : `<a class="item-link" href="${href("/visits/:id", { id: v.id })}">${name}</a>`,

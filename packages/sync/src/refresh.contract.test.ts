@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Pool, type PoolClient } from "pg";
 import { ErpClient, type FetchLike, type TenantCredential, type UiSchema } from "@crm/acl";
-import { ERP_SCHEMA_FIXTURE } from "@crm/acl/fixtures";
+import { ERP_SCHEMA_FIXTURE, ERP_SCHEMA_FULL } from "@crm/acl/fixtures";
 import { withTenantContext } from "@crm/db";
 
 import { PROJECTIONS } from "./projection.js";
@@ -410,6 +410,45 @@ describe("snapshot refresh against a real database", () => {
     // snapshot gets its own verdict instead of the first one ending the run.
     expect(results[0]).toMatchObject({ snapshot: "product", error: expect.stringContaining("500") });
     for (const r of results.slice(1)) expect(r).toHaveProperty("error");
+  });
+
+  it("mirrors contacts with their names, records a withheld name as withheld, and names a record it could not read (0170)", async () => {
+    const contacts = [
+      { id: "ct_1", account_id: "acc_1", given_name: "Hana", family_name: "Saleh", title: "Cardiologist", is_primary: true, email: "h@example.org", updated_at: "2026-12-01T00:00:00.000Z" },
+      { id: "ct_2", account_id: "acc_1", given_name: "أحمد", family_name: "الشامي", is_primary: false, updated_at: "2026-12-01T00:00:00.000Z" },
+      // The ERP's gateway drops a classified field the agent may not read.
+      { id: "ct_3", account_id: "acc_2", title: null, is_primary: false, updated_at: "2026-12-01T00:00:00.000Z" },
+      // No account: refused and named, never stored half-read.
+      { id: "ct_4", given_name: "No", family_name: "Account", updated_at: "2026-12-01T00:00:00.000Z" },
+    ];
+    await withTenantContext(admin, TENANT, async (tx) => {
+      await tx.query("DELETE FROM crm.contact_snapshot WHERE tenant_id = $1", [TENANT]);
+    });
+    const r = new SnapshotRefresher({ pool: p, client: erpServing(contacts, 100, ERP_SCHEMA_FULL) });
+    const result = await r.refresh(TENANT, "contact", "full");
+    expect(result).toMatchObject({ read: 4, upserted: 3 });
+    expect(result.rejected.map((x) => x.recordId)).toEqual(["ct_4"]);
+    const rows = await withTenantContext(admin, TENANT, async (tx) => {
+      const { rows } = await tx.query(
+        `SELECT erp_contact_id, given_name, family_name, name_withheld, search_name
+           FROM crm.contact_snapshot WHERE tenant_id = $1 ORDER BY erp_contact_id`,
+        [TENANT],
+      );
+      return rows;
+    });
+    expect(rows).toEqual([
+      { erp_contact_id: "ct_1", given_name: "Hana", family_name: "Saleh", name_withheld: false, search_name: "hana saleh" },
+      { erp_contact_id: "ct_2", given_name: "أحمد", family_name: "الشامي", name_withheld: false, search_name: "احمد الشامي" },
+      { erp_contact_id: "ct_3", given_name: null, family_name: null, name_withheld: true, search_name: "" },
+    ]);
+    // The email the ERP sent is not stored anywhere the mirror reaches.
+    const stored = await withTenantContext(admin, TENANT, async (tx) =>
+      (await tx.query("SELECT row_to_json(c)::text AS j FROM crm.contact_snapshot c WHERE tenant_id = $1", [TENANT])).rows,
+    );
+    expect(JSON.stringify(stored)).not.toContain("example.org");
+    await withTenantContext(admin, TENANT, async (tx) => {
+      await tx.query("DELETE FROM crm.contact_snapshot WHERE tenant_id = $1", [TENANT]);
+    });
   });
 
   it("stops a runaway sweep rather than looping forever", async () => {

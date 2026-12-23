@@ -124,6 +124,7 @@ describe("today", () => {
   const v = (over: Partial<ViewVisit>): ViewVisit => ({
     id: Math.random().toString(36),
     accountId: "acc-1",
+    contactId: null,
     status: "planned",
     type: "detailing",
     plannedFor: null,

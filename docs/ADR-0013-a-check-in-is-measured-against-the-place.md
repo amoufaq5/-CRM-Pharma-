@@ -200,8 +200,9 @@ stale copy.
   visit check-in already uses; "Use my position" on Android relies on the same grant.
 - **A pharmacy's territory** is set by an administrator through the API or the import; the
   screens do not offer it, nor correcting a pharmacy's facts (`PATCH /v1/admin/pharmacies/:id`).
-- **A contact-specific practice pin** is served by the API (`?contact=`, `contactId`) and not by
-  the screens, which pin the account.
+- ~~**A contact-specific practice pin** is served by the API (`?contact=`, `contactId`) and not by
+  the screens, which pin the account.~~ Closed by ADR-0017: a doctor's page opens their own pin
+  (`#/places/accounts/:id?contact=`), with its links and nearby pharmacies.
 - **The reason on a practice-location import** is required and checked but not stored; each pin it
   writes records the importing administrator and `source = import`.
 - **Retention of a verdict** follows the open decision for `crm.visit` (registered `undecided`).

@@ -19,6 +19,7 @@ export {
   CONTACT_PROJECTION,
   CURRENCY_PROJECTION,
   EXCHANGE_RATE_PROJECTION,
+  contactNameWithheld,
   projectionFor,
   type SnapshotName,
   type SnapshotProjection,

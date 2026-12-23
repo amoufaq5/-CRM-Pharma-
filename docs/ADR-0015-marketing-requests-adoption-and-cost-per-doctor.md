@@ -263,8 +263,9 @@ composite-FK test probes all eleven new tenant-scoped references.
   disbursement, or the ERP's cost history, would fix it.~~ Closed by ADR-0019 §1: each disbursement
   keeps the cost it was recorded at, and one recorded before keeps being costed at today's cost, by
   name.
-- **No contact mirror.** Doctors are opened by ERP contact id; a doctor list, search and the doctor's
-  name from the ERP wait for one.
+- ~~**No contact mirror.** Doctors are opened by ERP contact id; a doctor list, search and the doctor's
+  name from the ERP wait for one.~~ Closed by ADR-0017 (0170): the mirror holds names, and the doctor
+  list replaces the finder that asked for an id.
 - ~~**The threshold uses today's rate** for the estimate, not the planned date's.~~ Closed by ADR-0019
   §2: the ERP's rate for the planned date, or the nearest earlier one, stamped on the request.
 - **A rep with no supervisor** cannot get past a manager step; the request waits and can be
@@ -272,7 +273,8 @@ composite-FK test probes all eleven new tenant-scoped references.
 - ~~**Budgets are not converted when the reporting currency changes**; each keeps its own currency.~~
   Answered by ADR-0019 §3: a budget keeps its own currency on purpose, and every budget is also shown,
   and totalled, in the reporting currency.
-- **The visit link does not carry the doctor**: the visit screen's model does not hold its contact,
-  so the form asks for it.
+- ~~**The visit link does not carry the doctor**: the visit screen's model does not hold its contact,
+  so the form asks for it.~~ Closed by ADR-0017: the visit carries its `erp_contact_id`, and the
+  request form opened from it names the doctor instead of asking.
 - **Disclosure export** (the EFPIA template) is not built; the fields it needs are recorded.
 - **Expense claims carry no product**, so they are counted per doctor and never per product.

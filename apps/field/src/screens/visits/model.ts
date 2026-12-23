@@ -63,6 +63,8 @@ export function addDays(day: string, days: number): string {
 export interface ViewVisit {
   readonly id: string;
   readonly accountId: string;
+  /** The doctor the visit was with, an ERP contact id, when one was named (docs/ADR-0017). */
+  readonly contactId: string | null;
   readonly status: VisitStatus;
   readonly type: string;
   readonly plannedFor: string | null;
@@ -80,6 +82,7 @@ export function fromServer(v: VisitRow): ViewVisit {
   return {
     id: v.id,
     accountId: v.erp_account_id,
+    contactId: v.erp_contact_id,
     status: v.status,
     type: v.visit_type,
     plannedFor: v.planned_for,
@@ -96,6 +99,7 @@ export function fromQueued(body: VisitBody, reason: string | null = null): ViewV
   return {
     id: body.id,
     accountId: body.erpAccountId,
+    contactId: body.erpContactId ?? null,
     status: body.status ?? "planned",
     type: body.visitType ?? "detailing",
     plannedFor: body.plannedFor ?? null,
@@ -312,6 +316,8 @@ export function productLinesFrom(fields: ReadonlyMap<string, string>, offered: r
 export interface RecordFormInput {
   readonly id: string;
   readonly accountId: string;
+  /** The doctor, when the link carried one or the rep picked one; empty for none. */
+  readonly contactId?: string;
   /** `completed` records what happened; `planned` puts it in the diary for `plannedFor`. */
   readonly mode: "completed" | "planned";
   readonly plannedFor: string | null;
@@ -335,10 +341,12 @@ export function visitBodyFrom(input: RecordFormInput): Record<string, unknown> {
   const minutes = Number(input.minutes);
   const notes = input.notes.trim() === "" ? null : input.notes;
   const products = input.products.map((p) => ({ erpItemId: p.erpItemId, ...(p.reaction !== undefined ? { reaction: p.reaction } : {}) }));
+  const contact = input.contactId !== undefined && input.contactId !== "" ? { erpContactId: input.contactId } : {};
   if (input.mode === "planned") {
     return {
       id: input.id,
       erpAccountId: input.accountId,
+      ...contact,
       visitType: input.visitType,
       status: "planned",
       plannedFor: input.plannedFor,
@@ -349,6 +357,7 @@ export function visitBodyFrom(input: RecordFormInput): Record<string, unknown> {
   return {
     id: input.id,
     erpAccountId: input.accountId,
+    ...contact,
     visitType: input.visitType,
     status: "completed",
     plannedFor: input.plannedFor,
