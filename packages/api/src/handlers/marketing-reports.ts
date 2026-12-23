@@ -11,10 +11,12 @@ import { REPORTABLE_CLAIM_STATES } from "./marketing.js";
  *
  * THREE KINDS OF SPEND, each read where it already lives and none of it copied:
  *
- *   sample     a disbursement naming the doctor (0017), at quantity × the item's standard cost from
- *              the ERP mirror (`crm.product_snapshot.standard_cost`, synced from ERP `Item`). The
- *              mirror holds today's cost, so a sample given in March is costed at today's figure —
- *              the CRM keeps no cost history, and the ADR says so.
+ *   sample     a disbursement naming the doctor (0017), at quantity × the unit cost the database
+ *              copied onto the ledger row when the disbursement was recorded (0190, ADR-0019): the
+ *              item's standard cost as the ERP mirror held it then, in its currency. A row recorded
+ *              before 0190 has no copy and is costed at the mirror's CURRENT standard cost, as
+ *              every row used to be — and each such line says so (`costBasis: "current"`) and is
+ *              counted separately beside the total, never silently mixed in.
  *   expense    an expense claim naming the doctor (0079) that the company agreed to bear (approved,
  *              posted, reimbursed), unless it is the evidence of a marketing request — then it is
  *              counted once, as the request.
@@ -23,8 +25,9 @@ import { REPORTABLE_CLAIM_STATES } from "./marketing.js";
  *              estimates, and never added into it.
  *
  * CURRENCY. Every line keeps its own amount and currency and is converted into the reporting
- * currency at the company's rate for the line's date (`crm.marketing_fx`, 0145), rounded to the
- * cent. A line with no rate is UNCONVERTED: listed per currency and left out of every total, never
+ * currency at the rate for the line's date (`crm.marketing_fx`, which since 0191 answers from the
+ * ERP's mirrored rates and then the company's own entered ones — the latest on or before the date),
+ * rounded to the cent. A line with no rate is UNCONVERTED: listed per currency and left out of every total, never
  * converted at a guess. A sample whose item has no standard cost is UNCOSTED and left out likewise.
  */
 
@@ -45,7 +48,15 @@ export interface SpendLine {
   readonly converted: string | null;
   readonly quantity: string | null;
   readonly label: string;
+  /**
+   * How a sample line was costed: `at_disbursement` at the unit cost recorded with the hand-over
+   * (0190), `current` at today's standard cost because the row has none. Null for an expense or a
+   * marketing line, and for an uncosted sample.
+   */
+  readonly costBasis: SampleCostBasis | null;
 }
+
+export type SampleCostBasis = "at_disbursement" | "current";
 
 export interface SpendQuery {
   readonly reportingCurrency: string;
@@ -70,18 +81,26 @@ export async function spendLines(tx: PoolClient, q: SpendQuery): Promise<readonl
     converted: string | null;
     quantity: string | null;
     label: string;
+    cost_basis: SampleCostBasis | null;
   }>(
     `SELECT 'sample' AS source, st.id::text, st.rep_profile_id, st.erp_contact_id::text, l.erp_item_id::text,
             (st.occurred_at AT TIME ZONE 'UTC')::date::text AS on_date,
-            (st.quantity * ps.standard_cost)::numeric(14,2)::text AS amount,
-            ps.currency::text,
-            (st.quantity * ps.standard_cost
-               * crm.marketing_fx(ps.currency, $1, (st.occurred_at AT TIME ZONE 'UTC')::date))::numeric(14,2)::text AS converted,
+            (st.quantity * c.unit_cost)::numeric(14,2)::text AS amount,
+            c.currency,
+            (st.quantity * c.unit_cost
+               * crm.marketing_fx(c.currency, $1, (st.occurred_at AT TIME ZONE 'UTC')::date))::numeric(14,2)::text AS converted,
             st.quantity::text,
-            COALESCE(ps.name, l.erp_item_id::text) || ' · ' || l.lot_number AS label
+            COALESCE(ps.name, l.erp_item_id::text) || ' · ' || l.lot_number AS label,
+            c.cost_basis
        FROM crm.sample_transaction st
        JOIN crm.sample_lot l ON l.tenant_id = st.tenant_id AND l.id = st.lot_id
        LEFT JOIN crm.product_snapshot ps ON ps.tenant_id = st.tenant_id AND ps.erp_item_id = l.erp_item_id
+       -- The cost recorded with the hand-over (0190) when there is one, today's otherwise — and which.
+       CROSS JOIN LATERAL (
+         SELECT CASE WHEN st.unit_cost IS NOT NULL THEN st.unit_cost ELSE ps.standard_cost END AS unit_cost,
+                CASE WHEN st.unit_cost IS NOT NULL THEN st.unit_cost_currency::text ELSE ps.currency::text END AS currency,
+                CASE WHEN st.unit_cost IS NOT NULL THEN 'at_disbursement'
+                     WHEN ps.standard_cost IS NOT NULL THEN 'current' END AS cost_basis) c
       WHERE st.kind = 'disbursement' AND st.erp_contact_id IS NOT NULL
         AND (st.occurred_at AT TIME ZONE 'UTC')::date BETWEEN $2::date AND $3::date
         AND ($4::uuid[] IS NULL OR st.rep_profile_id = ANY ($4::uuid[]))
@@ -90,7 +109,7 @@ export async function spendLines(tx: PoolClient, q: SpendQuery): Promise<readonl
      SELECT 'expense', c.id::text, c.rep_profile_id, c.erp_contact_id::text, NULL,
             c.incurred_on::text, c.amount::text, c.currency::text,
             (c.amount * crm.marketing_fx(c.currency, $1, c.incurred_on))::numeric(14,2)::text,
-            NULL, c.crm_category
+            NULL, c.crm_category, NULL
        FROM crm.expense_claim c
       WHERE c.erp_contact_id IS NOT NULL AND c.state = ANY ($6::text[])
         AND c.incurred_on BETWEEN $2::date AND $3::date
@@ -101,7 +120,7 @@ export async function spendLines(tx: PoolClient, q: SpendQuery): Promise<readonl
      SELECT 'marketing', r.id::text, r.rep_profile_id, r.erp_contact_id::text, r.erp_item_id::text,
             r.actual_on::text, r.actual_cost::text, r.actual_currency::text,
             (r.actual_cost * crm.marketing_fx(r.actual_currency, $1, r.actual_on))::numeric(14,2)::text,
-            NULL, r.request_type
+            NULL, r.request_type, NULL
        FROM crm.marketing_request r
       WHERE r.state = 'completed' AND r.actual_on BETWEEN $2::date AND $3::date
         AND ($4::uuid[] IS NULL OR r.rep_profile_id = ANY ($4::uuid[]))
@@ -121,6 +140,7 @@ export async function spendLines(tx: PoolClient, q: SpendQuery): Promise<readonl
     converted: r.converted,
     quantity: r.quantity,
     label: r.label,
+    costBasis: r.cost_basis,
   }));
 }
 
@@ -156,6 +176,10 @@ interface Tally {
   unconverted: Map<string, bigint>;
   uncostedQuantity: number;
   uncostedLines: number;
+  /** Sample lines costed at today's standard cost because they carry no recorded cost (pre-0190). */
+  currentCostLines: number;
+  /** Their converted part, already inside `converted` and `bySource.sample`. */
+  currentCostConverted: bigint;
 }
 
 function tally(lines: readonly SpendLine[]): Tally {
@@ -165,6 +189,8 @@ function tally(lines: readonly SpendLine[]): Tally {
     unconverted: new Map(),
     uncostedQuantity: 0,
     uncostedLines: 0,
+    currentCostLines: 0,
+    currentCostConverted: 0n,
   };
   for (const l of lines) {
     if (l.amount === null) {
@@ -180,7 +206,10 @@ function tally(lines: readonly SpendLine[]): Tally {
     const c = cents(l.converted);
     t.converted += c;
     t.bySource[l.source] += c;
+    if (l.costBasis === "current") t.currentCostConverted += c;
   }
+  // Counted whether or not the line converted: a line at today's cost is that whatever the rate.
+  t.currentCostLines = lines.filter((l) => l.costBasis === "current").length;
   return t;
 }
 
@@ -213,7 +242,19 @@ export interface CostCard {
   readonly committed: { readonly requests: number; readonly estimate: string; readonly unconverted: readonly { currency: string; amount: string }[] };
   readonly unconverted: readonly { readonly source: string; readonly currency: string; readonly amount: string }[];
   readonly uncosted: { readonly lines: number; readonly quantity: number };
+  /**
+   * Sample lines recorded before the CRM kept a disbursement's cost (0190), costed at today's
+   * standard cost instead. Inside `totals.samples` and `totals.total`, and named here so a reader
+   * knows how much of the figure is today's price rather than the price on the day (ADR-0019).
+   */
+  readonly costedAtCurrentCost: CurrentCostShare;
   readonly lines: readonly SpendLine[];
+}
+
+export interface CurrentCostShare {
+  readonly lines: number;
+  /** Their converted amount, in the reporting currency. */
+  readonly amount: string;
 }
 
 export async function costCard(
@@ -258,6 +299,7 @@ export async function costCard(
     committed: { requests: Number(committed.n), estimate: committed.estimate ?? "0.00", unconverted: committed.unconverted ?? [] },
     unconverted: unconvertedList(t),
     uncosted: { lines: t.uncostedLines, quantity: t.uncostedQuantity },
+    costedAtCurrentCost: { lines: t.currentCostLines, amount: money(t.currentCostConverted) },
     lines,
   };
 }
@@ -278,7 +320,7 @@ export const ACQUISITION_DEFINITIONS = {
     "Targeted pairs whose adoption stage moved INTO the company's converted stage on a date inside the period (from any other stage, or as the first stage recorded). A pair converted twice in the period counts once.",
   conversionRate: "Converted pairs ÷ targeted pairs.",
   productSpend:
-    "Samples of the product given to the doctor (quantity × standard cost) plus completed marketing requests for the product for the doctor (actual cost), dated inside the period, converted to the reporting currency.",
+    "Samples of the product given to the doctor (quantity × the unit cost recorded when the sample was handed over) plus completed marketing requests for the product for the doctor (actual cost), dated inside the period, converted to the reporting currency. A sample recorded before the CRM kept that cost is priced at today's standard cost, and how much of the figure that is is shown beside it.",
   otherSpend:
     "Expense claims naming a targeted doctor in the period, which name no product. Counted per doctor in the totals and the rep and territory rows; not per product.",
   totalSpend: "Product spend + other spend.",
@@ -290,7 +332,7 @@ export const ACQUISITION_DEFINITIONS = {
     "A rep's row covers the pairs that rep's own approved plans targeted, and only the spend that rep recorded on them. A pair targeted by two reps appears in both rows; the total counts it once.",
   byTerritory: "A territory's row covers the pairs whose target account belonged to it at the end of the cycle (or of the period, if earlier).",
   currency:
-    "Each line is converted at the company's rate for its own date (Marketing settings). A line with no rate is left out of every figure and listed under 'unconverted'; a sample whose product has no standard cost is listed under 'uncosted'.",
+    "Each line is converted at the rate for its own date: the ERP's exchange rate, or the company's own rate from Marketing settings for a pair the ERP has none for — the latest on or before the date. A line with no rate is left out of every figure and listed under 'unconverted'; a sample with no cost recorded and none in the ERP is listed under 'uncosted'.",
 } as const;
 
 interface TargetRow {
@@ -345,6 +387,8 @@ export interface AcquisitionReport {
   readonly convertedNotTargeted: number;
   readonly unconverted: readonly { readonly source: string; readonly currency: string; readonly amount: string }[];
   readonly uncosted: { readonly lines: number; readonly quantity: number };
+  /** As on the cost card: sample lines with no recorded cost, priced at today's standard cost. */
+  readonly costedAtCurrentCost: CurrentCostShare;
 }
 
 const pair = (contact: string, item: string): string => `${contact}\u0000${item}`;
@@ -501,6 +545,7 @@ export async function acquisitionReport(
     convertedNotTargeted,
     unconverted: unconvertedList(all),
     uncosted: { lines: all.uncostedLines, quantity: all.uncostedQuantity },
+    costedAtCurrentCost: { lines: all.currentCostLines, amount: money(all.currentCostConverted) },
   };
 }
 

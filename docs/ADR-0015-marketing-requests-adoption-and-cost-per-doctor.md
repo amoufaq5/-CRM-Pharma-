@@ -259,14 +259,19 @@ composite-FK test probes all eleven new tenant-scoped references.
 
 ## Open
 
-- **No cost history.** Samples are costed at today's standard cost. A sample cost snapshotted at
-  disbursement, or the ERP's cost history, would fix it.
+- ~~**No cost history.** Samples are costed at today's standard cost. A sample cost snapshotted at
+  disbursement, or the ERP's cost history, would fix it.~~ Closed by ADR-0019 §1: each disbursement
+  keeps the cost it was recorded at, and one recorded before keeps being costed at today's cost, by
+  name.
 - **No contact mirror.** Doctors are opened by ERP contact id; a doctor list, search and the doctor's
   name from the ERP wait for one.
-- **The threshold uses today's rate** for the estimate, not the planned date's.
+- ~~**The threshold uses today's rate** for the estimate, not the planned date's.~~ Closed by ADR-0019
+  §2: the ERP's rate for the planned date, or the nearest earlier one, stamped on the request.
 - **A rep with no supervisor** cannot get past a manager step; the request waits and can be
   cancelled. A company in that shape should turn the manager step off.
-- **Budgets are not converted when the reporting currency changes**; each keeps its own currency.
+- ~~**Budgets are not converted when the reporting currency changes**; each keeps its own currency.~~
+  Answered by ADR-0019 §3: a budget keeps its own currency on purpose, and every budget is also shown,
+  and totalled, in the reporting currency.
 - **The visit link does not carry the doctor**: the visit screen's model does not hold its contact,
   so the form asks for it.
 - **Disclosure export** (the EFPIA template) is not built; the fields it needs are recorded.

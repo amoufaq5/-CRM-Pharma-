@@ -7,6 +7,8 @@ import {
   REP_PROJECTION,
   WAREHOUSE_PROJECTION,
   CONTACT_PROJECTION,
+  CURRENCY_PROJECTION,
+  EXCHANGE_RATE_PROJECTION,
 } from "./projection.js";
 import { CoercionError } from "./coerce.js";
 
@@ -134,10 +136,10 @@ describe("warehouse projection", () => {
 
 describe("the projection registry", () => {
   it("covers each snapshot exactly once, with a distinct table and entity", () => {
-    expect(PROJECTIONS).toHaveLength(5);
-    expect(new Set(PROJECTIONS.map((p) => p.table)).size).toBe(5);
-    expect(new Set(PROJECTIONS.map((p) => p.entity)).size).toBe(5);
-    expect(new Set(PROJECTIONS.map((p) => p.name)).size).toBe(5);
+    expect(PROJECTIONS).toHaveLength(7);
+    expect(new Set(PROJECTIONS.map((p) => p.table)).size).toBe(7);
+    expect(new Set(PROJECTIONS.map((p) => p.entity)).size).toBe(7);
+    expect(new Set(PROJECTIONS.map((p) => p.name)).size).toBe(7);
   });
 
   it("declares its id column among its columns", () => {
@@ -148,7 +150,9 @@ describe("the projection registry", () => {
     // The scheduler's only all-snapshots job used to enumerate the names a second time,
     // which meant a fourth snapshot could be declared, migrated and tested and still never
     // be refreshed. Asserting the source of that list here keeps the two from parting.
-    expect(PROJECTIONS.map((p) => p.name)).toEqual(["product", "rep", "account", "warehouse", "contact"]);
+    expect(PROJECTIONS.map((p) => p.name)).toEqual([
+      "product", "rep", "account", "warehouse", "contact", "currency", "exchange_rate",
+    ]);
   });
 
   it("mirrors a contact's id and account, and never its names, email or phone (0151)", () => {
@@ -167,6 +171,34 @@ describe("the projection registry", () => {
     expect(row).toMatchObject({ erp_contact_id: "ct_1", erp_account_id: "acc_1", title: "Consultant", is_primary: true });
     expect(JSON.stringify(row)).not.toMatch(/Amira|Haddad|example\.org|\+971/);
     expect(() => CONTACT_PROJECTION.project({ id: "ct_2" })).toThrow(/account_id/);
+  });
+
+  it("mirrors a currency's id and ISO code, upper-cased (0191)", () => {
+    const row = CURRENCY_PROJECTION.project({ id: "cur_1", code: " usd ", name: "US Dollar", decimal_places: 2, is_active: true });
+    expect(Object.keys(row).sort()).toEqual([...CURRENCY_PROJECTION.columns].sort());
+    expect(row).toMatchObject({ erp_currency_id: "cur_1", code: "USD", decimal_places: 2, is_active: true });
+    expect(() => CURRENCY_PROJECTION.project({ id: "cur_2" })).toThrow(/code/);
+    expect(() => CURRENCY_PROJECTION.project({ id: "cur_3", code: "EUR", decimal_places: "2.5" })).toThrow(CoercionError);
+  });
+
+  it("mirrors a rate exactly and refuses one with no date or no positive rate (0191)", () => {
+    const row = EXCHANGE_RATE_PROJECTION.project({
+      id: "fx_1",
+      from_currency_id: "cur_eur",
+      to_currency_id: "cur_usd",
+      rate_type: "spot",
+      rate_date: "2026-11-01",
+      rate: "1.0820000000",
+      source: "ecb",
+      updated_at: "2026-11-01T04:00:00Z",
+    });
+    expect(Object.keys(row).sort()).toEqual([...EXCHANGE_RATE_PROJECTION.columns].sort());
+    expect(row).toMatchObject({ rate: "1.0820000000", rate_date: "2026-11-01", from_currency_id: "cur_eur" });
+    const base = { id: "fx_2", from_currency_id: "a1", to_currency_id: "b1" };
+    expect(() => EXCHANGE_RATE_PROJECTION.project({ ...base, rate: "1.1" })).toThrow(/rate_date/);
+    expect(() => EXCHANGE_RATE_PROJECTION.project({ ...base, rate_date: "2026-11-01" })).toThrow(/rate/);
+    expect(() => EXCHANGE_RATE_PROJECTION.project({ ...base, rate_date: "2026-11-01", rate: "0.0000" })).toThrow(/greater than zero/);
+    expect(() => EXCHANGE_RATE_PROJECTION.project({ ...base, rate_date: "2026-11-01", rate: "-1.2" })).toThrow(/greater than zero/);
   });
 
   it("looks up by name and refuses an unknown one", () => {

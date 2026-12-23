@@ -150,6 +150,7 @@ const KNOWN_FINDINGS: ReadonlySet<string> = new Set([
   "declared_receipt",
   "disbursement_differs",
   "destruction_differs",
+  "write_off_differs",
   "exit_not_mirrored",
   "location_disagrees",
   "tracking_disagrees",
@@ -166,7 +167,10 @@ export function findingLine(f: Reconciliation["findings"][number]): string {
       pending: formatDecimal(f.pending_quantity ?? "0"),
     })}`;
   }
-  if ((f.kind === "disbursement_differs" || f.kind === "destruction_differs") && f.erp_quantity !== undefined) {
+  if (
+    (f.kind === "disbursement_differs" || f.kind === "destruction_differs" || f.kind === "write_off_differs") &&
+    f.erp_quantity !== undefined
+  ) {
     return `${label} — ${th("findingExit", {
       erp: formatDecimal(f.erp_quantity),
       crm: formatDecimal(f.crm_quantity ?? "0"),

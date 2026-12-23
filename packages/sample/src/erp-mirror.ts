@@ -25,6 +25,11 @@ import type { SampleLot, SampleTransaction } from "./store.js";
  *   destruction         → `destruction` at the rep location, responsible and witness employees
  *   transfer_in         → transfer pair, sender's location → receiver's location (an accepted
  *                         transfer between reps, mirrored once it is accepted)
+ *   expiry_writeoff     → for PROMOTIONAL MATERIAL only, a negative `adjustment` at the rep location
+ *                         (docs/ADR-0019): a leaflet past its campaign date carries no custody
+ *                         obligation and no witness, and the ERP's adjustment is its type for a
+ *                         quantity that is simply no longer there. A drug sample's write-off is not
+ *                         mirrored (see `enqueueErpMirror`).
  *
  * Every mirror says what moved in the ERP's own fields — `lot_number`, `expiry_date`,
  * `serial_numbers` — as far as the item's ERP tracking requires and permits, and still carries the
@@ -278,6 +283,36 @@ export function erpDestructionMirror(
   };
 }
 
+/**
+ * An expiry write-off of promotional material, at the rep's custody location, as the ERP's
+ * `adjustment` with a NEGATIVE quantity (docs/ADR-0019 §4).
+ *
+ * Not a `destruction`: the ERP requires a witness for that (its ADR-0522), and promotional material
+ * has none and needs none. An `adjustment` is the ERP's signed quantity correction; it names no lot
+ * (the ERP permits no tracking fields on one), so the lot travels in `reason`, and it posts against
+ * the variance account at standard cost, which for a leaflet is the right place.
+ */
+export function erpPromoWriteOffMirror(
+  transaction: SampleTransaction,
+  lot: SampleLot,
+  repLocationId: string,
+): ErpStockMirror {
+  return {
+    entity: "StockMovement",
+    operation: "create",
+    targetRecordId: mirrorRecordId(transaction.id),
+    payload: {
+      item_id: lot.erp_item_id,
+      warehouse_id: repLocationId,
+      movement_type: "adjustment",
+      quantity: -erpDecimal("quantity", transaction.quantity),
+      occurred_at: transaction.occurred_at.toISOString(),
+      reference: transaction.id,
+      reason: truncate(`${reasonFor("expiry write-off", lot)}: promotional material past its date`, 200),
+    },
+  };
+}
+
 function truncate(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
@@ -439,15 +474,21 @@ export async function enqueueErpMirror(
       return enqueueOne(tx, tenantId, transaction, mirror);
     }
     case "expiry_writeoff": {
-      // docs/ADR-0016. The ERP's `destruction` (its ADR-0522) is the type for stock leaving a
-      // custody location as destroyed, and it requires a witness — a different, active employee.
-      // An expiry write-off has none, so mirroring it as a destruction would put a witness on the
-      // ERP's record that nobody was. It is named instead, so the reconciliation says why the
-      // ERP still counts the stock; the way to take it off the ERP's books is a witnessed
-      // destruction (mirrored above) or a return to the warehouse.
       if (!(await freshOrKnown(tx, transaction))) return NOT_APPLICABLE;
       const location = await locationOf(transaction.rep_profile_id);
       if (location === null) return NOT_APPLICABLE;
+      // docs/ADR-0019. Promotional material written off — by the nightly sweep under the tenant's
+      // policy, or by a person — goes to the ERP as a negative adjustment at the rep's location, so
+      // the ERP stops counting a leaflet the CRM no longer does.
+      if (lot.material_kind === "promo_material") {
+        return enqueueOne(tx, tenantId, transaction, erpPromoWriteOffMirror(transaction, lot, location));
+      }
+      // docs/ADR-0016. A DRUG SAMPLE is different: the ERP's `destruction` (its ADR-0522) is the type
+      // for regulated stock leaving a custody location as destroyed, and it requires a witness — a
+      // different, active employee. A write-off has none, so mirroring it as a destruction would put
+      // a witness on the ERP's record that nobody was, and an adjustment would make a regulated
+      // disposal look like a miscount. It is named instead, so the reconciliation says why the ERP
+      // still counts the stock; the way off the ERP's books is a witnessed destruction or a return.
       return unmirrored(tx, tenantId, transaction, "unwitnessed_write_off");
     }
     case "transfer_in": {

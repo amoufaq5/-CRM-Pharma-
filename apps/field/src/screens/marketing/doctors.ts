@@ -39,6 +39,8 @@ interface CostCard {
   readonly committed: { readonly requests: number; readonly estimate: string };
   readonly unconverted: readonly { readonly source: string; readonly currency: string; readonly amount: string }[];
   readonly uncosted: { readonly lines: number; readonly quantity: number };
+  /** Sample lines recorded before the CRM kept a disbursement's cost; absent from older servers. */
+  readonly costedAtCurrentCost?: { readonly lines: number; readonly amount: string };
 }
 
 interface DoctorPage {
@@ -179,6 +181,9 @@ function renderCost(ctx: RouteContext): string {
     c.committed.requests > 0 ? notice("note", th("costCommitted", { count: c.committed.requests, amount: money(c.committed.estimate, c.currency) })) : "",
     ...c.unconverted.map((u) => notice("warn", th("costUnconverted", { source: u.source, amount: u.amount, currency: u.currency }))),
     c.uncosted.lines > 0 ? notice("warn", th("costUncosted", { count: c.uncosted.lines, quantity: c.uncosted.quantity })) : "",
+    c.costedAtCurrentCost !== undefined && c.costedAtCurrentCost.lines > 0
+      ? notice("note", th("costAtCurrentCost", { count: c.costedAtCurrentCost.lines, amount: money(c.costedAtCurrentCost.amount, c.currency) }))
+      : "",
   ].join("");
   return section({
     heading: th("costHeading"),

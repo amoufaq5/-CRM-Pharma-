@@ -17,6 +17,8 @@ export {
   REP_PROJECTION,
   WAREHOUSE_PROJECTION,
   CONTACT_PROJECTION,
+  CURRENCY_PROJECTION,
+  EXCHANGE_RATE_PROJECTION,
   projectionFor,
   type SnapshotName,
   type SnapshotProjection,

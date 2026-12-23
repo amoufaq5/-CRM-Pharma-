@@ -54,6 +54,8 @@ const FRESHNESS_NAME: Readonly<Record<string, string>> = {
   rep_snapshot: "rep",
   warehouse_snapshot: "warehouse",
   contact_snapshot: "contact",
+  currency_snapshot: "currency",
+  exchange_rate_snapshot: "exchange_rate",
 };
 
 export type ReferentialVerdict = "clean" | "orphans" | "unverifiable";

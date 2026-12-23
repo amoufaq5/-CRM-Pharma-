@@ -57,6 +57,15 @@ export interface Me {
   readonly stages: { readonly custom: boolean; readonly stages: readonly Stage[] };
 }
 
+export interface ThresholdQuote {
+  readonly estimate: string;
+  readonly rate: string;
+  readonly rateOn: string;
+  readonly source: "same" | "erp" | "company";
+  readonly plannedInFuture: boolean;
+  readonly nearestEarlier: boolean;
+}
+
 export interface Decision {
   readonly by: string;
   readonly byName: string;
@@ -83,6 +92,8 @@ export interface MarketingRequest {
   readonly tovCategory: TovCategory;
   readonly paidTo: PaidTo;
   readonly requiredSteps: readonly ("manager" | "marketing")[];
+  /** What the threshold was judged at when the request was filed (ADR-0019); absent from older servers. */
+  readonly threshold?: ThresholdQuote | null;
   readonly state: RequestState;
   readonly pendingStep: "manager" | "marketing" | null;
   readonly manager: Decision | null;

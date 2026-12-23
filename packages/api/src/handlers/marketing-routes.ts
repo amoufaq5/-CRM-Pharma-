@@ -18,6 +18,7 @@ import {
   hcpHistory,
   isMarketingApprover,
   listApprovers,
+  budgetTotals,
   listBudgets,
   listFxRates,
   listMyRequests,
@@ -275,7 +276,8 @@ export function registerMarketingRoutes(router: Router<Principal>, h: RouteHelpe
         }
         return listBudgets(tx, { includeInactive: q.includeInactive === "true" });
       });
-      return { status: 200, body: { data } };
+      // Each budget stays in its own currency; the sum is in the reporting currency (ADR-0019 §3).
+      return { status: 200, body: { data, totals: budgetTotals(data) } };
     },
   });
 

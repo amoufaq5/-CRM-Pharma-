@@ -44,6 +44,8 @@ interface Report {
   readonly convertedNotTargeted: number;
   readonly unconverted: readonly { readonly source: string; readonly currency: string; readonly amount: string }[];
   readonly uncosted: { readonly lines: number; readonly quantity: number };
+  /** Sample lines recorded before the CRM kept a disbursement's cost; absent from older servers. */
+  readonly costedAtCurrentCost?: { readonly lines: number; readonly amount: string };
 }
 
 /** The definition keys, in the order the help text lists them. */
@@ -181,6 +183,9 @@ export function renderReport(ctx: RouteContext): string {
     r.convertedNotTargeted > 0 ? notice("note", th("notTargeted", { count: r.convertedNotTargeted })) : "",
     ...r.unconverted.map((u) => notice("warn", th("unconvertedLine", { source: u.source, amount: u.amount, currency: u.currency }))),
     r.uncosted.lines > 0 ? notice("warn", th("uncostedLine", { count: r.uncosted.lines, quantity: r.uncosted.quantity })) : "",
+    r.costedAtCurrentCost !== undefined && r.costedAtCurrentCost.lines > 0
+      ? notice("note", th("currentCostLine", { count: r.costedAtCurrentCost.lines, amount: money(r.costedAtCurrentCost.amount, r.currency) }))
+      : "",
   ].join("");
   parts.push(section({ heading: th("totalsHeading"), body: `${list([rowItem({ ...r.totals, label: t("costTotal") }, r.currency)])}${notes}` }));
   for (const [heading, rows] of [

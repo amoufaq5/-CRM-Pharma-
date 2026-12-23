@@ -278,6 +278,7 @@ export function renderOne(): string {
     `<p class="meta">${th("tovLine", { category: t(`tov_${r.tovCategory}`), paidTo: t(`paid_${r.paidTo}`) })}</p>`,
     `<p>${th("justificationLine", { text: r.justification })}</p>`,
     `<p class="meta">${th("steps", { steps: r.requiredSteps.map((s) => t(`step_${s}`)).join(", ") })}</p>`,
+    thresholdLine(r),
     decisionLine("manager", r.manager),
     decisionLine("marketing", r.marketing),
     r.refusal !== null
@@ -405,4 +406,21 @@ export function wireOne(root: HTMLElement): void {
 /** The rows the doctor page lists, drawn the same way as the rep's own. */
 export function requestRows(requests: readonly MarketingRequest[]): string {
   return list(requests.map(row));
+}
+
+/**
+ * The rate the marketing-approval threshold was judged at (docs/ADR-0019 §2): the planned date's,
+ * or the nearest earlier one, from the ERP or from the company's own rates — and, for a date in the
+ * future, that the latest rate was used. Empty when the policy had no threshold.
+ */
+export function thresholdLine(r: MarketingRequest): string {
+  const q = r.threshold;
+  if (q === undefined || q === null) return "";
+  const currency = currentMe()?.policy.reportingCurrency ?? "";
+  const when = q.plannedInFuture ? "thresholdLatest" : q.nearestEarlier ? "thresholdEarlier" : "thresholdOnDate";
+  return `<p class="meta">${th("thresholdLine", {
+    estimate: money(q.estimate, currency),
+    rate: q.rate,
+    source: t(`rateSource_${q.source}`),
+  })} ${th(when, { date: date(q.rateOn) })}</p>`;
 }

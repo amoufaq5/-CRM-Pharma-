@@ -403,6 +403,7 @@ export const ar: TranslationOf<typeof en> = {
   finding_exit_not_mirrored: "لم تُرسل إلى نظام تخطيط الموارد",
   finding_location_disagrees: "موقع المخزون مختلف",
   finding_tracking_disagrees: "طريقة التتبّع مختلفة",
+  finding_write_off_differs: "عمليات الشطب مختلفة",
   findingExit: "يسجّل نظام تخطيط الموارد {erp} · أرسل النظام {crm} · في الطريق {pending}",
   findingLocation: "حُدِّد يدويًا على أنه {override}؛ ونظام تخطيط الموارد يقول {erp}",
   findingTrackingControlled: "التشغيلة {lot} خاضعة للرقابة هنا؛ ويتتبّعها نظام تخطيط الموارد حسب {tracking}",
@@ -416,5 +417,5 @@ export const ar: TranslationOf<typeof en> = {
   unmirrored_no_witness: "لم يكن للإتلاف شاهد، ونظام تخطيط الموارد لا يسجّله إلا بشاهد",
   unmirrored_rep_not_linked: "المندوب غير مربوط بموظف في نظام تخطيط الموارد",
   unmirrored_witness_not_linked: "الشاهد غير مربوط بموظف في نظام تخطيط الموارد",
-  unmirrored_unwitnessed_write_off: "شطب الصلاحية بلا شاهد، ونظام تخطيط الموارد لا يسجّل إتلاف المخزون إلا بشاهد؛ أتلفه بحضور شاهد أو أعده إلى المستودع",
+  unmirrored_unwitnessed_write_off: "شطب صلاحية عيّنة دوائية بلا شاهد، ونظام تخطيط الموارد لا يسجّل إتلاف المخزون الخاضع للرقابة إلا بشاهد؛ أتلفها بحضور شاهد أو أعدها إلى المستودع",
 };

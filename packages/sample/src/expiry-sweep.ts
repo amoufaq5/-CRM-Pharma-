@@ -3,7 +3,9 @@ import type { PoolClient } from "pg";
 
 import { raiseForSupervisors, raiseNotification } from "@crm/notify";
 
+import { enqueueErpMirror } from "./erp-mirror.js";
 import { translateSampleError } from "./errors.js";
+import { getLot, getTransaction } from "./store.js";
 
 /**
  * The nightly sweep over expired stock.
@@ -52,6 +54,12 @@ export interface ExpirySweepResult {
   readonly resolved: number;
   readonly markedOverdue: number;
   readonly autoWrittenOff: number;
+  /**
+   * How many of `autoWrittenOff` were queued for the ERP as a negative adjustment at the rep's
+   * custody location (docs/ADR-0019 §4). The rest belong to reps with no ERP custody location, whose
+   * stock the ERP never counted, so there is nothing to tell it.
+   */
+  readonly writeOffsMirrored: number;
   /** Stock that has gone with no decreasing movement to explain it — see below. */
   readonly unattributed: number;
   /** In-app notifications raised, counting one per recipient. */
@@ -415,6 +423,7 @@ export async function sweepExpiredStock(
 
     // ---- 3. auto write-off, promotional material only --------------------
     let autoWrittenOff = 0;
+    let writeOffsMirrored = 0;
     if (policy.auto_writeoff_promo) {
       for (const holding of expired.filter((h) => h.material_kind === "promo_material")) {
         const transactionId = randomUUID();
@@ -435,6 +444,16 @@ export async function sweepExpiredStock(
             asOf,
           ],
         );
+        // Through the mirror, in the same transaction as the movement, exactly as a person's
+        // movement goes (docs/ADR-0019 §4). Before this the sweep wrote the row and told nobody:
+        // the ERP kept counting the leaflets at the rep's custody location for ever, and the
+        // reconciliation could not even name the difference.
+        const written = await getTransaction(tx, transactionId);
+        const lot = await getLot(tx, holding.lot_id);
+        if (written !== null && lot !== null) {
+          const mirror = await enqueueErpMirror(tx, tenantId, written, lot);
+          if (mirror.outboxId !== null) writeOffsMirrored += 1;
+        }
         // Closed on this pass rather than tomorrow's: the movement is right here, so
         // attributing it now is exact where re-deriving it later is inference.
         await tx.query(
@@ -514,6 +533,7 @@ export async function sweepExpiredStock(
       resolved,
       markedOverdue,
       autoWrittenOff,
+      writeOffsMirrored,
       unattributed,
       notified,
       policy,

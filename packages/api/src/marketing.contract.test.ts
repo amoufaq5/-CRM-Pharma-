@@ -54,6 +54,7 @@ const OWN_TABLES = [
   "sample_transaction", "sample_lot", "expense_claim",
   "call_plan_product", "call_plan_target", "call_plan", "cycle",
   "account_assignment", "territory_assignment", "product_snapshot",
+  "exchange_rate_snapshot", "currency_snapshot",
 ];
 const SILENCED = [
   "hcp_adoption_event", "adoption_stage", "marketing_request", "marketing_budget", "marketing_fx_rate",
@@ -541,6 +542,151 @@ describe("marketing requests, adoption stages and cost per doctor, through the A
     expect((await call("GET", "/v1/reports/acquisition?from=2026-10-01&to=2026-12-31&scope=tenant", { sub: REP })).status).toBe(403);
     const wide = await call("GET", "/v1/reports/acquisition?from=2026-10-01&to=2026-12-31&scope=tenant", { sub: MARKETER });
     expect(wide.body.totals.productSpend).toBe("1810.00");
+  });
+
+  // ---- docs/ADR-0019 -----------------------------------------------------------------------------
+
+  it("costs a sample at the cost recorded when it was handed over, and names what is at today's cost", async () => {
+    // Only the cost snapshot's trigger on: custody rules are 0017's subject. Product A costs 2.50
+    // when this sample of 2 is handed over; then the ERP's cost moves to 3.00.
+    await withTenantContext(fx, TENANT, async (tx) => {
+      await tx.query("ALTER TABLE crm.sample_transaction DISABLE TRIGGER USER");
+      await tx.query("ALTER TABLE crm.sample_transaction ENABLE TRIGGER sample_transaction_cost_snapshot");
+      const lot = (await tx.query<{ id: string }>("SELECT id FROM crm.sample_lot WHERE lot_number = 'MKT-L1'")).rows[0]!.id;
+      await tx.query(
+        `INSERT INTO crm.sample_transaction (id, tenant_id, lot_id, rep_profile_id, kind, quantity, erp_account_id,
+                                            erp_contact_id, recipient_name, signature_sha256, occurred_at, unit_cost, unit_cost_currency)
+         VALUES ('00000000-0000-4000-8000-000000000019', $1, $2, $3, 'disbursement', 2, $4, $5, 'Dr One', $6, '2026-11-08T10:00:00Z', 99, 'XXX')`,
+        [TENANT, lot, ids.rep, ACCOUNT, DOCTOR, "0".repeat(64)],
+      );
+    });
+    await withTenantContext(fx, TENANT, (tx) => tx.query("ALTER TABLE crm.sample_transaction ENABLE TRIGGER USER"));
+    // The caller's 99 XXX is replaced by what the mirror said: 2.50 USD.
+    expect(await sql("SELECT unit_cost::text, unit_cost_currency FROM crm.sample_transaction WHERE id = '00000000-0000-4000-8000-000000000019'"))
+      .toEqual([{ unit_cost: "2.5000", unit_cost_currency: "USD" }]);
+    await sql("UPDATE crm.product_snapshot SET standard_cost = 3.0000 WHERE erp_item_id = $1", [ITEM]);
+
+    const card = await call("GET", `/v1/hcps/${DOCTOR}/cost?from=2026-01-01&to=2026-12-31`, { sub: REP });
+    expect(card.status).toBe(200);
+    // The fixture's sample of 4 has no recorded cost (written before 0190 in effect): 4 × 3.00 =
+    // 12.00, today's cost, and named. The new sample keeps 2 × 2.50 = 5.00. Samples 17.00.
+    expect(card.body.totals.samples).toBe("17.00");
+    expect(card.body.costedAtCurrentCost).toEqual({ lines: 1, amount: "12.00" });
+    const bases = card.body.lines
+      .filter((l: { source: string; costBasis: string | null }) => l.source === "sample" && l.costBasis !== null)
+      .map((l: { amount: string; costBasis: string }) => `${l.amount}:${l.costBasis}`)
+      .sort();
+    expect(bases).toEqual(["12.00:current", "5.00:at_disbursement"]);
+
+    const report = await call("GET", "/v1/reports/acquisition?from=2026-10-01&to=2026-12-31", { sub: MANAGER });
+    expect(report.body.costedAtCurrentCost).toEqual({ lines: 1, amount: "12.00" });
+    expect(report.body.totals.productSpend).toBe("1817.00");
+
+    // A non-disbursement keeps no cost whatever the caller sends.
+    await withTenantContext(fx, TENANT, async (tx) => {
+      await tx.query("ALTER TABLE crm.sample_transaction DISABLE TRIGGER USER");
+      await tx.query("ALTER TABLE crm.sample_transaction ENABLE TRIGGER sample_transaction_cost_snapshot");
+      const lot = (await tx.query<{ id: string }>("SELECT id FROM crm.sample_lot WHERE lot_number = 'MKT-L1'")).rows[0]!.id;
+      await tx.query(
+        `INSERT INTO crm.sample_transaction (id, tenant_id, lot_id, rep_profile_id, kind, quantity, reason, occurred_at, unit_cost, unit_cost_currency)
+         VALUES ('00000000-0000-4000-8000-000000000020', $1, $2, $3, 'adjustment_in', 1, 'count', now(), 5, 'USD')`,
+        [TENANT, lot, ids.rep],
+      );
+    });
+    await withTenantContext(fx, TENANT, (tx) => tx.query("ALTER TABLE crm.sample_transaction ENABLE TRIGGER USER"));
+    expect(await sql("SELECT unit_cost FROM crm.sample_transaction WHERE id = '00000000-0000-4000-8000-000000000020'")).toEqual([{ unit_cost: null }]);
+  });
+
+  it("judges the threshold at the planned date's ERP rate, or the latest for a date in the future, and says so", async () => {
+    // Before the mirror holds a rate, an AED request cannot even be filed here: the doctor's cap
+    // is kept in USD and an amount it cannot add up is refused (0146).
+    const blind = await call("POST", "/v1/marketing/requests", {
+      sub: REP,
+      body: fileBody({ erpContactId: DOCTOR_2, hcpName: "Dr Two", erpItemId: ITEM_UNCOSTED, estimatedCost: "3000.00", currency: "AED", plannedOn: "2026-11-20", requestType: "materials" }),
+    });
+    expect(blind.status).toBe(409);
+    expect(blind.body.detail).toMatch(/no exchange rate from AED/);
+
+    // The ERP's rates arrive through the mirror: AED→USD 0.2700 from 2026-11-01 and 0.2723 from
+    // 2026-12-01; EUR→USD 1.0800 from 2026-11-01, beside the company's own 1.1 from 2026-01-01.
+    await sql(
+      `INSERT INTO crm.currency_snapshot (tenant_id, erp_currency_id, code) VALUES ($1, 'cur_aed', 'AED'), ($1, 'cur_usd', 'USD'), ($1, 'cur_eur', 'EUR')`,
+      [TENANT],
+    );
+    await sql(
+      `INSERT INTO crm.exchange_rate_snapshot (tenant_id, erp_exchange_rate_id, from_currency_id, to_currency_id, rate_type, rate_date, rate, source)
+       VALUES ($1, 'fx_1', 'cur_aed', 'cur_usd', 'spot', '2026-11-01', 0.27, 'central_bank'),
+              ($1, 'fx_2', 'cur_aed', 'cur_usd', 'spot', '2026-12-01', 0.2723, 'central_bank'),
+              ($1, 'fx_3', 'cur_eur', 'cur_usd', 'spot', '2026-11-01', 1.08, 'ecb')`,
+      [TENANT],
+    );
+
+    // Planned 2026-11-20: the nearest earlier ERP rate, of 11-01. 3000 × 0.27 = 810.00 < 1000.00,
+    // so the manager alone — today's rate (0.2723) would have said 816.90, the same answer here,
+    // but from the wrong day.
+    const past = await call("POST", "/v1/marketing/requests", {
+      sub: REP,
+      body: fileBody({ erpContactId: DOCTOR_2, hcpName: "Dr Two", erpItemId: ITEM_UNCOSTED, estimatedCost: "3000.00", currency: "AED", plannedOn: "2026-11-20", requestType: "materials" }),
+    });
+    expect(past.status).toBe(201);
+    expect(past.body.requiredSteps).toEqual(["manager"]);
+    expect(past.body.threshold).toEqual({
+      estimate: "810.00", rate: "0.2700000000", rateOn: "2026-11-01", source: "erp", plannedInFuture: false, nearestEarlier: true,
+    });
+
+    // Planned in the future: the latest rate there is, of 12-01, and the request says so.
+    const ahead = new Date(Date.now() + 200 * 86_400_000).toISOString().slice(0, 10);
+    const future = await call("POST", "/v1/marketing/requests", {
+      sub: REP,
+      body: fileBody({ erpContactId: DOCTOR_2, hcpName: "Dr Two", erpItemId: ITEM_UNCOSTED, estimatedCost: "3700.00", currency: "AED", plannedOn: ahead, requestType: "materials" }),
+    });
+    expect(future.status).toBe(201);
+    // 3700 × 0.2723 = 1007.51 ≥ 1000.00: marketing signs too.
+    expect(future.body.requiredSteps).toEqual(["manager", "marketing"]);
+    expect(future.body.threshold).toMatchObject({ estimate: "1007.51", rateOn: "2026-12-01", source: "erp", plannedInFuture: true, nearestEarlier: true });
+
+    // The stamp is frozen with the request.
+    await expect(sql("UPDATE crm.marketing_request SET threshold_rate = 1 WHERE id = $1", [future.body.id])).rejects.toThrow(/marketing-request-frozen/);
+
+    // The ERP's EUR rate, newer than the company's, now converts the 100 EUR claim of 11-07: 108.00.
+    const card = await call("GET", `/v1/hcps/${DOCTOR}/cost?from=2026-01-01&to=2026-12-31`, { sub: REP });
+    expect(card.body.totals.expenses).toBe("108.00");
+    // Before 11-01 the company's own rate is the only one: an amount dated 2026-10-15 is at 1.1.
+    expect(await sql("SELECT rate::text, source, rate_on::text FROM crm.fx_quote('EUR', 'USD', '2026-10-15')"))
+      .toEqual([{ rate: "1.1000000000", source: "company", rate_on: "2026-01-01" }]);
+    expect(await sql("SELECT round(rate, 6)::text AS rate, source FROM crm.fx_quote('USD', 'AED', '2026-12-05')"))
+      .toEqual([{ rate: "3.672420", source: "erp" }]);
+    expect(await sql("SELECT * FROM crm.fx_quote('JPY', 'USD', '2026-12-05')")).toEqual([]);
+  });
+
+  it("keeps each budget in its own currency and totals them converted into the reporting currency", async () => {
+    const eur = await call("POST", "/v1/admin/marketing/budgets", {
+      sub: MARKETER,
+      body: { erpItemId: ITEM_UNCOSTED, periodStart: "2026-10-01", periodEnd: "2026-12-31", amount: "1000.00", currency: "EUR", reason: "product B in the last quarter" },
+    });
+    expect(eur.status).toBe(201);
+    const list = await call("GET", "/v1/marketing/budgets", { sub: MARKETER });
+    expect(list.status).toBe(200);
+    const b = list.body.data.find((x: { id: string }) => x.id === eur.body.id);
+    // Kept in EUR. The AED request under it has no rate into EUR (no triangulation), so it is listed,
+    // not counted. Shown in USD at the rate for the period's end or today if earlier — the ERP's
+    // 1.08 of 11-01 for any day before a later rate: 1000.00 × 1.08 = 1080.00.
+    expect(b).toMatchObject({ amount: "1000.00", currency: "EUR", committed: "0.00", unconvertible: ["AED"] });
+    expect(b.reporting).toMatchObject({ currency: "USD", rate: "1.0800000000", rateOn: "2026-11-01", source: "erp", amount: "1080.00", committed: "0.00", remaining: "1080.00" });
+    const usd = list.body.data.find((x: { currency: string }) => x.currency === "USD");
+    expect(usd.reporting).toMatchObject({ source: "same", amount: "3000.00", committed: "1800.00", remaining: "1200.00" });
+    // 3000.00 + 1080.00 = 4080.00; committed 1800.00; left 2280.00.
+    expect(list.body.totals).toEqual({ currency: "USD", amount: "4080.00", committed: "1800.00", remaining: "2280.00", budgets: 2, unconverted: [] });
+
+    // A budget no rate converts is left out of the totals, by name.
+    const sek = await call("POST", "/v1/admin/marketing/budgets", {
+      sub: MARKETER,
+      body: { erpItemId: ITEM_UNCOSTED, territoryId: null, periodStart: "2027-01-01", periodEnd: "2027-03-31", amount: "500.00", currency: "SEK", reason: "a budget in a currency nobody rates" },
+    });
+    expect(sek.status).toBe(201);
+    const after = await call("GET", "/v1/marketing/budgets", { sub: MARKETER });
+    expect(after.body.totals.unconverted).toEqual([{ currency: "SEK", amount: "500.00", budgets: 1 }]);
+    expect(after.body.totals.amount).toBe("4080.00");
   });
 
   it("lets an administrator replace the stage list, keeping exactly one converted stage", async () => {

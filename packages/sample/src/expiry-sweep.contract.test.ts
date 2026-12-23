@@ -88,6 +88,8 @@ describe("the expiry sweep", () => {
         await tx.query("DELETE FROM crm.sample_holding WHERE tenant_id = $1", [TENANT]);
         await tx.query("DELETE FROM crm.sample_lot WHERE tenant_id = $1", [TENANT]);
         await tx.query("DELETE FROM crm.outbox WHERE tenant_id = $1", [TENANT]);
+        await tx.query("DELETE FROM crm.warehouse_snapshot WHERE tenant_id = $1", [TENANT]);
+        await tx.query("UPDATE crm.rep_profile SET erp_employee_id = NULL WHERE tenant_id = $1", [TENANT]);
       } finally {
         for (const t of ["crm.sample_transaction", "crm.sample_holding"]) {
           await tx.query(`ALTER TABLE ${t} ENABLE TRIGGER USER`);
@@ -650,6 +652,42 @@ describe("the expiry sweep", () => {
         const open = await openObligations(tx, REP, { asOf: "2026-04-10" });
         expect(open).toHaveLength(1);
         expect(open[0]!.lot_id).toBe(drug.id);
+      });
+    });
+
+    it("tells the ERP about the write-off when the rep holds stock at a custody location (docs/ADR-0019)", async () => {
+      await inTenant(async (tx) => {
+        await armThePromoWriteOff(tx);
+        await tx.query("UPDATE crm.rep_profile SET erp_employee_id = 'EMP-SWEEP' WHERE id = $1", [REP]);
+        await tx.query(
+          `INSERT INTO crm.warehouse_snapshot (tenant_id, erp_warehouse_id, code, name, warehouse_type, status, custodian_employee_id)
+           VALUES ($1, 'SW-CUST', 'SW-CUST', 'SW-CUST', 'field_custody', 'active', 'EMP-SWEEP')`,
+          [TENANT],
+        );
+        const promo = await heldStock(tx, { expiry: "2026-03-31", kind: "promo_material", quantity: 20 });
+        await heldStock(tx, { expiry: "2026-03-31", kind: "drug_sample", quantity: 4 });
+
+        const result = await sweepExpiredStock(tx, TENANT, { asOf: day("2026-04-10") });
+        expect(result.autoWrittenOff).toBe(1);
+        expect(result.writeOffsMirrored).toBe(1);
+
+        const ledger = await ledgerFor(tx, { lotId: promo.id });
+        const { rows } = await tx.query<{ payload: Record<string, unknown> }>(
+          "SELECT payload FROM crm.outbox WHERE tenant_id = $1 AND source_id = $2",
+          [TENANT, ledger[0]!.id],
+        );
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.payload).toMatchObject({ movement_type: "adjustment", quantity: -20, warehouse_id: "SW-CUST", item_id: "SW-ITEM" });
+      });
+    });
+
+    it("mirrors nothing for a rep with no custody location, and says so in the count", async () => {
+      await inTenant(async (tx) => {
+        await armThePromoWriteOff(tx);
+        await heldStock(tx, { expiry: "2026-03-31", kind: "promo_material", quantity: 20 });
+        const result = await sweepExpiredStock(tx, TENANT, { asOf: day("2026-04-10") });
+        expect(result.autoWrittenOff).toBe(1);
+        expect(result.writeOffsMirrored).toBe(0);
       });
     });
 

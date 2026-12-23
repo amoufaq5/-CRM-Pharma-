@@ -623,6 +623,83 @@ describe("custody that starts in the ERP", () => {
       });
     });
 
+    it("mirrors a promotional write-off as a negative ERP adjustment and reconciles it (docs/ADR-0019)", async () => {
+      await inTenant(async (tx) => {
+        await linkEmployee(tx, REP, "EMP-ADA");
+        await custodyLocation(tx, LOCATION, "EMP-ADA");
+        const lot = await registerLot(tx, TENANT, {
+          erpItemId: "ITEM-LEAFLET",
+          lotNumber: `PROMO-${randomUUID().slice(0, 6)}`,
+          materialKind: "promo_material",
+          expiryDate: "2026-10-31",
+        });
+        await receiveSamples(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 20,
+          occurredAt: DAY("2026-09-01"),
+          erpWarehouseId: DEPOT,
+          declaredBy: MANAGER,
+          reason: "fixture leaflets, declared for the test",
+        });
+        const row = await writeOff(tx, TENANT, {
+          id: randomUUID(),
+          lotId: lot.id,
+          repProfileId: REP,
+          quantity: 5,
+          occurredAt: DAY("2026-11-01"),
+          kind: "expiry_writeoff",
+          reason: "leaflets past their date",
+        });
+        expect(await enqueueErpMirror(tx, TENANT, row, lot)).toMatchObject({ enqueued: true, unmirroredReason: null });
+        const { rows: outbox } = await tx.query<{ target_record_id: string; payload: Record<string, unknown> }>(
+          "SELECT target_record_id, payload FROM crm.outbox WHERE tenant_id = $1 AND source_id = $2",
+          [TENANT, row.id],
+        );
+        expect(outbox).toHaveLength(1);
+        expect(outbox[0]!.payload).toMatchObject({
+          movement_type: "adjustment",
+          quantity: -5,
+          warehouse_id: LOCATION,
+          item_id: "ITEM-LEAFLET",
+        });
+        expect(outbox[0]!.payload).not.toHaveProperty("lot_number");
+
+        // Still on its way: nothing to report.
+        expect((await compareRep(tx, REP, LOCATION, NOW)).filter((f) => f.kind === "write_off_differs")).toHaveLength(0);
+
+        // The ERP recorded the CRM's adjustment, but for 7 units rather than 5.
+        await ingest(tx, [
+          {
+            id: outbox[0]!.target_record_id,
+            warehouse_id: LOCATION,
+            item_id: "ITEM-LEAFLET",
+            movement_type: "adjustment",
+            quantity: "-7",
+            reference: row.id,
+            reason: null,
+            occurred_at: "2026-11-01T09:00:00Z",
+          },
+          // An adjustment the ERP made itself (a count) is not the CRM's write-off.
+          {
+            id: `sm-${randomUUID().slice(0, 12)}`,
+            warehouse_id: LOCATION,
+            item_id: "ITEM-LEAFLET",
+            movement_type: "adjustment",
+            quantity: "-3",
+            reference: null,
+            reason: "stock count",
+            occurred_at: "2026-11-01T10:00:00Z",
+          },
+        ]);
+        const differs = (await compareRep(tx, REP, LOCATION, NOW)).filter((f) => f.kind === "write_off_differs");
+        expect(differs).toHaveLength(1);
+        expect(differs[0]).toMatchObject({ erp_item_id: "ITEM-LEAFLET", erp_quantity: "7.000", crm_quantity: "5.000" });
+        expect(differs[0]!.detail).toContain("written off");
+      });
+    });
+
     it("mirrors a witnessed destruction with both people's ERP employees", async () => {
       await inTenant(async (tx) => {
         await linkEmployee(tx, REP, "EMP-ADA");

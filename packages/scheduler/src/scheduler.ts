@@ -539,7 +539,7 @@ export class Scheduler {
         );
         return (
           `expired=${r.expiredHoldings} opened=${r.opened} resolved=${r.resolved} ` +
-          `overdue=${r.markedOverdue} autoWrittenOff=${r.autoWrittenOff} ` +
+          `overdue=${r.markedOverdue} autoWrittenOff=${r.autoWrittenOff} writeOffsMirrored=${r.writeOffsMirrored} ` +
           `unattributed=${r.unattributed} graceDays=${r.policy.grace_days}`
         );
       }

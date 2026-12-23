@@ -24,7 +24,7 @@ interface Rate {
   readonly validFrom: string;
   readonly rate: string;
 }
-interface Budget {
+export interface Budget {
   readonly id: string;
   readonly erpItemId: string;
   readonly productName: string | null;
@@ -38,6 +38,24 @@ interface Budget {
   readonly committed: string;
   readonly remaining: string;
   readonly unconvertible: readonly string[];
+  /** The budget converted into the reporting currency (ADR-0019); absent from older servers. */
+  readonly reporting?: {
+    readonly currency: string;
+    readonly rate: string | null;
+    readonly rateOn: string | null;
+    readonly source: "same" | "erp" | "company" | null;
+    readonly amount: string | null;
+    readonly committed: string | null;
+    readonly remaining: string | null;
+  } | null;
+}
+interface BudgetTotals {
+  readonly currency: string;
+  readonly amount: string;
+  readonly committed: string;
+  readonly remaining: string;
+  readonly budgets: number;
+  readonly unconverted: readonly { readonly currency: string; readonly amount: string; readonly budgets: number }[];
 }
 
 const view: {
@@ -47,7 +65,8 @@ const view: {
   approvers: readonly Approver[];
   rates: readonly Rate[];
   budgets: readonly Budget[] | null;
-} = { failed: null, loaded: false, policy: null, approvers: [], rates: [], budgets: null };
+  budgetTotals: BudgetTotals | null;
+} = { failed: null, loaded: false, policy: null, approvers: [], rates: [], budgets: null, budgetTotals: null };
 
 export function resetSettingsForTest(): void {
   view.failed = null;
@@ -56,6 +75,7 @@ export function resetSettingsForTest(): void {
   view.approvers = [];
   view.rates = [];
   view.budgets = null;
+  view.budgetTotals = null;
 }
 
 const isAdmin = (): boolean => state.roles.includes("administrator");
@@ -84,8 +104,9 @@ export async function loadSettings(): Promise<void> {
     view.rates = rates.ok ? rates.body.data : [];
   }
   if (me.tenantScope) {
-    const budgets = await call<{ data: Budget[] }>("GET", "/v1/marketing/budgets?includeInactive=true");
+    const budgets = await call<{ data: Budget[]; totals?: BudgetTotals | null }>("GET", "/v1/marketing/budgets?includeInactive=true");
     view.budgets = budgets.ok ? budgets.body.data : [];
+    view.budgetTotals = budgets.ok ? (budgets.body.totals ?? null) : null;
   }
   view.failed = null;
   view.loaded = true;
@@ -199,6 +220,7 @@ function renderBudgets(): string {
       meta: [
         th("budgetMeta", { amount: money(b.amount, b.currency), committed: money(b.committed, b.currency), remaining: money(b.remaining, b.currency) }),
         ...(b.unconvertible.length > 0 ? [th("budgetUnconvertible", { currencies: b.unconvertible.join(", ") })] : []),
+        ...budgetInReportingCurrency(b),
         ...(b.active ? [] : [th("inactive")]),
       ],
       ...(b.active
@@ -211,7 +233,7 @@ function renderBudgets(): string {
     .join("");
   return section({
     heading: th("budgetsHeading"),
-    body: `<form id="mkt-budget-form">${view.budgets.length === 0 ? notice("note", th("noBudgets")) : list(rows)}
+    body: `<form id="mkt-budget-form">${view.budgets.length === 0 ? notice("note", th("noBudgets")) : list(rows)}${budgetTotalsNotice()}
       ${field(th("product"), `<select name="mkt-b-item"><option value="">${th("chooseProduct")}</option>${products}</select>`)}
       ${field(th("territoryId"), `<input type="text" name="mkt-b-territory" dir="ltr" autocomplete="off" />`)}
       ${field(th("periodStart"), `<input type="date" name="mkt-b-from" />`)}
@@ -329,4 +351,43 @@ export function wireSettings(root: HTMLElement): void {
       });
     });
   }
+}
+
+/**
+ * A budget as the reporting currency reads it (docs/ADR-0019 §3). The budget is kept in its own
+ * currency; this line only shows it converted, at the rate for the end of its period (or today), and
+ * names the rate — so a change of reporting currency never rewrites what somebody signed.
+ */
+export function budgetInReportingCurrency(b: Budget): readonly string[] {
+  const r = b.reporting;
+  if (r === undefined || r === null || r.currency === b.currency) return [];
+  if (r.rate === null || r.amount === null || r.committed === null || r.remaining === null || r.rateOn === null || r.source === null) {
+    return [th("budgetReportingNoRate", { from: b.currency, to: r.currency })];
+  }
+  return [
+    th("budgetReporting", {
+      amount: money(r.amount, r.currency),
+      committed: money(r.committed, r.currency),
+      remaining: money(r.remaining, r.currency),
+      rate: r.rate,
+      date: date(r.rateOn),
+      source: t(`rateSource_${r.source}`),
+    }),
+  ];
+}
+
+function budgetTotalsNotice(): string {
+  const totals = view.budgetTotals;
+  if (totals === null) return "";
+  const lines = [
+    th("budgetTotals", {
+      count: totals.budgets,
+      amount: money(totals.amount, totals.currency),
+      committed: money(totals.committed, totals.currency),
+      remaining: money(totals.remaining, totals.currency),
+    }),
+    ...totals.unconverted.map((u) => th("budgetTotalsUnconverted", { count: u.budgets, amount: money(u.amount, u.currency), to: totals.currency })),
+    th("budgetsKept"),
+  ];
+  return notice("note", lines.join("<br />"));
 }

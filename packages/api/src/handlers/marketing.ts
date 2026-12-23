@@ -365,6 +365,25 @@ export interface Budget {
   readonly remaining: string;
   /** Currencies of committed requests no rate converts into this budget's currency. */
   readonly unconvertible: readonly string[];
+  /**
+   * The budget as the reporting currency reads it (ADR-0019 §3). A budget is KEPT in its own
+   * currency — it is the ceiling somebody signed, and the requests under it are checked against it in
+   * that currency — so a change of reporting currency never rewrites it. What changes is how it is
+   * shown: converted at one rate, the rate for the end of its period or today if that is earlier (the
+   * ERP's, else the company's own, the latest on or before that date). Null when the company has no
+   * reporting currency; `rate` null when no rate converts the budget's currency.
+   */
+  readonly reporting: BudgetInReportingCurrency | null;
+}
+
+export interface BudgetInReportingCurrency {
+  readonly currency: string;
+  readonly rate: string | null;
+  readonly rateOn: string | null;
+  readonly source: "same" | "erp" | "company" | null;
+  readonly amount: string | null;
+  readonly committed: string | null;
+  readonly remaining: string | null;
 }
 
 interface BudgetRow {
@@ -381,6 +400,10 @@ interface BudgetRow {
   committed: string;
   remaining: string;
   unconvertible: string[] | null;
+  reporting_currency: string | null;
+  rep_rate: string | null;
+  rep_rate_on: string | null;
+  rep_source: "same" | "erp" | "company" | null;
 }
 
 /**
@@ -393,10 +416,14 @@ const BUDGET_SELECT = `
          b.period_start::text, b.period_end::text, b.amount::text, b.currency::text, b.active,
          COALESCE(u.committed, 0)::numeric(14,2)::text AS committed,
          (b.amount - COALESCE(u.committed, 0))::numeric(14,2)::text AS remaining,
-         u.unconvertible
+         u.unconvertible,
+         pol.reporting_currency::text AS reporting_currency,
+         q.rate::text AS rep_rate, q.rate_on::text AS rep_rate_on, q.source AS rep_source
     FROM crm.marketing_budget b
     LEFT JOIN crm.product_snapshot ps ON ps.tenant_id = b.tenant_id AND ps.erp_item_id = b.erp_item_id
     LEFT JOIN crm.territory t ON t.tenant_id = b.tenant_id AND t.id = b.territory_id
+    LEFT JOIN crm.marketing_policy pol ON pol.tenant_id = b.tenant_id
+    LEFT JOIN LATERAL crm.fx_quote(b.currency::text, pol.reporting_currency::text, LEAST(b.period_end, CURRENT_DATE)) q ON true
     LEFT JOIN LATERAL (
       SELECT sum(v.value) AS committed,
              array_agg(DISTINCT v.ccy) FILTER (WHERE v.value IS NULL) AS unconvertible
@@ -424,6 +451,108 @@ function toBudget(r: BudgetRow): Budget {
     committed: r.committed,
     remaining: r.remaining,
     unconvertible: r.unconvertible ?? [],
+    reporting:
+      r.reporting_currency === null
+        ? null
+        : {
+            currency: r.reporting_currency,
+            rate: r.rep_rate,
+            rateOn: r.rep_rate_on,
+            source: r.rep_source,
+            amount: convertMoney(r.amount, r.rep_rate),
+            committed: convertMoney(r.committed, r.rep_rate),
+            remaining: convertMoney(r.remaining, r.rep_rate),
+          },
+  };
+}
+
+/** `amount × rate`, rounded half away from zero to the cent, exactly (no float); null with no rate. */
+export function convertMoney(amount: string, rate: string | null): string | null {
+  if (rate === null) return null;
+  const parse = (v: string): { n: bigint; scale: number } => {
+    const neg = v.startsWith("-");
+    const [w = "0", f = ""] = (neg ? v.slice(1) : v).split(".");
+    const n = BigInt(w + f) * (neg ? -1n : 1n);
+    return { n, scale: f.length };
+  };
+  const a = parse(amount);
+  const r = parse(rate);
+  const product = a.n * r.n;
+  const scale = a.scale + r.scale;
+  // Down to cents: divide by 10^(scale-2), rounding half away from zero.
+  const shift = scale - 2;
+  let centsValue: bigint;
+  if (shift <= 0) {
+    centsValue = product * 10n ** BigInt(-shift);
+  } else {
+    const d = 10n ** BigInt(shift);
+    const neg = product < 0n;
+    const abs = neg ? -product : product;
+    const q = (abs * 2n + d) / (2n * d);
+    centsValue = neg ? -q : q;
+  }
+  const neg = centsValue < 0n;
+  const abs = neg ? -centsValue : centsValue;
+  return `${neg ? "-" : ""}${abs / 100n}.${String(abs % 100n).padStart(2, "0")}`;
+}
+
+/**
+ * The active budgets summed in the reporting currency, each converted at its own rate (see
+ * `Budget.reporting`). A budget no rate converts is listed by its currency and left out of the sums,
+ * never converted at a guess.
+ */
+export interface BudgetTotals {
+  readonly currency: string;
+  readonly amount: string;
+  readonly committed: string;
+  readonly remaining: string;
+  readonly budgets: number;
+  readonly unconverted: readonly { readonly currency: string; readonly amount: string; readonly budgets: number }[];
+}
+
+export function budgetTotals(budgets: readonly Budget[]): BudgetTotals | null {
+  const active = budgets.filter((b) => b.active);
+  const currency = budgets.find((b) => b.reporting !== null)?.reporting?.currency ?? null;
+  if (currency === null) return null;
+  const toCents = (v: string): bigint => {
+    const neg = v.startsWith("-");
+    const [w = "0", f = ""] = (neg ? v.slice(1) : v).split(".");
+    const c = BigInt(w) * 100n + BigInt((f + "00").slice(0, 2));
+    return neg ? -c : c;
+  };
+  const show = (c: bigint): string => {
+    const neg = c < 0n;
+    const a = neg ? -c : c;
+    return `${neg ? "-" : ""}${a / 100n}.${String(a % 100n).padStart(2, "0")}`;
+  };
+  let amount = 0n;
+  let committed = 0n;
+  let remaining = 0n;
+  let counted = 0;
+  const unconverted = new Map<string, { amount: bigint; budgets: number }>();
+  for (const b of active) {
+    const rep = b.reporting;
+    if (rep === null || rep.amount === null || rep.committed === null || rep.remaining === null) {
+      const u = unconverted.get(b.currency) ?? { amount: 0n, budgets: 0 };
+      u.amount += toCents(b.amount);
+      u.budgets += 1;
+      unconverted.set(b.currency, u);
+      continue;
+    }
+    amount += toCents(rep.amount);
+    committed += toCents(rep.committed);
+    remaining += toCents(rep.remaining);
+    counted += 1;
+  }
+  return {
+    currency,
+    amount: show(amount),
+    committed: show(committed),
+    remaining: show(remaining),
+    budgets: counted,
+    unconverted: [...unconverted.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([c, u]) => ({ currency: c, amount: show(u.amount), budgets: u.budgets })),
   };
 }
 
@@ -508,6 +637,13 @@ export interface MarketingRequest {
   readonly paidTo: PaidTo;
   readonly hcpCountry: string | null;
   readonly requiredSteps: readonly ("manager" | "marketing")[];
+  /**
+   * What the marketing-approval threshold was judged at when the request was filed (0191,
+   * ADR-0019): the estimate in the reporting currency and the rate used — the rate for the planned
+   * date, or the nearest earlier one, from the ERP or from the company's own rates. Null when the
+   * policy had no threshold, or no rate existed (marketing then signs whatever the amount).
+   */
+  readonly threshold: ThresholdQuote | null;
   readonly state: RequestState;
   readonly pendingStep: "manager" | "marketing" | null;
   readonly manager: Decision | null;
@@ -524,6 +660,19 @@ export interface MarketingRequest {
     readonly reference: string | null;
   } | null;
   readonly createdAt: string;
+}
+
+export interface ThresholdQuote {
+  /** The estimate converted into the reporting currency. */
+  readonly estimate: string;
+  readonly rate: string;
+  /** The date of the rate used. Before `plannedOn` when no rate existed on the planned date itself. */
+  readonly rateOn: string;
+  readonly source: "same" | "erp" | "company";
+  /** The planned date was after the day of filing, so the latest rate then was used. */
+  readonly plannedInFuture: boolean;
+  /** The rate is older than the planned date: the nearest earlier rate was used. */
+  readonly nearestEarlier: boolean;
 }
 
 export interface Decision {
@@ -544,7 +693,9 @@ const REQUEST_SELECT = `
          r.refused_by, rd.display_name AS refused_name, r.refused_at, r.refused_step, r.refusal_reason,
          r.cancelled_at, r.cancellation_reason,
          r.actual_cost::text, r.actual_currency::text, r.actual_on::text, r.actual_recorded_by,
-         r.actual_recorded_at, r.expense_claim_id, r.actual_reference, r.created_at
+         r.actual_recorded_at, r.expense_claim_id, r.actual_reference, r.created_at,
+         r.threshold_estimate::text, r.threshold_rate::text, r.threshold_rate_on::text, r.threshold_rate_source,
+         (r.planned_on > (r.created_at AT TIME ZONE 'UTC')::date) AS planned_in_future
     FROM crm.marketing_request r
     JOIN crm.rep_profile rp ON rp.tenant_id = r.tenant_id AND rp.id = r.rep_profile_id
     LEFT JOIN crm.rep_profile md ON md.tenant_id = r.tenant_id AND md.id = r.manager_decided_by
@@ -588,6 +739,17 @@ function toRequest(r: RequestRow): MarketingRequest {
     paidTo: r["paid_to"] as PaidTo,
     hcpCountry: s(r["hcp_country"]),
     requiredSteps: r.required_steps,
+    threshold:
+      r["threshold_rate"] === null || r["threshold_rate"] === undefined
+        ? null
+        : {
+            estimate: String(r["threshold_estimate"]),
+            rate: String(r["threshold_rate"]),
+            rateOn: String(r["threshold_rate_on"]),
+            source: r["threshold_rate_source"] as ThresholdQuote["source"],
+            plannedInFuture: r["planned_in_future"] === true,
+            nearestEarlier: String(r["threshold_rate_on"]) < String(r["planned_on"]),
+          },
     state: r.state,
     pendingStep: r.pending_step,
     manager: decision(r["manager_decided_by"], r["manager_name"], r["manager_decided_at"], r["manager_note"]),

@@ -295,6 +295,7 @@ export const en = {
   finding_exit_not_mirrored: "Not sent to the ERP",
   finding_location_disagrees: "Stock location disagrees",
   finding_tracking_disagrees: "Tracking disagrees",
+  finding_write_off_differs: "Write-offs differ",
   findingExit: "ERP records {erp} · CRM sent {crm} · on its way {pending}",
   findingLocation: "set by hand to {override}; the ERP says {erp}",
   findingTrackingControlled: "lot {lot} is controlled here; the ERP tracks it by {tracking}",
@@ -308,5 +309,5 @@ export const en = {
   unmirrored_no_witness: "the destruction had no witness, and the ERP records one only with a witness",
   unmirrored_rep_not_linked: "the rep is not linked to an ERP employee",
   unmirrored_witness_not_linked: "the witness is not linked to an ERP employee",
-  unmirrored_unwitnessed_write_off: "an expiry write-off has no witness, and the ERP records stock destroyed only with one; destroy it witnessed or return it",
+  unmirrored_unwitnessed_write_off: "a drug sample's expiry write-off has no witness, and the ERP records regulated stock destroyed only with one; destroy it witnessed or return it",
 } satisfies Catalog;

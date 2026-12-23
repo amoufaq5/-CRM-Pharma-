@@ -10,8 +10,8 @@ import type { ApiTransport } from "../../transport.js";
 import { resetMarketingApiForTest } from "./api.js";
 import { loadDoctor, renderDoctor, resetDoctorsForTest } from "./doctors.js";
 import { loadReport, renderReport, reportQuery, resetReportForTest } from "./report.js";
-import { loadMine, loadOne, renderMine, renderOne, requestBody, resetRequestsForTest } from "./requests.js";
-import { stagesToText, textToStages } from "./settings.js";
+import { loadMine, loadOne, renderMine, renderOne, requestBody, resetRequestsForTest, thresholdLine } from "./requests.js";
+import { budgetInReportingCurrency, stagesToText, textToStages, type Budget } from "./settings.js";
 
 /**
  * The marketing screens against a scripted server (docs/ADR-0015): what each asks for, and what it
@@ -179,6 +179,7 @@ describe("the marketing screens", () => {
           committed: { requests: 1, estimate: "300.00" },
           unconverted: [],
           uncosted: { lines: 1, quantity: 2 },
+          costedAtCurrentCost: { lines: 3, amount: "7.50" },
         },
       },
       "/v1/hcps/c1": {
@@ -205,13 +206,43 @@ describe("the marketing screens", () => {
     expect(html).toContain("2026-10-01 · Product A → Aware");
     expect(html).toContain("1920.00 USD");
     expect(html).toContain("Approved but not yet spent: 1 request(s), estimated 300.00 USD — not in the total.");
-    expect(html).toContain("1 sample line(s), 2 unit(s), have no standard cost");
+    expect(html).toContain("1 sample line(s), 2 unit(s), have no cost recorded and none in the ERP");
+    // ADR-0019: the share of the figure priced at today's cost is named, not mixed in silently.
+    expect(html).toContain("3 sample line(s), 7.50 USD of the total, were recorded before the CRM kept a sample's cost");
     expect(html).toContain("#/marketing/new?account=acct_1&amp;contact=c1&amp;name=Dr+One");
 
     setLocale("ar");
     const ar = renderDoctor(c);
     expect(ar).toContain("واصف منتظم");
     expect(ar).toContain("ما أنفقته الشركة على هذا الطبيب");
+    expect(ar).toContain("سُجّلت قبل أن يحفظ النظام تكلفة العينة");
+  });
+
+  it("says which rate the threshold was judged at, and that a future date used the latest (ADR-0019)", async () => {
+    transport({ "/v1/marketing/me": { kind: "ok", status: 200, body: ME } });
+    await (await import("./api.js")).loadMe();
+    const future = { ...REQUEST, threshold: { estimate: "2164.00", rate: "1.0820000000", rateOn: "2026-12-22", source: "erp", plannedInFuture: true, nearestEarlier: true } };
+    expect(thresholdLine(future as never)).toContain("Judged against the marketing threshold as 2164.00 USD, at 1.0820000000 (the ERP&#39;s exchange rate)");
+    expect(thresholdLine(future as never)).toContain("the planned date is in the future, so the latest rate, of 2026-12-22, was used");
+    const earlier = { ...future, threshold: { ...future.threshold, plannedInFuture: false, source: "company" } };
+    expect(thresholdLine(earlier as never)).toContain("the nearest earlier rate, of 2026-12-22");
+    expect(thresholdLine(earlier as never)).toContain("the company&#39;s own rate");
+    expect(thresholdLine({ ...REQUEST, threshold: null } as never)).toBe("");
+    setLocale("ar");
+    expect(thresholdLine(future as never)).toContain("فاستُخدم أحدث سعر");
+  });
+
+  it("shows a budget in its own currency and converted, naming the rate (ADR-0019)", () => {
+    const base: Budget = {
+      id: "b1", erpItemId: "item_a", productName: "Product A", territoryId: null, territoryName: null,
+      periodStart: "2026-10-01", periodEnd: "2026-12-31", amount: "1000.00", currency: "EUR", active: true,
+      committed: "400.00", remaining: "600.00", unconvertible: [],
+      reporting: { currency: "USD", rate: "1.1000000000", rateOn: "2026-12-01", source: "erp", amount: "1100.00", committed: "440.00", remaining: "660.00" },
+    };
+    expect(budgetInReportingCurrency(base).join(" ")).toContain("In 1100.00 USD · committed 440.00 USD · left 660.00 USD — at 1.1000000000 of 2026-12-01 (the ERP&#39;s exchange rate)");
+    const noRate: Budget = { ...base, reporting: { currency: "AED", rate: null, rateOn: null, source: null, amount: null, committed: null, remaining: null } };
+    expect(budgetInReportingCurrency(noRate).join(" ")).toContain("No exchange rate from EUR into AED");
+    expect(budgetInReportingCurrency({ ...base, currency: "USD" })).toEqual([]);
   });
 
   it("defaults the report to this quarter, and draws rows and definitions", async () => {

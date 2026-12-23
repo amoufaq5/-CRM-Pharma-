@@ -117,6 +117,11 @@ export type FindingKind =
   | "disbursement_differs"
   /** What the ERP records destroyed at the location differs from what the CRM mirrored there. */
   | "destruction_differs"
+  /**
+   * What the ERP records written off at the location — the CRM's own negative adjustments for
+   * promotional material past its date (docs/ADR-0019) — differs from what the CRM wrote off there.
+   */
+  | "write_off_differs"
   /** A disbursement, destruction or accepted transfer the CRM could not tell the ERP about. */
   | "exit_not_mirrored"
   /** An administrator's override names one location and the ERP's custody record another. */
@@ -170,10 +175,20 @@ const ERP_IN = ["transfer_in", "receipt", "return"];
 const ERP_OUT = ["transfer_out", "issue"];
 const MIRROR_PREFIX = "crm-sm-";
 
-/** The custody exits the CRM mirrors at a rep's location since the ERP's ADR-0522 (F5). */
+/**
+ * The custody exits the CRM mirrors at a rep's location since the ERP's ADR-0522 (F5), and the
+ * write-off of promotional material since docs/ADR-0019.
+ *
+ * `erpSign` turns the ERP's stored quantity into units LEAVING the location: a disbursement and a
+ * destruction are stored positive, an adjustment is signed and the write-off's is negative.
+ * `crmMirrorsOnly` narrows the ERP side to the CRM's own mirrors: an adjustment at a custody location
+ * the ERP made itself (a stock count) is already in the balance comparison above, and counting it
+ * again here would report one fact twice.
+ */
 const EXITS = [
-  { crmKind: "disbursement", erpType: "sample_disbursement", finding: "disbursement_differs", word: "disbursed" },
-  { crmKind: "destruction", erpType: "destruction", finding: "destruction_differs", word: "destroyed" },
+  { crmKind: "disbursement", erpType: "sample_disbursement", finding: "disbursement_differs", word: "disbursed", erpSign: 1, crmMirrorsOnly: false },
+  { crmKind: "destruction", erpType: "destruction", finding: "destruction_differs", word: "destroyed", erpSign: 1, crmMirrorsOnly: false },
+  { crmKind: "expiry_writeoff", erpType: "adjustment", finding: "write_off_differs", word: "written off", erpSign: -1, crmMirrorsOnly: true },
 ] as const;
 
 /**
@@ -268,9 +283,10 @@ export async function compareRep(
   for (const exit of EXITS) {
     const { rows } = await tx.query<{ erp_item_id: string; erp_qty: string; crm_qty: string; pending_qty: string }>(
       `WITH erp AS (
-         SELECT erp_item_id::text AS item, SUM(quantity) AS qty
+         SELECT erp_item_id::text AS item, SUM(quantity * $8::int) AS qty
            FROM crm.sample_erp_movement
           WHERE erp_warehouse_id = $2 AND movement_type = $3
+            AND (NOT $9::boolean OR (erp_movement_id LIKE $7 || '%' AND quantity * $8::int > 0))
           GROUP BY erp_item_id),
        crm AS (
          SELECT l.erp_item_id::text AS item, SUM(t.quantity) AS qty,
@@ -289,7 +305,7 @@ export async function compareRep(
          FROM items i LEFT JOIN erp ON erp.item = i.item LEFT JOIN crm ON crm.item = i.item
         WHERE COALESCE(erp.qty, 0) <> COALESCE(crm.qty, 0) - COALESCE(crm.pending, 0)
         ORDER BY i.item`,
-      [repProfileId, erpLocationId, exit.erpType, exit.crmKind, now, MIRROR_GRACE_DAYS, MIRROR_PREFIX],
+      [repProfileId, erpLocationId, exit.erpType, exit.crmKind, now, MIRROR_GRACE_DAYS, MIRROR_PREFIX, exit.erpSign, exit.crmMirrorsOnly],
     );
     for (const r of rows) {
       findings.push({
@@ -498,7 +514,7 @@ const UNMIRRORED_SENTENCE: Readonly<Record<string, string>> = {
   rep_not_linked: "the rep is not linked to an ERP employee",
   witness_not_linked: "the witness is not linked to an ERP employee",
   unwitnessed_write_off:
-    "an expiry write-off has no witness, and the ERP records stock destroyed only with one; destroy it witnessed or return it to the warehouse",
+    "a drug sample's expiry write-off has no witness, and the ERP records regulated stock destroyed only with one; destroy it witnessed or return it to the warehouse",
 };
 
 export function findingsFingerprint(findings: readonly Finding[]): string {

@@ -1,4 +1,5 @@
 import {
+  CoercionError,
   coerceBoolean,
   coerceCountry,
   coerceDate,
@@ -10,7 +11,7 @@ import {
   coerceTimestamp,
 } from "./coerce.js";
 
-export type SnapshotName = "product" | "rep" | "account" | "warehouse" | "contact";
+export type SnapshotName = "product" | "rep" | "account" | "warehouse" | "contact" | "currency" | "exchange_rate";
 
 /**
  * One snapshot's contract: which ERP entity feeds it, which table it fills, and
@@ -235,12 +236,86 @@ export const CONTACT_PROJECTION: SnapshotProjection = {
   },
 };
 
+/**
+ * The ERP's currencies (0191, docs/ADR-0019).
+ *
+ * Mirrored because the ERP names a rate's currencies by record id and every CRM amount carries an
+ * ISO code: this is the table that joins the two. Nothing else is read from it.
+ */
+export const CURRENCY_PROJECTION: SnapshotProjection = {
+  name: "currency",
+  entity: "Currency",
+  table: "crm.currency_snapshot",
+  idColumn: "erp_currency_id",
+  columns: ["erp_currency_id", "code", "name", "decimal_places", "is_active", "erp_updated_at"],
+  project(r) {
+    const places = coerceDecimal("decimal_places", r["decimal_places"]);
+    if (places !== null && !/^\d+(\.0+)?$/.test(places)) {
+      throw new CoercionError("decimal_places", r["decimal_places"], "expected a whole number of places");
+    }
+    return {
+      erp_currency_id: coerceRequiredRecordId("id", r["id"]),
+      // Required: a currency with no code cannot be matched to any CRM amount, so it is a rejected
+      // record rather than a row nothing can use.
+      code: coerceRequiredText("code", r["code"]).trim().toUpperCase(),
+      name: coerceText("name", r["name"]),
+      decimal_places: places === null ? null : Number.parseInt(places, 10),
+      is_active: coerceBoolean("is_active", r["is_active"]),
+      erp_updated_at: coerceTimestamp("updated_at", r["updated_at"]),
+    };
+  },
+};
+
+/**
+ * The ERP's exchange rates (0191, docs/ADR-0019).
+ *
+ * Read by `crm.fx_quote`, which every marketing conversion goes through: the budget a request draws
+ * on, the doctor's annual cap, the approval threshold at the planned date, the cost card and the
+ * acquisition report. The date and the rate are required — a rate with neither is not a rate — and
+ * the rate must be positive, as the ERP's own column is.
+ */
+export const EXCHANGE_RATE_PROJECTION: SnapshotProjection = {
+  name: "exchange_rate",
+  entity: "ExchangeRate",
+  table: "crm.exchange_rate_snapshot",
+  idColumn: "erp_exchange_rate_id",
+  columns: [
+    "erp_exchange_rate_id",
+    "from_currency_id",
+    "to_currency_id",
+    "rate_type",
+    "rate_date",
+    "rate",
+    "source",
+    "erp_updated_at",
+  ],
+  project(r) {
+    const rateDate = coerceDate("rate_date", r["rate_date"]);
+    if (rateDate === null) throw new CoercionError("rate_date", r["rate_date"], "required by the snapshot column but absent");
+    const rate = coerceDecimal("rate", r["rate"]);
+    if (rate === null) throw new CoercionError("rate", r["rate"], "required by the snapshot column but absent");
+    if (rate.startsWith("-") || !/[1-9]/.test(rate)) throw new CoercionError("rate", r["rate"], "a rate must be greater than zero");
+    return {
+      erp_exchange_rate_id: coerceRequiredRecordId("id", r["id"]),
+      from_currency_id: coerceRequiredRecordId("from_currency_id", r["from_currency_id"]),
+      to_currency_id: coerceRequiredRecordId("to_currency_id", r["to_currency_id"]),
+      rate_type: coerceText("rate_type", r["rate_type"]),
+      rate_date: rateDate,
+      rate,
+      source: coerceText("source", r["source"]),
+      erp_updated_at: coerceTimestamp("updated_at", r["updated_at"]),
+    };
+  },
+};
+
 export const PROJECTIONS: readonly SnapshotProjection[] = [
   PRODUCT_PROJECTION,
   REP_PROJECTION,
   ACCOUNT_PROJECTION,
   WAREHOUSE_PROJECTION,
   CONTACT_PROJECTION,
+  CURRENCY_PROJECTION,
+  EXCHANGE_RATE_PROJECTION,
 ];
 
 export function projectionFor(name: SnapshotName): SnapshotProjection {
