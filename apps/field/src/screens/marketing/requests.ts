@@ -18,8 +18,10 @@ import {
   REQUEST_TYPES,
   TOV_CATEGORIES,
   type MarketingRequest,
+  type CapStanding,
   type RateLeg,
   type RequestType,
+  type TriangulatedShare,
 } from "./api.js";
 import { t, th } from "./i18n.js";
 import { doctorLabel, ensureDoctorNames, knownDoctor } from "../doctors/directory.js";
@@ -37,13 +39,18 @@ const view: {
   mine: readonly MarketingRequest[] | null;
   queue: readonly MarketingRequest[] | null;
   one: MarketingRequest | null;
-} = { failed: null, mine: null, queue: null, one: null };
+  /** Where the open request leaves its doctor against the annual cap, once asked (docs/ADR-0026). */
+  cap: { readonly requestId: string; readonly standing: CapStanding | null } | null;
+  capLoading: boolean;
+} = { failed: null, mine: null, queue: null, one: null, cap: null, capLoading: false };
 
 export function resetRequestsForTest(): void {
   view.failed = null;
   view.mine = null;
   view.queue = null;
   view.one = null;
+  view.cap = null;
+  view.capLoading = false;
 }
 
 function stateLine(r: MarketingRequest): string {
@@ -263,6 +270,8 @@ export function wireForm(root: HTMLElement): void {
 
 export async function loadOne(ctx: RouteContext): Promise<void> {
   view.one = null;
+  view.cap = null;
+  view.capLoading = false;
   const [r] = await Promise.all([
     call<MarketingRequest>("GET", `/v1/marketing/requests/${encodeURIComponent(ctx.params["id"] ?? "")}`),
     loadMe(),
@@ -324,7 +333,7 @@ export function renderOne(): string {
       : "",
   ].join("");
 
-  const parts = [section({ heading: th("detailHeading"), body: facts })];
+  const parts = [section({ heading: th("detailHeading"), body: facts }), capSection(r)];
   // Offer a decision to anyone but the requester; the server says no to the wrong person, in words.
   if (r.pendingStep !== null && !mine) {
     parts.push(
@@ -365,6 +374,52 @@ export function renderOne(): string {
   return parts.join("");
 }
 
+/**
+ * The annual cap, on demand (docs/ADR-0026): the total the server would compare with the cap, and
+ * the part of it converted through other currencies with every rate used. Asked for by a button,
+ * because it is a query over the doctor's whole year and the page should not run it on every open.
+ */
+function capSection(r: MarketingRequest): string {
+  const c = view.cap !== null && view.cap.requestId === r.id ? view.cap : null;
+  // A company with no cap has nothing to show; the server would answer null.
+  const policy = currentMe()?.policy;
+  if (c === null && policy !== undefined && (policy.hcpAnnualCap === null || policy.reportingCurrency === null)) return "";
+  if (c === null) {
+    return section({
+      heading: th("capHeading"),
+      body: actions(
+        button({ label: view.capLoading ? th("capLoading") : th("capShow"), id: "mkt-cap", variant: "secondary", disabled: !state.online || view.capLoading }),
+      ),
+    });
+  }
+  const s = c.standing;
+  if (s === null) return section({ heading: th("capHeading"), body: notice("note", th("capNone")) });
+  const lines: string[] = [];
+  if (s.total === null) {
+    lines.push(notice("warn", th("capUnconvertible", { currencies: s.unconvertible.join(", ") })));
+  } else {
+    lines.push(`<p>${th("capTotal", { year: String(s.year), total: money(s.total, s.currency), cap: money(s.cap, s.currency) })}</p>`);
+    if (s.over) lines.push(notice("warn", th("capOver")));
+  }
+  lines.push(`<p class="meta">${th(s.includesThisRequest ? "capIncludes" : "capExcludes", { lines: s.lines })}</p>`);
+  lines.push(triangulatedShareHtml(s.triangulated, s.currency));
+  return section({ heading: th("capHeading"), body: lines.join("") });
+}
+
+/**
+ * Asks where the open request leaves its doctor against the annual cap (docs/ADR-0026). The answer
+ * is kept only while the same request is open; a refusal is said and nothing is kept.
+ */
+export async function loadCap(requestId: string): Promise<void> {
+  view.capLoading = true;
+  render();
+  const got = await call<{ standing: CapStanding | null }>("GET", `/v1/marketing/requests/${encodeURIComponent(requestId)}/cap`);
+  view.capLoading = false;
+  if (!got.ok) say("error", got.message);
+  else if (view.one?.id === requestId) view.cap = { requestId, standing: got.body.standing };
+  render();
+}
+
 async function act(path: string, body: Record<string, unknown>, done: string): Promise<void> {
   const r = await call<MarketingRequest>("POST", path, body);
   if (!r.ok) {
@@ -375,6 +430,7 @@ async function act(path: string, body: Record<string, unknown>, done: string): P
   }
   clearFormDraft();
   view.one = r.body;
+  view.cap = null;
   say("good", done);
   render();
 }
@@ -383,6 +439,7 @@ export function wireOne(root: HTMLElement): void {
   const r = view.one;
   if (r === null) return;
   const base = `/v1/marketing/requests/${encodeURIComponent(r.id)}`;
+  root.querySelector("#mkt-cap")?.addEventListener("click", () => void loadCap(r.id));
   root.querySelector("#mkt-approve")?.addEventListener("click", () => {
     const note = value(root, "mkt-note");
     void act(`${base}/approve`, note === "" ? {} : { note }, t("approved"));
@@ -454,8 +511,34 @@ export function thresholdLine(r: MarketingRequest): string {
 }
 
 /**
- * The two legs of a rate converted through a third currency (docs/ADR-0023): which rates were
- * multiplied, from where and of which day — so a triangulated figure is never mistaken for a quoted one.
+ * The part of a total that was converted through other currencies (docs/ADR-0026): a sentence with
+ * how much, and on demand every conversion it used — the currency, the amount, what it came to and
+ * the legs. Empty when nothing in the total was, which is the ordinary case.
+ */
+export function triangulatedShareHtml(share: TriangulatedShare | null | undefined, currency: string): string {
+  if (share === undefined || share === null || share.lines === 0) return "";
+  const entries = share.conversions
+    .map(
+      (c) =>
+        `<li>${th("triangulatedEntry", {
+          amount: money(c.amount, c.currency),
+          converted: money(c.converted, currency),
+          lines: c.lines,
+          rate: c.rate,
+          date: date(c.rateOn),
+        })} ${rateBasisLine(c.legs)}</li>`,
+    )
+    .join("");
+  return `<details class="disclose"><summary>${th("triangulatedShare", {
+    amount: money(share.converted, currency),
+    lines: share.lines,
+  })}</summary><ul class="basis">${entries}</ul></details>`;
+}
+
+/**
+ * The legs of a rate converted through other currencies (docs/ADR-0023, ADR-0026): which rates
+ * were multiplied, from where and of which day — so a triangulated figure is never mistaken for a
+ * quoted one. Two legs through one currency, three through two.
  */
 export function rateBasisLine(legs: readonly RateLeg[]): string {
   // Each leg is already HTML (its own parameters escaped by `th`), so it is put into the outer

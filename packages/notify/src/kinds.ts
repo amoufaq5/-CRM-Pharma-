@@ -164,6 +164,12 @@ export const NOTIFICATION_KINDS = [
    * endpoint may route the second where the first does not go. Once per person per year.
    */
   "disclosure_deadline_passed",
+  /**
+   * 0260 (docs/ADR-0026): a doctor → pharmacy link the rep queued offline was recorded with the
+   * pharmacy already in the register, because the pharmacy it was queued with was refused as a
+   * duplicate. To that rep, once per link. Information: nothing waits on it.
+   */
+  "place_link_redirected",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

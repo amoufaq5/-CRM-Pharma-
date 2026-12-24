@@ -9,7 +9,7 @@ import type { ApiTransport } from "../../transport.js";
 import { resetDoctorDirectoryForTest } from "./directory.js";
 import type { Doctor, Freshness, Specialty } from "./model.js";
 import { doctorRow, loadDetail, loadList, renderDetail, renderList, resetDoctorScreensForTest } from "./screens.js";
-import { loadSpecialties, renderSpecialties, resetSpecialtiesForTest } from "./specialties.js";
+import { importAnswerHtml, loadSpecialties, renderSpecialties, resetSpecialtiesForTest } from "./specialties.js";
 
 /**
  * A doctor's specialty on the device (docs/ADR-0022): on the list in the screen's language, the
@@ -150,5 +150,79 @@ describe("the company's list", () => {
     expect(html).toContain("specialty-add-form");
     expect(html).toContain("specialty-admin-reason");
     expect(html).toContain('data-specialty-toggle="sp-derm:restore"');
+  });
+});
+
+describe("filing doctors from a file (docs/ADR-0026)", () => {
+  const IMPORTS = {
+    data: [
+      {
+        id: "imp-1",
+        importedAt: "2026-12-22T10:00:00Z",
+        importedBy: "Mona Compliance",
+        reason: "the medical directory's December list",
+        sha256: "a".repeat(64),
+        rows: 3,
+        filed: 1,
+        changed: 1,
+        unchanged: 0,
+        refused: 1,
+      },
+    ],
+    columns: ["erp_contact_id", "specialty_code"],
+  };
+
+  it("is offered to compliance and administrators with the recent imports, and to nobody else", async () => {
+    state.roles = ["compliance"];
+    const calls = transport({
+      "/v1/specialties": { kind: "ok", status: 200, body: { data: [CARDIO, DERM] } },
+      "/v1/admin/specialties/imports": { kind: "ok", status: 200, body: IMPORTS },
+    });
+    await loadSpecialties();
+    expect(calls).toContain("GET /v1/admin/specialties/imports");
+    const html = renderSpecialties();
+    expect(html).toContain("specialty-import-file");
+    expect(html).toContain('id="specialty-import-check"');
+    // Nothing checked yet, so nothing can be imported.
+    expect(html).toMatch(/id="specialty-import-apply"[^>]*disabled/);
+    expect(html).toContain("Mona Compliance");
+    expect(html).toContain("the medical directory&#39;s December list");
+
+    resetSpecialtiesForTest();
+    state.roles = ["field_rep"];
+    const repCalls = transport({ "/v1/specialties": { kind: "ok", status: 200, body: { data: [CARDIO] } } });
+    await loadSpecialties();
+    expect(repCalls).not.toContain("GET /v1/admin/specialties/imports");
+    expect(renderSpecialties()).not.toContain("specialty-import-file");
+  });
+
+  it("draws a check's counts and the refused and changed lines, in both languages", () => {
+    const answer = {
+      importId: null,
+      sha256: "b".repeat(64),
+      dryRun: true,
+      rows: 3,
+      filed: 1,
+      changed: 1,
+      unchanged: 0,
+      refused: 1,
+      lines: [
+        { line: 2, erpContactId: "ct_hana", specialtyCode: "CARDIO", outcome: "filed" as const, previousCode: null, refusal: null },
+        { line: 3, erpContactId: "ct_omar", specialtyCode: "DERM", outcome: "changed" as const, previousCode: "CARDIO", refusal: null },
+        { line: 4, erpContactId: "ct_nobody", specialtyCode: "CARDIO", outcome: "refused" as const, previousCode: null, refusal: "no doctor ct_nobody in the ERP's contacts" },
+      ],
+    };
+    const html = importAnswerHtml(answer);
+    expect(html).toContain("ct_nobody");
+    expect(html).toContain("no doctor ct_nobody in the ERP&#39;s contacts");
+    expect(html).toContain("ct_omar");
+    expect(html).toContain("CARDIO");
+    // A plainly filed line is counted, not listed.
+    expect(html).not.toContain("ct_hana");
+    expect(html.indexOf("ct_nobody")).toBeLessThan(html.indexOf("ct_omar"));
+    setLocale("ar");
+    const ar = importAnswerHtml(answer);
+    expect(ar).toContain("ct_nobody");
+    expect(ar).not.toBe(html);
   });
 });

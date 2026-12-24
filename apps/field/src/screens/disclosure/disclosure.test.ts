@@ -170,6 +170,49 @@ describe("the disclosure screens", () => {
     expect(html).not.toContain('id="dsc-approve"');
   });
 
+  it("shows the transfers converted through other currencies, with every rate kept (docs/ADR-0026)", async () => {
+    state.roles = ["compliance"];
+    const conversions = [
+      {
+        source: "expense",
+        id: "c-1",
+        on: "2026-06-10",
+        use: "disclosed",
+        amount: "100.00",
+        currency: "QAR",
+        converted: "27.00",
+        rate: "0.2700000000",
+        rateOn: "2026-06-01",
+        via: "AED,EUR",
+        legs: [
+          { from: "QAR", to: "AED", rate: "1.0000000000", inverse: false, source: "company", rateOn: "2026-06-01" },
+          { from: "AED", to: "EUR", rate: "0.2500000000", inverse: false, source: "company", rateOn: "2026-06-01" },
+          { from: "EUR", to: "USD", rate: "1.0800000000", inverse: true, source: "erp", rateOn: "2026-06-01" },
+        ],
+      },
+    ];
+    transport({
+      [`/v1/disclosure/exports/${EXPORT.id}`]: { kind: "ok", status: 200, body: { ...EXPORT, content: { ...CONTENT, conversions }, events: [] } },
+    });
+    await loadExport(EXPORT.id);
+    const html = renderExport();
+    expect(html).toContain("Converted through other currencies (1)");
+    expect(html).toContain("Expense claim of");
+    expect(html).toContain("100.00 QAR came to 27.00");
+    expect(html).toContain("(disclosed)");
+    expect(html).toContain("through AED, EUR");
+    expect(html).toContain("<bdi>AED</bdi>→<bdi>EUR</bdi> 0.2500000000");
+    expect(html).toContain("the inverse of the ERP&#39;s rate");
+    setLocale("ar");
+    expect(renderExport()).toContain("محوَّل عبر عملات أخرى");
+
+    // An export with no conversion, or one prepared before the CRM kept them, shows no such section.
+    setLocale("en");
+    transport({ [`/v1/disclosure/exports/${EXPORT.id}`]: { kind: "ok", status: 200, body: { ...EXPORT, content: CONTENT, events: [] } } });
+    await loadExport(EXPORT.id);
+    expect(renderExport()).not.toContain("Converted through other currencies");
+  });
+
   it("lists recipients with consent and builds a consent record", async () => {
     state.roles = ["compliance"];
     const hana: RecipientSummary = {

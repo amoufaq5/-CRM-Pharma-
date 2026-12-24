@@ -139,6 +139,11 @@ export const PUSH_TITLES: Readonly<Record<NotificationKind, Readonly<Record<Push
     en: "The transfers-of-value disclosure is past its deadline",
     ar: "تجاوز الإفصاح عن عمليات نقل القيمة موعده النهائي",
   },
+  // 0260 (docs/ADR-0026): a link queued offline went to the pharmacy already in the register.
+  place_link_redirected: {
+    en: "A pharmacy link you recorded offline was moved",
+    ar: "نُقل ربط بصيدلية سجّلته دون اتصال",
+  },
 };
 
 const GENERIC: Readonly<Record<PushLocale, string>> = {

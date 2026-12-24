@@ -82,6 +82,7 @@ describe("places captured offline, through the API", () => {
         await tx.query(`DELETE FROM crm.${table} WHERE tenant_id = $1`, [TENANT]);
       }
       await tx.query("DELETE FROM crm.config_change WHERE tenant_id = $1 AND table_name IN ('pharmacy_assignment', 'pharmacy')", [TENANT]);
+      await tx.query("DELETE FROM crm.notification WHERE tenant_id = $1 AND kind = 'place_link_redirected'", [TENANT]);
       await tx.query("DELETE FROM crm.territory WHERE tenant_id = $1 AND parent_id IS NOT NULL", [TENANT]);
       await tx.query("DELETE FROM crm.territory WHERE tenant_id = $1", [TENANT]);
       for (const table of [...MY_TABLES, "config_change"]) await tx.query(`ALTER TABLE crm.${table} ENABLE TRIGGER USER`);
@@ -307,6 +308,65 @@ describe("places captured offline, through the API", () => {
     });
     expect(others.body.results[0]).toMatchObject({ ok: false, type: "conflict" });
     expect(others.body.results[0].duplicateOf).toBeUndefined();
+  });
+
+  it("keeps on a link that it was moved from a refused duplicate, shows it on the doctor's page, and tells the rep once (docs/ADR-0026)", async () => {
+    const refusedId = randomUUID();
+    const moved = randomUUID();
+    const reason = "Offline Corner Pharmacy is already in the register 10 m from here";
+    const item = {
+      kind: "link",
+      id: moved,
+      accountId: "acct_ofp_c",
+      pharmacyId,
+      validFrom: today(),
+      capturedAt: hoursAgo(1),
+      redirectedFrom: { pharmacyId: refusedId, pharmacyName: "Offline Corner Pharmacy", reason },
+    };
+    const res = await call("POST", "/v1/sync/places", { body: { items: [item] } });
+    expect(res.body.results[0], JSON.stringify(res.body)).toMatchObject({ ok: true, outcome: "linked" });
+    const links = (await call("GET", "/v1/accounts/acct_ofp_c/pharmacy-links")).body.data;
+    expect(links.find((l: any) => l.id === moved)?.redirectedFrom).toEqual({ pharmacyId: refusedId, pharmacyName: "Offline Corner Pharmacy", reason });
+    // An ordinary link carries none.
+    const plain = (await call("GET", "/v1/accounts/acct_ofp_a/pharmacy-links")).body.data;
+    expect(plain.every((l: any) => l.redirectedFrom === null)).toBe(true);
+
+    const told = await sql<{ subject: string; body: string; recipient: string }>(
+      "SELECT subject, body, recipient_rep_profile_id::text AS recipient FROM crm.notification WHERE kind = 'place_link_redirected'",
+    );
+    expect(told).toHaveLength(1);
+    expect(told[0]!.recipient).toBe(ids.rep);
+    expect(told[0]!.body).toContain(reason);
+    expect(told[0]!.body).toContain("Offline Corner Pharmacy");
+
+    // The same item again is a replay: nothing written twice, nobody told twice.
+    const again = await call("POST", "/v1/sync/places", { body: { items: [item] } });
+    expect(again.body.results[0]).toMatchObject({ ok: true, outcome: "replayed" });
+    expect(await sql("SELECT 1 FROM crm.notification WHERE kind = 'place_link_redirected'")).toHaveLength(1);
+
+    // A redirect cannot name the pharmacy it went to, nor a pharmacy that is in the register: the
+    // claim would be false, and the link is refused rather than mislabelled.
+    const self = await call("POST", "/v1/sync/places", {
+      body: { items: [{ ...item, id: randomUUID(), accountId: "acct_ofp_b", redirectedFrom: { ...item.redirectedFrom, pharmacyId } }] },
+    });
+    expect(self.body.results[0]).toMatchObject({ ok: false });
+    const other = randomUUID();
+    expect(
+      (
+        await call("POST", "/v1/sync/places", {
+          body: { items: [{ kind: "pharmacy", id: other, name: "Far Away Pharmacy", location: north(5000), capturedAt: hoursAgo(1) }] },
+        })
+      ).body.results[0],
+    ).toMatchObject({ ok: true, outcome: "added" });
+    const real = await call("POST", "/v1/sync/places", {
+      body: { items: [{ ...item, id: randomUUID(), accountId: "acct_ofp_b", pharmacyId: other, redirectedFrom: { ...item.redirectedFrom, pharmacyId } }] },
+    });
+    expect(real.body.results[0], JSON.stringify(real.body)).toMatchObject({ ok: false });
+    expect(real.body.results[0].error).toContain("is a pharmacy in the register");
+    // And it is part of the link's fixed identity.
+    await expect(sql("UPDATE crm.prescriber_pharmacy_link SET redirected_reason = 'something else entirely' WHERE id = $1", [moved])).rejects.toThrow(
+      /pharmacy-link-fixed/,
+    );
   });
 
   it("accepts a link somebody else recorded meanwhile, and a pin already at the point", async () => {

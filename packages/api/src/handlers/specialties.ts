@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 
 import { requireAnyRole, requireRole, type Principal } from "../principal.js";
-import { ApiError, notFound } from "../problems.js";
+import { ApiError, notFound, validationFailed } from "../problems.js";
 import type { HandlerResult, RequestContext, Router } from "../router.js";
 
 /**
@@ -216,6 +217,285 @@ export async function setDoctorSpecialty(
   return doctorSpecialty(tx, contactId);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Specialties from a file (0260, docs/ADR-0026)
+// ---------------------------------------------------------------------------------------------
+
+/** The columns an import file carries, in any order. Both are required. */
+export const SPECIALTY_CSV_COLUMNS = ["erp_contact_id", "specialty_code"] as const;
+export const SPECIALTY_IMPORT_MAX_ROWS = 5000;
+const ERP_ID_RULE = /^[A-Za-z0-9_-]{1,200}$/;
+
+/** What one line of the file did, or would do on a dry run. */
+export type SpecialtyImportOutcome = "filed" | "changed" | "unchanged" | "refused";
+
+export interface SpecialtyImportLine {
+  /** The line of the file, counting the header as line 1. */
+  readonly line: number;
+  readonly erpContactId: string;
+  readonly specialtyCode: string;
+  readonly outcome: SpecialtyImportOutcome;
+  /** The code the doctor was filed under before, for `changed`; null when they had none. */
+  readonly previousCode: string | null;
+  /** Why the line was refused; null otherwise. */
+  readonly refusal: string | null;
+}
+
+export interface SpecialtyImportResult {
+  /** The import's record; null on a dry run, which writes nothing. */
+  readonly importId: string | null;
+  readonly sha256: string;
+  readonly dryRun: boolean;
+  readonly rows: number;
+  readonly filed: number;
+  readonly changed: number;
+  readonly unchanged: number;
+  readonly refused: number;
+  readonly lines: readonly SpecialtyImportLine[];
+}
+
+interface FileRow {
+  readonly line: number;
+  readonly erpContactId: string;
+  readonly specialtyCode: string;
+}
+
+/**
+ * Reads an import file into rows, each with the line it started on. RFC 4180 quoting; CRLF or LF;
+ * a byte-order mark is dropped. Blank lines are skipped but still counted, so a refusal names the
+ * line a person sees in their editor. What is wrong with the FILE — no header, a missing column,
+ * a column the import does not read, an unclosed quote, too many rows — refuses it whole (422);
+ * what is wrong with a LINE is that line's refusal, answered with the rest.
+ */
+export function parseSpecialtyCsv(text: string): readonly FileRow[] {
+  const src = text.replace(/^\uFEFF/, "");
+  const records: { line: number; fields: string[] }[] = [];
+  let field = "";
+  let fields: string[] = [];
+  let quoted = false;
+  let line = 1;
+  let startedOn = 1;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!;
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else quoted = false;
+      } else {
+        if (ch === "\n") line++;
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      if (field !== "") throw validationFailed(`line ${String(line)}: a quote in the middle of a field`);
+      quoted = true;
+    } else if (ch === ",") {
+      fields.push(field);
+      field = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && src[i + 1] === "\n") i++;
+      fields.push(field);
+      if (fields.some((f) => f.trim() !== "")) records.push({ line: startedOn, fields });
+      fields = [];
+      field = "";
+      line++;
+      startedOn = line;
+    } else field += ch;
+  }
+  if (quoted) throw validationFailed(`line ${String(startedOn)}: a quoted field is never closed`);
+  fields.push(field);
+  if (fields.some((f) => f.trim() !== "")) records.push({ line: startedOn, fields });
+
+  const [head, ...body] = records;
+  if (head === undefined) throw validationFailed("the file is empty");
+  const header = head.fields.map((h) => h.trim().toLowerCase());
+  const missing = SPECIALTY_CSV_COLUMNS.filter((c) => !header.includes(c));
+  if (missing.length > 0) throw validationFailed(`the file has no ${missing.join(", ")} column — the header names the columns`);
+  const unknown = header.filter((h) => h !== "" && !(SPECIALTY_CSV_COLUMNS as readonly string[]).includes(h));
+  if (unknown.length > 0) throw validationFailed(`the file has columns this import does not read: ${unknown.join(", ")}`);
+  if (body.length === 0) throw validationFailed("the file has a header and no rows");
+  if (body.length > SPECIALTY_IMPORT_MAX_ROWS) {
+    throw validationFailed(`${String(body.length)} rows is more than one import takes (${String(SPECIALTY_IMPORT_MAX_ROWS)}); split the file`);
+  }
+  const at = (name: string): number => header.indexOf(name);
+  return body.map((r) => ({
+    line: r.line,
+    erpContactId: (r.fields[at("erp_contact_id")] ?? "").trim(),
+    specialtyCode: (r.fields[at("specialty_code")] ?? "").trim().toUpperCase(),
+  }));
+}
+
+interface Plan {
+  readonly row: FileRow;
+  readonly outcome: SpecialtyImportOutcome;
+  readonly specialtyId: string | null;
+  readonly previousCode: string | null;
+  readonly refusal: string | null;
+}
+
+/**
+ * Decides every line against the register as it is now. A doctor on two lines is refused on both,
+ * naming the other, because which line was meant is not something an import should guess.
+ */
+async function planSpecialtyImport(tx: PoolClient, rows: readonly FileRow[]): Promise<readonly Plan[]> {
+  const { rows: list } = await tx.query<{ id: string; code: string; active: boolean }>(
+    "SELECT id, code, active FROM crm.doctor_specialty",
+  );
+  const byCode = new Map(list.map((s) => [s.code, s]));
+  const codeOf = new Map(list.map((s) => [s.id, s.code]));
+  const ids = [...new Set(rows.map((r) => r.erpContactId).filter((id) => ERP_ID_RULE.test(id)))];
+  const known = new Set<string>();
+  const current = new Map<string, string | null>();
+  if (ids.length > 0) {
+    for (const r of (
+      await tx.query<{ id: string }>("SELECT erp_contact_id::text AS id FROM crm.contact_snapshot WHERE erp_contact_id::text = ANY ($1::text[])", [ids])
+    ).rows) {
+      known.add(r.id);
+    }
+    for (const r of (
+      await tx.query<{ id: string; specialty_id: string | null }>(
+        "SELECT erp_contact_id::text AS id, specialty_id FROM crm.contact_specialty WHERE erp_contact_id::text = ANY ($1::text[])",
+        [ids],
+      )
+    ).rows) {
+      current.set(r.id, r.specialty_id);
+    }
+  }
+  const linesOf = new Map<string, number[]>();
+  for (const r of rows) linesOf.set(r.erpContactId, [...(linesOf.get(r.erpContactId) ?? []), r.line]);
+
+  return rows.map((row): Plan => {
+    const refuse = (refusal: string): Plan => ({ row, outcome: "refused", specialtyId: null, previousCode: null, refusal });
+    if (row.erpContactId === "") return refuse("erp_contact_id is empty");
+    if (!ERP_ID_RULE.test(row.erpContactId)) return refuse(`"${row.erpContactId}" is not a valid ERP record id`);
+    if (row.specialtyCode === "") return refuse("specialty_code is empty (to clear a doctor's specialty, use the doctor's page)");
+    if (!SPECIALTY_CODE.test(row.specialtyCode)) return refuse(`"${row.specialtyCode}" is not a specialty code`);
+    const others = (linesOf.get(row.erpContactId) ?? []).filter((l) => l !== row.line);
+    if (others.length > 0) return refuse(`the same doctor is on line ${others.join(", ")} too; keep one line per doctor`);
+    const specialty = byCode.get(row.specialtyCode);
+    if (specialty === undefined) return refuse(`${row.specialtyCode} is not on this company's specialty list`);
+    if (!specialty.active) return refuse(`${row.specialtyCode} is retired; a doctor cannot be filed under a retired specialty`);
+    if (!known.has(row.erpContactId)) return refuse(`no doctor ${row.erpContactId} in the CRM's copy of the ERP's contacts`);
+    const before = current.get(row.erpContactId);
+    if (before === specialty.id) return { row, outcome: "unchanged", specialtyId: specialty.id, previousCode: row.specialtyCode, refusal: null };
+    const previousCode = before === undefined || before === null ? null : (codeOf.get(before) ?? null);
+    return { row, outcome: before === undefined || before === null ? "filed" : "changed", specialtyId: specialty.id, previousCode, refusal: null };
+  });
+}
+
+/**
+ * Files doctors under specialties from a CSV (`erp_contact_id`, `specialty_code`).
+ *
+ * A dry run answers what every line would do and writes nothing. An apply files the lines it can,
+ * each in its own savepoint so a line the database refuses at that moment (an entry retired, a
+ * doctor gone from the mirror since the dry run) is refused alone, and records the import with its
+ * counts. It runs inside the caller's attribution block (0061), so every filing it makes is in
+ * `crm.config_change` with the importer and the reason, exactly as one made from the doctor's page.
+ */
+export async function importSpecialties(
+  tx: PoolClient,
+  tenantId: string,
+  csv: string,
+  actor: string,
+  reason: string,
+  opts: { readonly dryRun: boolean },
+): Promise<SpecialtyImportResult> {
+  const rows = parseSpecialtyCsv(csv);
+  const sha256 = createHash("sha256").update(csv, "utf8").digest("hex");
+  const plan = await planSpecialtyImport(tx, rows);
+  const lines: SpecialtyImportLine[] = [];
+  for (const p of plan) {
+    let outcome = p.outcome;
+    let refusal = p.refusal;
+    if (!opts.dryRun && (outcome === "filed" || outcome === "changed")) {
+      await tx.query("SAVEPOINT specialty_import_line");
+      try {
+        await tx.query(
+          `INSERT INTO crm.contact_specialty (tenant_id, erp_contact_id, specialty_id) VALUES ($1, $2, $3)
+           ON CONFLICT (tenant_id, erp_contact_id) DO UPDATE SET specialty_id = EXCLUDED.specialty_id`,
+          [tenantId, p.row.erpContactId, p.specialtyId],
+        );
+        await tx.query("RELEASE SAVEPOINT specialty_import_line");
+      } catch (err) {
+        await tx.query("ROLLBACK TO SAVEPOINT specialty_import_line");
+        const message = (err as { message?: unknown }).message;
+        const text = typeof message === "string" ? message : "";
+        const rule = /^([a-z-]+): /.exec(text);
+        if (rule === null) throw err;
+        outcome = "refused";
+        refusal = text.slice(rule[0].length);
+      }
+    }
+    lines.push({
+      line: p.row.line,
+      erpContactId: p.row.erpContactId,
+      specialtyCode: p.row.specialtyCode,
+      outcome,
+      previousCode: outcome === "changed" ? p.previousCode : null,
+      refusal,
+    });
+  }
+  const count = (o: SpecialtyImportOutcome): number => lines.filter((l) => l.outcome === o).length;
+  const result = {
+    sha256,
+    dryRun: opts.dryRun,
+    rows: lines.length,
+    filed: count("filed"),
+    changed: count("changed"),
+    unchanged: count("unchanged"),
+    refused: count("refused"),
+    lines,
+  };
+  if (opts.dryRun) return { importId: null, ...result };
+  const { rows: rec } = await tx.query<{ id: string }>(
+    `INSERT INTO crm.contact_specialty_import (tenant_id, imported_by, reason, sha256, row_count, filed, changed, unchanged, refused)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+    [tenantId, actor, reason.trim(), sha256, result.rows, result.filed, result.changed, result.unchanged, result.refused],
+  );
+  return { importId: rec[0]!.id, ...result };
+}
+
+export interface SpecialtyImportRecord {
+  readonly id: string;
+  readonly importedAt: string;
+  readonly importedBy: string;
+  readonly reason: string;
+  readonly sha256: string;
+  readonly rows: number;
+  readonly filed: number;
+  readonly changed: number;
+  readonly unchanged: number;
+  readonly refused: number;
+}
+
+/** The company's specialty imports, newest first. */
+export async function listSpecialtyImports(tx: PoolClient): Promise<readonly SpecialtyImportRecord[]> {
+  const { rows } = await tx.query<{
+    id: string; imported_at: Date; imported_by: string; reason: string; sha256: string;
+    row_count: number; filed: number; changed: number; unchanged: number; refused: number;
+  }>(
+    `SELECT i.id, i.imported_at, rp.display_name AS imported_by, i.reason, i.sha256, i.row_count, i.filed, i.changed, i.unchanged, i.refused
+       FROM crm.contact_specialty_import i
+       JOIN crm.rep_profile rp ON rp.tenant_id = i.tenant_id AND rp.id = i.imported_by
+      ORDER BY i.imported_at DESC, i.id LIMIT 100`,
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    importedAt: r.imported_at.toISOString(),
+    importedBy: r.imported_by,
+    reason: r.reason,
+    sha256: r.sha256,
+    rows: r.row_count,
+    filed: r.filed,
+    changed: r.changed,
+    unchanged: r.unchanged,
+    refused: r.refused,
+  }));
+}
+
 const UUID = z.string().uuid();
 const ERP_ID = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/, "not a valid ERP record id");
 const REASON = z.string().trim().min(10).max(1000);
@@ -277,6 +557,39 @@ export function registerSpecialtyRoutes(router: Router<Principal>, h: SpecialtyR
         updateSpecialty(tx, id, { nameEn: input.nameEn, nameAr: input.nameAr, active: input.active }),
       );
       return { status: 200, body: { specialty } };
+    },
+  });
+
+  /**
+   * Files doctors from a CSV (**compliance**, **administrator**, with a reason). `dryRun: true`
+   * answers what each line would do and writes nothing (200); otherwise the lines that can be filed
+   * are, the rest are named, and the import is recorded (201). See `importSpecialties`.
+   */
+  router.add({
+    method: "POST",
+    pattern: "/v1/admin/specialties/import",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      requireAnyRole(ctx.principal, SPECIALTY_KEEPERS);
+      const input = h.parse(
+        z.object({ csv: z.string().min(1).max(2_000_000), reason: REASON, dryRun: z.boolean() }).strict(),
+        ctx.body,
+      );
+      const p = ctx.principal;
+      const body = input.dryRun
+        ? await h.inTenant(p, (tx) => importSpecialties(tx, p.tenantId, input.csv, p.repProfileId, input.reason, { dryRun: true }))
+        : await h.asChange(p, input.reason, (tx) => importSpecialties(tx, p.tenantId, input.csv, p.repProfileId, input.reason, { dryRun: false }));
+      return { status: input.dryRun ? 200 : 201, body: { ...body, columns: SPECIALTY_CSV_COLUMNS } };
+    },
+  });
+
+  /** The company's specialty imports, newest first (**compliance**, **administrator**). */
+  router.add({
+    method: "GET",
+    pattern: "/v1/admin/specialties/imports",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      requireAnyRole(ctx.principal, SPECIALTY_KEEPERS);
+      const data = await h.inTenant(ctx.principal, (tx) => listSpecialtyImports(tx));
+      return { status: 200, body: { data, columns: SPECIALTY_CSV_COLUMNS } };
     },
   });
 

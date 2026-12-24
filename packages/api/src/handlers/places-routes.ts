@@ -118,6 +118,15 @@ const SyncItem = z.discriminatedUnion("kind", [
       note: OPT_TEXT(1000),
       validFrom: ISO_DATE,
       capturedAt: CAPTURED_AT,
+      // The device moved this link away from a pharmacy the server refused as a duplicate (0260).
+      redirectedFrom: z
+        .object({
+          pharmacyId: UUID,
+          pharmacyName: z.string().trim().min(1).max(200),
+          reason: z.string().trim().min(1).max(1000),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
 ]);

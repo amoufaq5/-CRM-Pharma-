@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import type { RateLeg } from "./marketing.js";
 import { cents, money } from "./marketing-reports.js";
 import { writeXlsx, XLSX_NUMBER, type XlsxCell } from "./xlsx.js";
 
@@ -80,6 +81,31 @@ export interface SourceLine {
   readonly expenseTreatment?: ExpenseTreatment | null;
   /** Compliance's decision for this one line, if any. */
   readonly classification?: { readonly treatment: LineTreatment; readonly recipient: RecipientKind | null } | null;
+  /**
+   * Set when `converted` was computed through one or two other currencies (0231, 0260): the rate,
+   * its date, the intermediate currencies in order and every leg. Absent for a direct rate.
+   */
+  readonly triangulated?: { readonly rate: string; readonly rateOn: string; readonly via: string; readonly legs: readonly RateLeg[] };
+}
+
+/**
+ * One transfer whose amount in the export currency was built through other currencies, as the
+ * export used it (docs/ADR-0026): stored with the export so a disclosed figure can always be traced
+ * to the rates that made it. `use` says whether it is in the disclosed figures or in an exclusion
+ * the methodological note counts.
+ */
+export interface ConvertedTransfer {
+  readonly source: "marketing" | "expense";
+  readonly id: string;
+  readonly on: string;
+  readonly use: "disclosed" | "excluded";
+  readonly amount: string;
+  readonly currency: string;
+  readonly converted: string;
+  readonly rate: string;
+  readonly rateOn: string;
+  readonly via: string;
+  readonly legs: readonly RateLeg[];
 }
 
 export interface RecipientDetail {
@@ -183,6 +209,11 @@ export interface DisclosureResult {
   readonly linesOtherCountries: number;
   readonly classifiedLines: number;
   readonly issues: readonly Issue[];
+  /**
+   * Every transfer the export's figures used whose rate was built through other currencies, with its
+   * legs (docs/ADR-0026). Empty when every rate was direct. Absent from an export prepared before it.
+   */
+  readonly conversions: readonly ConvertedTransfer[];
   readonly methodology: readonly string[];
 }
 
@@ -325,6 +356,23 @@ const percent = (part: number, whole: number): string | null => {
 export function buildDisclosure(input: DisclosureInput): DisclosureResult {
   const issues: Issue[] = [];
   const resolved: Resolved[] = [];
+  const conversions: ConvertedTransfer[] = [];
+  const traced = (l: SourceLine, use: ConvertedTransfer["use"]): void => {
+    if (l.triangulated === undefined || l.converted === null) return;
+    conversions.push({
+      source: l.source,
+      id: l.id,
+      on: l.on,
+      use,
+      amount: l.amount,
+      currency: l.currency,
+      converted: l.converted,
+      rate: l.triangulated.rate,
+      rateOn: l.triangulated.rateOn,
+      via: l.triangulated.via,
+      legs: l.triangulated.legs,
+    });
+  };
   let otherCountries = 0;
   let classified = 0;
   const excl = { meals: [0, 0n] as [number, bigint], other: [0, 0n] as [number, bigint], classified: [0, 0n] as [number, bigint] };
@@ -340,6 +388,7 @@ export function buildDisclosure(input: DisclosureInput): DisclosureResult {
       const bucket = c.why === "meal" ? excl.meals : c.why === "other" ? excl.other : excl.classified;
       bucket[0] += 1;
       if (l.converted !== null) bucket[1] += cents(l.converted);
+      traced(l, "excluded");
       continue;
     }
     const { erpId, country } = placeRecipient(l, c.recipient, input);
@@ -370,6 +419,7 @@ export function buildDisclosure(input: DisclosureInput): DisclosureResult {
       continue;
     }
     resolved.push({ line: l, column: c.column, kind: c.recipient, erpId, country, cents: cents(l.converted) });
+    traced(l, "disclosed");
   }
 
   // Group by recipient.
@@ -521,8 +571,20 @@ export function buildDisclosure(input: DisclosureInput): DisclosureResult {
     linesOtherCountries: otherCountries,
     classifiedLines: classified,
     issues,
+    conversions,
   };
   return { ...result, methodology: methodology(result) };
+}
+
+/**
+ * The currency paragraph's addition when a rate was built through other currencies (docs/ADR-0026).
+ * Empty otherwise, so an export with only direct rates keeps exactly the bytes it always had.
+ */
+function crossRateNote(r: Omit<DisclosureResult, "methodology">): string {
+  const disclosed = r.conversions.filter((c) => c.use === "disclosed");
+  if (r.conversions.length === 0) return "";
+  const pairs = [...new Set(r.conversions.map((c) => `${c.currency} via ${c.via.replaceAll(",", " and ")}`))].sort();
+  return ` Where no rate exists between a transfer's currency and ${r.currency}, it is converted through one or two other currencies, every leg at its rate for one common date (the latest on or before the transfer's date on which all the legs have a rate): ${disclosed.length} disclosed transfer(s) and ${r.conversions.length - disclosed.length} excluded transfer(s) were converted this way (${pairs.join("; ")}), and each such conversion is kept with this export with every rate it was built from.`;
 }
 
 function zeroCounts(): Record<TovColumn, number> {
@@ -550,7 +612,7 @@ function methodology(r: Omit<DisclosureResult, "methodology">): string[] {
     `Country: the country recorded with the transfer, otherwise the country recorded for the recipient, otherwise the country of the institution in the ERP. ${r.linesOtherCountries} transfer(s) in ${r.year} belong to other countries' disclosures.`,
     `Consent: an HCP is disclosed by name only when the HCP's consent to individual disclosure for ${r.year} is recorded as granted, with its evidence; otherwise all of that HCP's transfers for the year are disclosed in the aggregate row, which gives per category the amount, the number of recipients and their share of all recipients (Section 3.02). HCOs are disclosed by name.`,
     `Excluded (Section 1.02): medical samples (${r.exclusions.samples.lines} hand-over(s), ${r.exclusions.samples.quantity} unit(s)); meals and drinks (${r.exclusions.meals.lines} expense claim(s), ${r.exclusions.meals.amount} ${r.currency}); other expenses outside the categories (${r.exclusions.other.lines}, ${r.exclusions.other.amount} ${r.currency}); and transfers the compliance function classified as outside the obligation (${r.exclusions.classifiedExcluded.lines}, ${r.exclusions.classifiedExcluded.amount} ${r.currency}). Promotional and educational materials are not recorded as transfers.`,
-    `Currency: amounts are disclosed in ${r.currency}. Each transfer is converted at the exchange rate for its own date (the ERP's rate, or the company's own rate for a pair the ERP has none for; the latest on or before the date), rounded to the cent, and then summed. Amounts are as recorded, including any VAT or other tax the recorded amount contains.`,
+    `Currency: amounts are disclosed in ${r.currency}. Each transfer is converted at the exchange rate for its own date (the ERP's rate, or the company's own rate for a pair the ERP has none for; the latest on or before the date), rounded to the cent, and then summed. Amounts are as recorded, including any VAT or other tax the recorded amount contains.${crossRateNote(r)}`,
     r.aggregate.rd.amount === null
       ? "Research and development: not stated."
       : `Research and development transfers (Section 3.04) are disclosed in aggregate: ${r.aggregate.rd.amount} ${r.currency}, from ${r.aggregate.rd.source}. The CRM records no R&D transfers itself.`,

@@ -1068,10 +1068,21 @@ export function redirectDuplicatePharmacyLinks(
     redirected.push(entry.id);
     const rest = (entry.dependsOn ?? []).filter((id) => id !== from);
     const { dependsOn: _d, ...withoutDeps } = entry;
+    // The body carries the move to the server (ADR-0026), which records it with the link and tells
+    // the rep once it lands: the name the rep gave the refused pharmacy and the server's sentence.
+    const reason = (refused.lastReason ?? "").trim();
     return {
       ...withoutDeps,
       ...(rest.length > 0 ? { dependsOn: rest } : {}),
-      body: { ...entry.body, pharmacyId: to },
+      body: {
+        ...entry.body,
+        pharmacyId: to,
+        redirectedFrom: {
+          pharmacyId: from,
+          pharmacyName: refused.body.name.trim().slice(0, 200),
+          reason: (reason === "" ? "refused as already in the register" : reason).slice(0, 1000),
+        },
+      },
       redirectedFrom: { pharmacyId: from, reason: refused.lastReason ?? "" },
     } satisfies PlaceLinkEntry;
   });

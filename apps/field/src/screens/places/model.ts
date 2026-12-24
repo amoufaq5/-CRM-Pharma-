@@ -147,6 +147,12 @@ export interface Link {
   readonly note: string | null;
   readonly validFrom: string;
   readonly validTo: string | null;
+  /**
+   * Set when the link was queued with a pharmacy the server refused as a duplicate and moved to
+   * this one (docs/ADR-0026): the name the rep gave the refused pharmacy and the server's reason.
+   * Absent from a server older than 0260.
+   */
+  readonly redirectedFrom?: { readonly pharmacyId: string; readonly pharmacyName: string; readonly reason: string } | null;
 }
 
 export interface ChangeToDecide extends PlaceChange {

@@ -14,6 +14,7 @@ import {
   fileRequest,
   getPolicy,
   getRequest,
+  hcpCapStanding,
   hasTenantScope,
   hcpHistory,
   isMarketingApprover,
@@ -185,6 +186,24 @@ export function registerMarketingRoutes(router: Router<Principal>, h: RouteHelpe
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       const id = h.parse(UUID, ctx.params["id"]);
       return { status: 200, body: await h.inTenant(ctx.principal, (tx) => getRequest(tx, ctx.principal, id)) };
+    },
+  });
+
+  /**
+   * Where the request leaves its doctor against the company's annual cap, with the basis of every
+   * conversion in the total (docs/ADR-0026), for whoever may read the request. `standing` is null
+   * when the company keeps no cap or no reporting currency.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/marketing/requests/:id/cap",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const id = h.parse(UUID, ctx.params["id"]);
+      const body = await h.inTenant(ctx.principal, async (tx) => {
+        await getRequest(tx, ctx.principal, id);
+        return { standing: await hcpCapStanding(tx, id) };
+      });
+      return { status: 200, body };
     },
   });
 

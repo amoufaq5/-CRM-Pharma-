@@ -18,9 +18,10 @@ import {
   todayIso,
   type MarketingRequest,
   type StageEvent,
+  type TriangulatedShare,
 } from "./api.js";
 import { t, th } from "./i18n.js";
-import { requestRows } from "./requests.js";
+import { requestRows, triangulatedShareHtml } from "./requests.js";
 import { doctorLabel, ensureDoctorNames } from "../doctors/directory.js";
 
 /**
@@ -38,11 +39,14 @@ interface CostCard {
   readonly currency: string;
   readonly scope: "team" | "tenant";
   readonly totals: { readonly samples: string; readonly expenses: string; readonly marketing: string; readonly total: string };
-  readonly committed: { readonly requests: number; readonly estimate: string };
+  /** `triangulated` (ADR-0026) is absent from older servers, as is the card's own. */
+  readonly committed: { readonly requests: number; readonly estimate: string; readonly triangulated?: TriangulatedShare | null };
   readonly unconverted: readonly { readonly source: string; readonly currency: string; readonly amount: string }[];
   readonly uncosted: { readonly lines: number; readonly quantity: number };
   /** Sample lines recorded before the CRM kept a disbursement's cost; absent from older servers. */
   readonly costedAtCurrentCost?: { readonly lines: number; readonly amount: string };
+  /** The part of the totals converted through other currencies, and through which rates. */
+  readonly triangulated?: TriangulatedShare | null;
 }
 
 interface DoctorPage {
@@ -148,7 +152,13 @@ function renderCost(ctx: RouteContext): string {
     listItem({ name: `<strong>${th("costTotal")}</strong>`, meta: `<strong>${escapeHtml(money(c.totals.total, c.currency))}</strong>` }),
   ];
   const extra = [
-    c.committed.requests > 0 ? notice("note", th("costCommitted", { count: c.committed.requests, amount: money(c.committed.estimate, c.currency) })) : "",
+    triangulatedShareHtml(c.triangulated, c.currency),
+    c.committed.requests > 0
+      ? notice(
+          "note",
+          `${th("costCommitted", { count: c.committed.requests, amount: money(c.committed.estimate, c.currency) })}${triangulatedShareHtml(c.committed.triangulated, c.currency)}`,
+        )
+      : "",
     ...c.unconverted.map((u) => notice("warn", th("costUnconverted", { source: u.source, amount: u.amount, currency: u.currency }))),
     c.uncosted.lines > 0 ? notice("warn", th("costUncosted", { count: c.uncosted.lines, quantity: c.uncosted.quantity })) : "",
     c.costedAtCurrentCost !== undefined && c.costedAtCurrentCost.lines > 0

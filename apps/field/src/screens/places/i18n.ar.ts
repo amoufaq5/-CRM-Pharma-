@@ -90,6 +90,7 @@ export const ar: TranslationOf<typeof en> = {
   linksHeading: "الصيدليات التي تصرف وصفاته",
   noLinks: "لم تُربط أي صيدلية بعد. اربط الصيدليات التي يقصدها مرضى هذا الطبيب.",
   linkLine: "منذ {from}",
+  linkRedirected: "سُجّل دون اتصال مع «{name}»، ورُفضت تلك الصيدلية لأنها مكرّرة، فسُجّل الربط مع هذه الصيدلية: {reason}",
   sharePct: "{share}% من الوصفات",
   endLink: "إنهاء",
   linkedSay: "تم الربط.",

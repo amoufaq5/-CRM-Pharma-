@@ -1,3 +1,4 @@
+import { raiseNotification } from "@crm/notify";
 import type { PoolClient } from "pg";
 
 import type { Principal } from "../principal.js";
@@ -945,6 +946,19 @@ export interface LinkView {
   readonly validFrom: string;
   readonly validTo: string | null;
   readonly createdBy: { readonly id: string; readonly name: string };
+  /**
+   * Set when the link was queued with a pharmacy the server refused as a duplicate and the device
+   * moved it to this one (0260, docs/ADR-0026): the queued pharmacy's id (never in the register),
+   * the name the rep gave it, and the server's sentence refusing it. Null for every other link.
+   */
+  readonly redirectedFrom: LinkRedirect | null;
+}
+
+/** What a link moved from a refused duplicate was queued with (0260). */
+export interface LinkRedirect {
+  readonly pharmacyId: string;
+  readonly pharmacyName: string;
+  readonly reason: string;
 }
 
 interface LinkRow {
@@ -962,12 +976,16 @@ interface LinkRow {
   valid_to: string | null;
   created_by: string;
   created_by_name: string;
+  redirected_from_id: string | null;
+  redirected_from_name: string | null;
+  redirected_reason: string | null;
 }
 
 const LINK_SELECT = `
   SELECT l.id, l.erp_account_id, l.erp_contact_id, s.name AS account_name, l.pharmacy_id, ph.name AS pharmacy_name,
          ph.status AS pharmacy_status, ph.city AS pharmacy_city, l.share_pct, l.note, l.valid_from::text AS valid_from,
-         l.valid_to::text AS valid_to, l.created_by, rp.display_name AS created_by_name
+         l.valid_to::text AS valid_to, l.created_by, rp.display_name AS created_by_name,
+         l.redirected_from_id, l.redirected_from_name, l.redirected_reason
     FROM crm.prescriber_pharmacy_link l
     JOIN crm.pharmacy ph ON ph.tenant_id = l.tenant_id AND ph.id = l.pharmacy_id
     JOIN crm.rep_profile rp ON rp.tenant_id = l.tenant_id AND rp.id = l.created_by
@@ -984,6 +1002,10 @@ const linkOf = (r: LinkRow): LinkView => ({
   validFrom: r.valid_from,
   validTo: r.valid_to,
   createdBy: { id: r.created_by, name: r.created_by_name },
+  redirectedFrom:
+    r.redirected_from_id === null || r.redirected_from_name === null || r.redirected_reason === null
+      ? null
+      : { pharmacyId: r.redirected_from_id, pharmacyName: r.redirected_from_name, reason: r.redirected_reason },
 });
 
 /** A doctor's links: those in force on `on`, or (`history`) every one there has been. */
@@ -1015,8 +1037,15 @@ export async function addLink(
     readonly sharePct?: number | undefined;
     readonly note?: string | undefined;
     readonly validFrom: string;
+    /** Only from the device's queue (0260): the refused duplicate this link was moved away from. */
+    readonly redirectedFrom?: LinkRedirect | undefined;
   },
 ): Promise<{ readonly created: boolean; readonly link: LinkView }> {
+  if (input.redirectedFrom !== undefined && input.redirectedFrom.pharmacyId === input.pharmacyId) {
+    throw validationFailed("a link moved away from a refused pharmacy names a different pharmacy than the one it was moved to", {
+      redirectedFrom: "the same pharmacy",
+    });
+  }
   await requireVisibleAccount(tx, p, input.accountId);
   const existing = await tx.query<LinkRow>(`${LINK_SELECT} WHERE l.id = $1`, [input.id]);
   if (existing.rows[0] !== undefined) {
@@ -1029,8 +1058,9 @@ export async function addLink(
   await translated(() =>
     tx.query(
       `INSERT INTO crm.prescriber_pharmacy_link
-         (id, tenant_id, erp_account_id, erp_contact_id, pharmacy_id, share_pct, note, valid_from, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+         (id, tenant_id, erp_account_id, erp_contact_id, pharmacy_id, share_pct, note, valid_from, created_by,
+          redirected_from_id, redirected_from_name, redirected_reason)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [
         input.id,
         p.tenantId,
@@ -1041,6 +1071,9 @@ export async function addLink(
         input.note ?? null,
         input.validFrom,
         p.repProfileId,
+        input.redirectedFrom?.pharmacyId ?? null,
+        input.redirectedFrom?.pharmacyName ?? null,
+        input.redirectedFrom?.reason ?? null,
       ],
     ),
   );
@@ -1618,6 +1651,8 @@ export type PlaceSyncItem =
       readonly note?: string | undefined;
       readonly validFrom: string;
       readonly capturedAt: string;
+      /** Set by the device when it moved this link away from a pharmacy refused as a duplicate (0260). */
+      readonly redirectedFrom?: LinkRedirect | undefined;
     };
 
 export type PlaceSyncOutcome =
@@ -1729,6 +1764,8 @@ async function replayLink(tx: PoolClient, p: Principal, item: Extract<PlaceSyncI
   try {
     await tx.query("SAVEPOINT place_sync_link");
     const result = await addLink(tx, p, item);
+    // Inside the savepoint, so a failure to tell the rep is handled as the link's own failure.
+    if (result.created && result.link.redirectedFrom !== null) await tellRedirected(tx, p, result.link);
     await tx.query("RELEASE SAVEPOINT place_sync_link");
     return result.created ? "linked" : "replayed";
   } catch (err) {
@@ -1744,6 +1781,33 @@ async function replayLink(tx: PoolClient, p: Principal, item: Extract<PlaceSyncI
     if (rows.length > 0) return "already_linked";
     throw err;
   }
+}
+
+/**
+ * Tells the rep, once, that a link they queued was recorded with the pharmacy already in the
+ * register (0260, docs/ADR-0026). The device said so while the link waited; this is the record of
+ * it after it landed, in the inbox, so the move is not silent once it succeeds. No subject: the
+ * notice settles nothing and is pruned at the usual horizon.
+ */
+async function tellRedirected(tx: PoolClient, p: Principal, link: LinkView): Promise<void> {
+  const r = link.redirectedFrom;
+  if (r === null) return;
+  const doctor = link.accountName ?? link.erpAccountId;
+  await raiseNotification(tx, p.tenantId, {
+    recipientRepProfileId: p.repProfileId,
+    kind: "place_link_redirected",
+    severity: "info",
+    subject: "A pharmacy link you recorded offline went to the pharmacy already in the register",
+    body: `Your link from ${doctor} to "${r.pharmacyName}" was recorded with ${link.pharmacy.name}, because the pharmacy you added was refused: ${r.reason}`,
+    dedupKey: `place_link_redirected:${link.id}`,
+    payload: {
+      linkId: link.id,
+      erpAccountId: link.erpAccountId,
+      erpContactId: link.erpContactId,
+      pharmacyId: link.pharmacy.id,
+      redirectedFromId: r.pharmacyId,
+    },
+  });
 }
 
 /** One queued item, decided now. The caller runs each in its own transaction, in batch order. */

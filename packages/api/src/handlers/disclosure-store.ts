@@ -15,7 +15,7 @@ import {
   type RecipientKind,
   type SourceLine,
 } from "./disclosure.js";
-import { REPORTABLE_CLAIM_STATES } from "./marketing.js";
+import { REPORTABLE_CLAIM_STATES, type RateLeg, type RateSource } from "./marketing.js";
 
 const conflictError = (detail: string): ApiError => new ApiError("conflict", detail);
 
@@ -52,20 +52,30 @@ export async function loadDisclosureInput(tx: PoolClient, p: DisclosureParams): 
     expense_treatment: ExpenseTreatment | null;
     cls_treatment: LineTreatment | null;
     cls_recipient: RecipientKind | null;
+    rate: string | null;
+    rate_on: string | null;
+    rate_source: RateSource | null;
+    rate_via: string | null;
+    rate_legs: RateLeg[] | null;
   }>(
-    `SELECT 'marketing' AS source, r.id::text, r.actual_on::text AS on_date, r.erp_contact_id::text, r.erp_account_id::text,
-            r.hcp_name, r.actual_cost::text AS amount, r.actual_currency::text AS currency,
-            (r.actual_cost * crm.marketing_fx(r.actual_currency, $1, r.actual_on))::numeric(14,2)::text AS converted,
-            r.tov_category, r.paid_to, r.hcp_country::text, NULL::text AS crm_category, NULL::text AS expense_treatment,
+    // Each line's rate is asked once, in the outer query, so its basis travels with it and a
+    // transfer converted through other currencies is stored with its legs (docs/ADR-0026).
+    `SELECT x.source, x.id, x.on_date::text AS on_date, x.erp_contact_id, x.erp_account_id, x.hcp_name, x.amount::text AS amount,
+            x.currency, (x.amount * fx.rate)::numeric(14,2)::text AS converted,
+            x.tov_category, x.paid_to, x.hcp_country, x.crm_category, x.expense_treatment, x.cls_treatment, x.cls_recipient,
+            fx.rate::text AS rate, fx.rate_on::text AS rate_on, fx.source AS rate_source, fx.via AS rate_via, fx.legs AS rate_legs
+       FROM (
+     SELECT 'marketing' AS source, r.id::text AS id, r.actual_on AS on_date, r.erp_contact_id::text AS erp_contact_id,
+            r.erp_account_id::text AS erp_account_id, r.hcp_name, r.actual_cost AS amount, r.actual_currency::text AS currency,
+            r.tov_category, r.paid_to, r.hcp_country::text AS hcp_country, NULL::text AS crm_category, NULL::text AS expense_treatment,
             lc.treatment AS cls_treatment, lc.recipient AS cls_recipient
        FROM crm.marketing_request r
        LEFT JOIN crm.tov_line_classification lc
          ON lc.tenant_id = r.tenant_id AND lc.source = 'marketing' AND lc.source_id = r.id
       WHERE r.state = 'completed' AND r.actual_on BETWEEN $2::date AND $3::date
      UNION ALL
-     SELECT 'expense', c.id::text, c.incurred_on::text, c.erp_contact_id::text, c.erp_account_id::text,
-            c.hcp_name, c.amount::text, c.currency::text,
-            (c.amount * crm.marketing_fx(c.currency, $1, c.incurred_on))::numeric(14,2)::text,
+     SELECT 'expense', c.id::text, c.incurred_on, c.erp_contact_id::text, c.erp_account_id::text,
+            c.hcp_name, c.amount, c.currency::text,
             NULL, NULL, NULL, c.crm_category, t.treatment,
             lc.treatment, lc.recipient
        FROM crm.expense_claim c
@@ -75,7 +85,9 @@ export async function loadDisclosureInput(tx: PoolClient, p: DisclosureParams): 
       WHERE c.erp_contact_id IS NOT NULL AND c.state = ANY ($4::text[])
         AND c.incurred_on BETWEEN $2::date AND $3::date
         AND NOT EXISTS (SELECT 1 FROM crm.marketing_request x WHERE x.tenant_id = c.tenant_id AND x.expense_claim_id = c.id)
-      ORDER BY 3, 1, 2`,
+       ) x
+       LEFT JOIN LATERAL crm.fx_quote(x.currency, $1, x.on_date) fx ON true
+      ORDER BY x.on_date, x.source, x.id`,
     [p.currency, from, to, REPORTABLE_CLAIM_STATES],
   );
   const lines: SourceLine[] = rows.map((r) => ({
@@ -92,6 +104,9 @@ export async function loadDisclosureInput(tx: PoolClient, p: DisclosureParams): 
       ? { tovCategory: r.tov_category ?? "other", paidTo: r.paid_to ?? "third_party", hcpCountry: r.hcp_country }
       : { crmCategory: r.crm_category ?? "", expenseTreatment: r.expense_treatment }),
     classification: r.cls_treatment === null ? null : { treatment: r.cls_treatment, recipient: r.cls_recipient },
+    ...(r.rate_source === "triangulated" && r.rate !== null && r.rate_on !== null && r.rate_via !== null && r.rate_legs !== null
+      ? { triangulated: { rate: r.rate, rateOn: r.rate_on, via: r.rate_via, legs: r.rate_legs } }
+      : {}),
   }));
 
   const contacts = [...new Set(lines.map((l) => l.erpContactId))];

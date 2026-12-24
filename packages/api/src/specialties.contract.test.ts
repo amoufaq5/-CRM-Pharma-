@@ -74,7 +74,7 @@ describe("a doctor's specialty, through the API", () => {
         );
         await tx.query("ALTER TABLE crm.config_change ENABLE TRIGGER USER");
         for (const table of [
-          "contact_specialty", "doctor_specialty", "account_assignment", "territory_assignment", "account_snapshot",
+          "contact_specialty_import", "contact_specialty", "doctor_specialty", "account_assignment", "territory_assignment", "account_snapshot",
           "contact_snapshot",
         ]) {
           await tx.query(`DELETE FROM crm.${table} WHERE tenant_id = $1`, [t]);
@@ -259,5 +259,77 @@ describe("a doctor's specialty, through the API", () => {
     expect(history.map((h) => h.reason)).toEqual(["board certificate seen at the March visit", "certificate expired, not renewed"]);
     // A code is fixed once given: renaming is a name, not a code.
     await expect(sql("UPDATE crm.doctor_specialty SET code = 'CARDIO2' WHERE id = $1", [cardio])).rejects.toThrow(/doctor-specialty-code-fixed/);
+  });
+
+  it("files doctors from a file: a dry run writes nothing, an apply files each good line, refuses each bad one, and is recorded (docs/ADR-0026)", async () => {
+    const IMPORT_REASON = "the medical directory's December list";
+    const csv = [
+      "erp_contact_id,specialty_code",
+      "ct_heart,cardio",
+      "ct_none,TROP",
+      "ct_skin,CARDIO",
+      "ct_ghost,CARDIO",
+      '"ct_dup",CARDIO',
+      "ct_dup,TROP",
+      "ct_none2,NOPE",
+      "ct_heart2,DERM",
+      ",CARDIO",
+      "ct_blank,",
+    ].join("\r\n");
+
+    // Not for a rep, and not without a reason or with the wrong columns.
+    expect((await call("POST", "/v1/admin/specialties/import", { body: { csv, reason: IMPORT_REASON, dryRun: true } })).status).toBe(403);
+    expect((await call("POST", "/v1/admin/specialties/import", { body: { csv, reason: "short", dryRun: true }, sub: KEEPER })).status).toBe(422);
+    const wrong = await call("POST", "/v1/admin/specialties/import", { body: { csv: "contact,code\nct_heart,CARDIO", reason: IMPORT_REASON, dryRun: true }, sub: KEEPER });
+    expect(wrong.status, JSON.stringify(wrong.body)).toBe(422);
+    expect(JSON.stringify(wrong.body)).toContain("erp_contact_id");
+
+    const before = await sql("SELECT erp_contact_id, specialty_id FROM crm.contact_specialty ORDER BY erp_contact_id");
+    const dry = await call("POST", "/v1/admin/specialties/import", { body: { csv, reason: IMPORT_REASON, dryRun: true }, sub: KEEPER });
+    expect(dry.status, JSON.stringify(dry.body)).toBe(200);
+    expect(dry.body).toMatchObject({ dryRun: true, importId: null, rows: 10, filed: 2, changed: 1, unchanged: 0, refused: 7 });
+    expect(await sql("SELECT erp_contact_id, specialty_id FROM crm.contact_specialty ORDER BY erp_contact_id")).toEqual(before);
+    expect(await sql("SELECT 1 FROM crm.contact_specialty_import")).toEqual([]);
+    const byLine = new Map(dry.body.lines.map((l: any) => [l.line, l]));
+    expect(byLine.get(2)).toMatchObject({ erpContactId: "ct_heart", specialtyCode: "CARDIO", outcome: "filed" });
+    expect(byLine.get(4)).toMatchObject({ erpContactId: "ct_skin", outcome: "changed", previousCode: "DERM" });
+    expect((byLine.get(5) as any).refusal).toContain("no doctor ct_ghost");
+    expect((byLine.get(6) as any).refusal).toContain("line 7");
+    expect((byLine.get(7) as any).refusal).toContain("line 6");
+    expect((byLine.get(8) as any).refusal).toContain("NOPE is not on this company's specialty list");
+    expect((byLine.get(9) as any).refusal).toContain("DERM is retired");
+    expect((byLine.get(10) as any).refusal).toContain("erp_contact_id is empty");
+    expect((byLine.get(11) as any).refusal).toContain("specialty_code is empty");
+
+    const applied = await call("POST", "/v1/admin/specialties/import", { body: { csv, reason: IMPORT_REASON, dryRun: false }, sub: KEEPER });
+    expect(applied.status, JSON.stringify(applied.body)).toBe(201);
+    expect(applied.body).toMatchObject({ dryRun: false, rows: 10, filed: 2, changed: 1, unchanged: 0, refused: 7, sha256: dry.body.sha256 });
+    expect(applied.body.importId).toMatch(/^[0-9a-f-]{36}$/);
+
+    // Each filing is the doctor's own, with who did it and why, as from the doctor's page.
+    const heart = (await call("GET", "/v1/doctors/ct_heart")).body.specialty;
+    expect(heart).toMatchObject({ code: "CARDIO", reason: IMPORT_REASON, setBy: "Compliance Officer" });
+    expect((await call("GET", "/v1/doctors/ct_skin")).body.specialty).toMatchObject({ code: "CARDIO" });
+    const logged = await sql<{ erp: string }>(
+      "SELECT row_key->>'erp_contact_id' AS erp FROM crm.config_change WHERE table_name = 'contact_specialty' AND reason = $1 ORDER BY 1",
+      [IMPORT_REASON],
+    );
+    expect(logged.map((l) => l.erp)).toEqual(["ct_heart", "ct_none", "ct_skin"]);
+
+    // The import is recorded with its counts and the file's digest, and cannot be changed.
+    const record = await sql<{ sha256: string; row_count: number; filed: number; changed: number; refused: number }>(
+      "SELECT sha256, row_count, filed, changed, refused FROM crm.contact_specialty_import",
+    );
+    expect(record).toEqual([{ sha256: dry.body.sha256, row_count: 10, filed: 2, changed: 1, refused: 7 }]);
+    await expect(sql("UPDATE crm.contact_specialty_import SET refused = 0, filed = 9")).rejects.toThrow(/contact-specialty-import-fixed/);
+    const list = await call("GET", "/v1/admin/specialties/imports", { sub: KEEPER });
+    expect(list.status).toBe(200);
+    expect(list.body.data).toEqual([expect.objectContaining({ importedBy: "Compliance Officer", reason: IMPORT_REASON, filed: 2, refused: 7 })]);
+    expect((await call("GET", "/v1/admin/specialties/imports")).status).toBe(403);
+    expect(await sql("SELECT 1 FROM crm.contact_specialty_import", [], OTHER)).toEqual([]);
+
+    // The same file again changes nothing that is already as it says.
+    const again = await call("POST", "/v1/admin/specialties/import", { body: { csv, reason: IMPORT_REASON, dryRun: true }, sub: ADMIN });
+    expect(again.body).toMatchObject({ filed: 0, changed: 0, unchanged: 3, refused: 7 });
   });
 });

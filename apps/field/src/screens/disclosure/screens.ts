@@ -114,6 +114,32 @@ export interface Disclosure {
   readonly linesOtherCountries: number;
   readonly issues: readonly Issue[];
   readonly methodology: readonly string[];
+  /**
+   * Every transfer converted through other currencies, with the rates it was built from
+   * (docs/ADR-0026). Absent from an export prepared before the CRM kept it.
+   */
+  readonly conversions?: readonly ConvertedTransfer[];
+}
+interface ConversionLeg {
+  readonly from: string;
+  readonly to: string;
+  readonly rate: string;
+  readonly inverse: boolean;
+  readonly source: "erp" | "company";
+  readonly rateOn: string;
+}
+export interface ConvertedTransfer {
+  readonly source: "marketing" | "expense";
+  readonly id: string;
+  readonly on: string;
+  readonly use: "disclosed" | "excluded";
+  readonly amount: string;
+  readonly currency: string;
+  readonly converted: string;
+  readonly rate: string;
+  readonly rateOn: string;
+  readonly via: string;
+  readonly legs: readonly ConversionLeg[];
 }
 export interface ExportRow {
   readonly id: string;
@@ -461,6 +487,31 @@ export async function loadExport(id: string): Promise<void> {
   render();
 }
 
+/** One converted transfer and the legs it was converted through, each leg's figure as stored. */
+function renderConversion(c: ConvertedTransfer, currency: string): string {
+  const legs = c.legs
+    .map((l) =>
+      th("conversionLeg", {
+        from: l.from,
+        to: l.to,
+        rate: l.rate,
+        date: formatDate(l.rateOn),
+        source: t(l.inverse ? `conversion_leg_inverse_${l.source}` : `conversion_leg_${l.source}`),
+      }),
+    )
+    .join(" × ");
+  return listItem({
+    name: th("conversionLine", {
+      source: t(`conversion_source_${c.source}`),
+      date: formatDate(c.on),
+      amount: `${c.amount} ${c.currency}`,
+      converted: `${c.converted} ${currency}`,
+      use: t(`conversion_use_${c.use}`),
+    }),
+    meta: [`${th("conversionRate", { rate: c.rate, date: formatDate(c.rateOn), via: c.via.split(",").join(", ") })} ${legs}`],
+  });
+}
+
 function renderRow(r: IndividualRow): string {
   return listItem({
     name: th("rowLine", { name: r.fullName, kind: kindLabel(r.recipientKind), total: r.total }),
@@ -494,6 +545,14 @@ export function renderExport(): string {
           }`,
         })}
         ${section({ heading: th("issuesHeading", { count: c.issues.length }), body: c.issues.length === 0 ? notice("good", th("noIssues")) : list(c.issues.map(renderIssue)) })}
+        ${
+          c.conversions === undefined || c.conversions.length === 0
+            ? ""
+            : section({
+                heading: th("conversionsHeading", { count: c.conversions.length }),
+                body: `${notice("note", th("conversionsIntro"))}<details class="disclose"><summary>${th("conversionsShow")}</summary>${list(c.conversions.map((x) => renderConversion(x, c.currency)))}</details>`,
+              })
+        }
         ${section({ heading: th("noteHeading"), body: c.methodology.map((p) => `<p dir="ltr">${escapeHtml(p)}</p>`).join("") })}`;
   const files = section({
     heading: th("downloadsHeading"),

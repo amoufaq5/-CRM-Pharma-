@@ -71,6 +71,38 @@ export interface RateLeg {
 
 export type RateSource = "same" | "erp" | "company" | "triangulated";
 
+/**
+ * The part of a total converted through other currencies, grouped by conversion (docs/ADR-0026).
+ * Null — or absent, from an older server — when nothing in the total was.
+ */
+export interface TriangulatedShare {
+  readonly lines: number;
+  readonly converted: string;
+  readonly conversions: readonly {
+    readonly currency: string;
+    readonly rate: string;
+    readonly rateOn: string;
+    readonly via: string;
+    readonly legs: readonly RateLeg[];
+    readonly lines: number;
+    readonly amount: string;
+    readonly converted: string;
+  }[];
+}
+
+/** `GET /v1/marketing/requests/:id/cap`: where a request leaves its doctor against the annual cap. */
+export interface CapStanding {
+  readonly year: number;
+  readonly cap: string;
+  readonly currency: string;
+  readonly total: string | null;
+  readonly over: boolean;
+  readonly unconvertible: readonly string[];
+  readonly lines: number;
+  readonly includesThisRequest: boolean;
+  readonly triangulated: TriangulatedShare | null;
+}
+
 export interface ThresholdQuote {
   readonly estimate: string;
   readonly rate: string;

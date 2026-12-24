@@ -203,6 +203,44 @@ describe("buildDisclosure", () => {
     expect(r.linesIncluded).toBe(1);
     expect(r.linesOtherCountries).toBe(1);
   });
+
+  it("keeps every transfer converted through other currencies with its rates, and says so in the note (docs/ADR-0026)", () => {
+    const legs = [
+      { from: "OMR", to: "EUR", rate: "2.4000000000", inverse: false, source: "company" as const, rateOn: "2026-02-01" },
+      { from: "EUR", to: "USD", rate: "1.0800000000", inverse: false, source: "erp" as const, rateOn: "2026-02-01" },
+      { from: "USD", to: "AED", rate: "3.6725000000", inverse: false, source: "company" as const, rateOn: "2026-02-01" },
+    ];
+    const triangulated = { rate: "9.5191200000", rateOn: "2026-02-01", via: "EUR,USD", legs };
+    const plain = buildDisclosure(base({ details, lines: [mkt("m1")] }));
+    expect(plain.conversions).toEqual([]);
+    expect(plain.methodology.join(" ")).not.toContain("converted through");
+
+    const r = buildDisclosure(
+      base({
+        details,
+        lines: [
+          // 10 OMR at 9.51912 = 95.19 AED, disclosed.
+          mkt("m1", { amount: "10.00", currency: "OMR", converted: "95.19", triangulated }),
+          // A meal converted the same way: excluded, and still kept.
+          exp("e1", { expenseTreatment: "excluded_meal", amount: "5.00", currency: "OMR", converted: "47.60", triangulated }),
+          // Another country's transfer is that country's disclosure's, not this one's.
+          mkt("m2", { hcpCountry: "SA", amount: "1.00", currency: "OMR", converted: "9.52", triangulated }),
+          // A direct conversion carries no basis to keep.
+          mkt("m3", { amount: "10.00", currency: "USD", converted: "36.73" }),
+        ],
+      }),
+    );
+    expect(r.conversions).toEqual([
+      { source: "marketing", id: "m1", on: "2026-03-01", use: "disclosed", amount: "10.00", currency: "OMR", converted: "95.19", rate: "9.5191200000", rateOn: "2026-02-01", via: "EUR,USD", legs },
+      { source: "expense", id: "e1", on: "2026-04-01", use: "excluded", amount: "5.00", currency: "OMR", converted: "47.60", rate: "9.5191200000", rateOn: "2026-02-01", via: "EUR,USD", legs },
+    ]);
+    const note = r.methodology.join(" ");
+    expect(note).toContain("converted through one or two other currencies");
+    expect(note).toContain("1 disclosed transfer(s) and 1 excluded transfer(s)");
+    expect(note).toContain("OMR via EUR and USD");
+    // The note is part of the file, so the file says it too.
+    expect(disclosureCsv(r)).toContain("OMR via EUR and USD");
+  });
 });
 
 describe("disclosureCsv", () => {
