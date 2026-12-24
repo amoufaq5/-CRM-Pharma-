@@ -103,4 +103,25 @@ export const en = {
   specialtyAdded: "Specialty added.",
   specialtyStarterLoaded: "The standard list was loaded; specialties the company already had were left as they were.",
   specialtyChanged: "Saved.",
+
+  // ---- filing doctors from a file (docs/ADR-0026)
+  specialtyImportHeading: "Record specialties from a file",
+  specialtyImportNote:
+    "A CSV file with the columns erp_contact_id and specialty_code, one doctor per line. Check the file first: nothing is saved, and every line says what it would do. Importing saves the lines that can be saved and lists the ones refused; each is recorded with who imported it and the reason you give.",
+  chooseFile: "File",
+  specialtyImportFile: "File: {name}",
+  specialtyImportReasonPlaceholder: "At least 10 characters, e.g. specialties from the medical affairs master list",
+  specialtyImportCheck: "Check the file",
+  specialtyImportApply: "Import",
+  specialtyImportWould:
+    "Checked, nothing saved: of {rows} line(s), {filed} would be recorded, {changed} changed, {unchanged} already as the file says, and {refused} refused.",
+  specialtyImportDid: "Imported: of {rows} line(s), {filed} recorded, {changed} changed, {unchanged} already as the file said, and {refused} refused.",
+  specialtyImportLine: "Line {line}: {contact} → {code}",
+  specialtyImportRefusedBecause: "Refused: {reason}",
+  specialtyImportChangedFrom: "Changes the specialty from {from}",
+  specialtyImportMore: "{count} more line(s) are not shown.",
+  specialtyImportHistory: "Recent imports",
+  specialtyImportRecord: "{when}, by {by}: {filed} recorded, {changed} changed, {refused} refused",
+  specialtyImportNoFile: "Choose a file first.",
+  specialtyImportDone: "Imported.",
 } satisfies Catalog;

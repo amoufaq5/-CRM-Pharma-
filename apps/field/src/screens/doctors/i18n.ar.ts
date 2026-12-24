@@ -107,4 +107,25 @@ export const ar: TranslationOf<typeof en> = {
   specialtyAdded: "أُضيف التخصص.",
   specialtyStarterLoaded: "حُمّلت القائمة القياسية؛ وبقيت التخصصات الموجودة لدى الشركة كما هي.",
   specialtyChanged: "حُفظ.",
+
+  // ---- تسجيل التخصصات من ملف (docs/ADR-0026)
+  specialtyImportHeading: "تسجيل التخصصات من ملف",
+  specialtyImportNote:
+    "ملف CSV فيه العمودان erp_contact_id وspecialty_code، طبيب واحد في كل سطر. افحص الملف أولًا: لا يُحفظ شيء، ويبيّن كل سطر ما سيحدث له. عند الاستيراد تُحفظ الأسطر التي يمكن حفظها وتُذكر الأسطر المرفوضة، ويُسجَّل كل منها مع من استورده والسبب الذي تذكره.",
+  chooseFile: "الملف",
+  specialtyImportFile: "الملف: {name}",
+  specialtyImportReasonPlaceholder: "10 أحرف على الأقل، مثل: التخصصات من القائمة الرئيسية للشؤون الطبية",
+  specialtyImportCheck: "افحص الملف",
+  specialtyImportApply: "استيراد",
+  specialtyImportWould:
+    "فُحص الملف دون حفظ شيء: من أصل {rows} سطرًا، سيُسجَّل {filed}، ويُغيَّر {changed}، و{unchanged} مطابق للملف من قبل، ويُرفض {refused}.",
+  specialtyImportDid: "تم الاستيراد: من أصل {rows} سطرًا، سُجّل {filed}، وغُيّر {changed}، و{unchanged} كان مطابقًا للملف، ورُفض {refused}.",
+  specialtyImportLine: "السطر {line}: {contact} ← {code}",
+  specialtyImportRefusedBecause: "مرفوض: {reason}",
+  specialtyImportChangedFrom: "يغيّر التخصص من {from}",
+  specialtyImportMore: "لم يُعرض {count} سطرًا آخر.",
+  specialtyImportHistory: "آخر عمليات الاستيراد",
+  specialtyImportRecord: "{when}، بواسطة {by}: سُجّل {filed}، وغُيّر {changed}، ورُفض {refused}",
+  specialtyImportNoFile: "اختر ملفًا أولًا.",
+  specialtyImportDone: "تم الاستيراد.",
 };

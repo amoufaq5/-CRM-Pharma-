@@ -7,6 +7,7 @@ import { locale } from "../../i18n/index.js";
 import { App, Browser, PushNotifications, isNative, nativePlatform } from "../../native/bridge.js";
 import { callbackFromUrl, localStorageAuth } from "../../native/oidc.js";
 import { installationId, registrationPath, routeForPush } from "../../native/push.js";
+import { forgetPlaceCaches } from "../../app/device-caches.js";
 import { clearSession } from "../../session-store.js";
 import { render } from "../../shell/render.js";
 import { say } from "../../ui/toast.js";
@@ -169,6 +170,8 @@ export async function signOut(): Promise<void> {
     reached = result !== null && result.kind === "ok";
   }
   clearSession();
+  // The places this rep's territory had, kept for offline, go with the session (docs/ADR-0026).
+  forgetPlaceCaches();
   state.session = null;
   state.phase = "login";
   device.pushAttemptedFor = null;

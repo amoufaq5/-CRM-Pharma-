@@ -35,6 +35,10 @@ export function captureFormDraft(): void {
     const values: Record<string, string> = {};
     for (const el of form.querySelectorAll("input[name], select[name], textarea[name]")) {
       if (el instanceof HTMLInputElement) {
+        // A file input is not kept: the browser lets a script set its value to "" and nothing
+        // else, so restoring the "C:\fakepath\…" it reports threw, and the screen that holds
+        // the file's text (an import) keeps the file itself (docs/ADR-0026).
+        if (el.type === "file") continue;
         values[el.name] = el.type === "checkbox" ? (el.checked ? "1" : "") : el.value;
       } else if (el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
         values[el.name] = el.value;
@@ -64,6 +68,7 @@ export function restoreFormDraft(): void {
     for (const [name, value] of Object.entries(values)) {
       const el = form.querySelector(`[name="${CSS.escape(name)}"]`);
       if (el instanceof HTMLInputElement) {
+        if (el.type === "file") continue;
         if (el.type === "checkbox") el.checked = value === "1";
         else el.value = value;
       } else if (el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {

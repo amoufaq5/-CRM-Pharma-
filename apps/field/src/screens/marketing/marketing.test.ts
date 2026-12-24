@@ -254,7 +254,7 @@ describe("the marketing screens", () => {
     ];
     const r = { ...REQUEST, threshold: { estimate: "162.00", rate: "3.2400000000", rateOn: "2026-11-01", source: "triangulated", plannedInFuture: false, nearestEarlier: true, basis: legs } };
     const line = thresholdLine(r as never);
-    expect(line).toContain("converted through a third currency");
+    expect(line).toContain("converted through other currencies");
     expect(line).toContain("<bdi>KWD</bdi>→<bdi>EUR</bdi> 3.0000000000");
     expect(line).toContain("the inverse of the company&#39;s rate");
     const budget = budgetInReportingCurrency({
@@ -265,7 +265,7 @@ describe("the marketing screens", () => {
     }).join(" ");
     expect(budget).toContain("Through");
     setLocale("ar");
-    expect(thresholdLine(r as never)).toContain("محوَّل عبر عملة ثالثة");
+    expect(thresholdLine(r as never)).toContain("محوَّل عبر عملات أخرى");
   });
 
   it("defaults the report to this quarter, and draws rows and definitions", async () => {

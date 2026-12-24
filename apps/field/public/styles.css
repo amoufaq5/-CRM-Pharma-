@@ -216,6 +216,7 @@ span.chip.warn { color: var(--warn); border-color: var(--warn); }
 span.chip.error { color: var(--bad); border-color: var(--bad); }
 details.disclose { background: var(--panel); border: 1px solid var(--line); border-radius: .6rem; padding-inline: .85rem; }
 details.disclose > summary { min-block-size: var(--touch); display: flex; align-items: center; cursor: pointer; }
+details.disclose ul.basis { padding-inline-start: 1.2rem; margin-block: .25rem .75rem; }
 /* ---- expenses ------------------------------------------------------------
    A claim's state is a short coloured phrase beside its amount; its tone (`error`, `good`,
    `warn`, `note`) is the same word as the text colours above, so the badge only adds a frame. */

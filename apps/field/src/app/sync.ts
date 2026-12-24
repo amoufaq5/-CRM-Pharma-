@@ -25,6 +25,7 @@ import {
 
 import type { Session } from "../auth.js";
 import { clearSession, writeSession } from "../session-store.js";
+import { claimPlaceCaches } from "./device-caches.js";
 import { render } from "../shell/render.js";
 import { t } from "./i18n.js";
 import { noteBillingHold } from "./billing-hold.js";
@@ -390,6 +391,8 @@ export async function refreshReference(): Promise<void> {
       : null;
 
   state.me = me.data;
+  // The places caches are this rep's from now on; somebody else's are cleared (docs/ADR-0026).
+  claimPlaceCaches(me.data.repProfileId);
   // Stamp the session with the rep it turned out to be, so a later cold start can tell
   // whether the cache on this device belongs to whoever is signed in now.
   if (state.session !== null && state.session.repProfileId !== me.data.repProfileId) {
@@ -478,6 +481,8 @@ export function adoptSession(session: Session): void {
     state.cachedAt = null;
   }
   writeSession(session);
+  // Known now when the sign-in said who this is; otherwise `/v1/me` claims them (docs/ADR-0026).
+  claimPlaceCaches(session.repProfileId);
   state.session = session;
   state.phase = "ready";
   state.message = null;

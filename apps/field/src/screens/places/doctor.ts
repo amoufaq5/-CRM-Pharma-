@@ -231,6 +231,13 @@ function renderOfflineDoctor(accountId: string, now: number, contactId: string |
   )}${doctor.nearby !== null ? renderNearby(now) : ""}`;
 }
 
+/** A link moved away from a refused duplicate says so once it has landed (docs/ADR-0026). */
+export function redirectLine(l: Link): string[] {
+  const r = l.redirectedFrom;
+  if (r === undefined || r === null) return [];
+  return [th("linkRedirected", { name: r.pharmacyName, reason: r.reason })];
+}
+
 function renderLinks(): string {
   const items = doctor.links.map((l) =>
     listItem({
@@ -239,6 +246,7 @@ function renderLinks(): string {
         th("linkLine", { from: formatDate(l.validFrom) }),
         ...(l.sharePct !== null ? [th("sharePct", { share: formatNumber(l.sharePct) })] : []),
         ...(l.note !== null ? [`<bdi>${escapeHtml(l.note)}</bdi>`] : []),
+        ...redirectLine(l),
       ],
       actions: actions(button({ label: th("endLink"), variant: "secondary", data: { placesEndLink: l.id }, disabled: !state.online })),
     }),
@@ -248,7 +256,10 @@ function renderLinks(): string {
       ? ""
       : `<h3>${th("historyHeading")}</h3>${list(
           doctor.history.map((l) =>
-            listItem({ name: escapeHtml(l.pharmacy.name), meta: th("linkEnded", { from: formatDate(l.validFrom), to: formatDate(l.validTo ?? l.validFrom) }) }),
+            listItem({
+              name: escapeHtml(l.pharmacy.name),
+              meta: [th("linkEnded", { from: formatDate(l.validFrom), to: formatDate(l.validTo ?? l.validFrom) }), ...redirectLine(l)],
+            }),
           ),
         )}`;
   return section({

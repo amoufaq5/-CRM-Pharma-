@@ -3,6 +3,7 @@ import { raiseNotification } from "@crm/notify";
 
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import type { Principal } from "../principal.js";
+import { triangulatedShare, type TriangulatedShare } from "./conversion-basis.js";
 
 /**
  * Marketing requests, the company's marketing configuration, and adoption stages (migrations
@@ -1043,44 +1044,140 @@ export async function checkBudgets(tx: PoolClient, requestId: string, opts: { re
  * the EFPIA code and are left out.
  */
 export async function checkHcpCap(tx: PoolClient, requestId: string): Promise<void> {
+  const standing = await hcpCapStanding(tx, requestId);
+  if (standing === null) return;
+  if (standing.unconvertible.length > 0) {
+    throw new ApiError(
+      "conflict",
+      `this doctor's annual cap is kept in ${standing.currency}, and there is no exchange rate from ${standing.unconvertible.join(", ")} for the dates involved; an administrator enters it under Marketing settings`,
+    );
+  }
+  if (standing.over) {
+    // The triangulated part is named in the sentence, so the figure is never read as quoted when it
+    // was built from other rates; the legs are on the request's cap standing (ADR-0026).
+    const through =
+      standing.triangulated === null
+        ? ""
+        : ` (${standing.triangulated.converted} ${standing.currency} of that was converted through other currencies: ${standing.triangulated.conversions
+            .map((c) => `${c.currency} via ${c.via.replaceAll(",", " and ")} at ${c.rate} of ${c.rateOn}`)
+            .join("; ")})`;
+    throw new ApiError(
+      "conflict",
+      `this would take the value transferred to the doctor in ${standing.year} to ${standing.total} ${standing.currency}, above the company's annual cap of ${standing.cap}${through}`,
+    );
+  }
+}
+
+/**
+ * Where a request leaves its doctor against the annual cap (ADR-0015 §3), with the basis of every
+ * conversion in the total (docs/ADR-0026): what `checkHcpCap` decides on, readable on demand from
+ * the request's page. Null when the company has no cap or no reporting currency.
+ *
+ * The year is the calendar year of `planned_on`. What counts: every committed request for the doctor
+ * that year, at its actual cost once recorded and its estimate until then, plus the expense claims
+ * that name the doctor in a reportable state that year and are not the evidence of a request
+ * (counting those would count one payment twice). The request itself counts when it is committed or
+ * being decided; `includesThisRequest` says whether it did.
+ */
+export interface HcpCapStanding {
+  readonly year: number;
+  readonly cap: string;
+  readonly currency: string;
+  /** The total the cap is compared with, to the cent; null when part of it has no rate. */
+  readonly total: string | null;
+  readonly over: boolean;
+  readonly unconvertible: readonly string[];
+  readonly lines: number;
+  readonly includesThisRequest: boolean;
+  /** The part of the total converted through another currency, and through which rates. */
+  readonly triangulated: TriangulatedShare | null;
+}
+
+export async function hcpCapStanding(tx: PoolClient, requestId: string): Promise<HcpCapStanding | null> {
   const policy = await getPolicy(tx);
-  if (policy.hcpAnnualCap === null || policy.reportingCurrency === null) return;
-  const { rows } = await tx.query<{ total: string | null; unconvertible: string[] | null; year: number }>(
+  if (policy.hcpAnnualCap === null || policy.reportingCurrency === null) return null;
+  const { rows } = await tx.query<{
+    id: string;
+    year: number;
+    currency: string;
+    amount: string;
+    value: string | null;
+    rate: string | null;
+    rate_on: string | null;
+    rate_source: RateSource | null;
+    rate_via: string | null;
+    rate_legs: RateLeg[] | null;
+    total: string | null;
+  }>(
+    // One row per counted line with its own conversion, so the total's basis can be shown; each
+    // line's value is shown to the cent, while the total is the unrounded values summed and
+    // rounded once, as the check always compared it. A request's value uses its actual cost and
+    // currency on its actual date once recorded, and its estimate on its planned date until then
+    // (`crm.marketing_request_value`'s rule).
     `WITH me AS (SELECT * FROM crm.marketing_request WHERE id = $1),
           yr AS (SELECT make_date(extract(year FROM me.planned_on)::int, 1, 1) AS d0,
                         make_date(extract(year FROM me.planned_on)::int, 12, 31) AS d1,
                         extract(year FROM me.planned_on)::int AS y FROM me),
-          vals AS (
-            SELECT crm.marketing_request_value(r, $2) AS value, COALESCE(r.actual_currency, r.currency)::text AS ccy
+          src AS (
+            SELECT r.id::text AS id, COALESCE(r.actual_currency, r.currency)::text AS ccy,
+                   COALESCE(r.actual_cost, r.estimated_cost) AS amount,
+                   CASE WHEN r.actual_cost IS NOT NULL THEN r.actual_on ELSE r.planned_on END AS on_date
               FROM crm.marketing_request r, me, yr
              WHERE r.erp_contact_id = me.erp_contact_id AND r.state = ANY ($3::text[])
                AND r.planned_on BETWEEN yr.d0 AND yr.d1
             UNION ALL
-            SELECT c.amount * crm.marketing_fx(c.currency, $2, c.incurred_on), c.currency::text
+            SELECT c.id::text, c.currency::text, c.amount, c.incurred_on
               FROM crm.expense_claim c, me, yr
              WHERE c.erp_contact_id = me.erp_contact_id AND c.state = ANY ($4::text[])
                AND c.incurred_on BETWEEN yr.d0 AND yr.d1
                AND NOT EXISTS (SELECT 1 FROM crm.marketing_request x WHERE x.expense_claim_id = c.id))
-     SELECT sum(value)::numeric(14,2)::text AS total,
-            array_agg(DISTINCT ccy) FILTER (WHERE value IS NULL) AS unconvertible,
-            (SELECT y FROM yr) AS year
-       FROM vals`,
+     SELECT s.id, (SELECT y FROM yr) AS year, s.ccy AS currency, s.amount::numeric(14,2)::text AS amount,
+            (s.amount * fx.rate)::numeric(14,2)::text AS value,
+            fx.rate::text AS rate, fx.rate_on::text AS rate_on, fx.source AS rate_source, fx.via AS rate_via, fx.legs AS rate_legs,
+            -- The total exactly as the check always summed it: unrounded values, rounded once.
+            (sum(s.amount * fx.rate) OVER ())::numeric(14,2)::text AS total
+       FROM src s
+       LEFT JOIN LATERAL crm.fx_quote(s.ccy, $2, s.on_date) fx ON true`,
     [requestId, policy.reportingCurrency, COMMITTED_STATES, REPORTABLE_CLAIM_STATES],
   );
-  const r = rows[0]!;
-  if (r.unconvertible !== null && r.unconvertible.length > 0) {
-    throw new ApiError(
-      "conflict",
-      `this doctor's annual cap is kept in ${policy.reportingCurrency}, and there is no exchange rate from ${r.unconvertible.join(", ")} for the dates involved; an administrator enters it under Marketing settings`,
-    );
-  }
-  if (Number(r.total ?? 0) > Number(policy.hcpAnnualCap)) {
-    throw new ApiError(
-      "conflict",
-      `this would take the value transferred to the doctor in ${r.year} to ${r.total} ${policy.reportingCurrency}, above the company's annual cap of ${policy.hcpAnnualCap}`,
-    );
-  }
+  const year =
+    rows[0]?.year ??
+    (await tx.query<{ y: number }>("SELECT extract(year FROM planned_on)::int AS y FROM crm.marketing_request WHERE id = $1", [requestId]))
+      .rows[0]?.y;
+  if (year === undefined) throw notFound(`no marketing request ${requestId}`);
+  const unconvertible = [...new Set(rows.filter((r) => r.value === null).map((r) => r.currency))].sort();
+  const summed = rows[0]?.total ?? "0.00";
+  const total = unconvertible.length > 0 ? null : summed;
+  return {
+    year,
+    cap: policy.hcpAnnualCap,
+    currency: policy.reportingCurrency,
+    total,
+    over: total !== null && toCents(total) > toCents(policy.hcpAnnualCap),
+    unconvertible,
+    lines: rows.length,
+    includesThisRequest: rows.some((r) => r.id === requestId),
+    triangulated: triangulatedShare(
+      rows.map((r) => ({
+        currency: r.currency,
+        amount: r.amount,
+        converted: r.value,
+        rateSource: r.rate_source,
+        rate: r.rate,
+        rateOn: r.rate_on,
+        via: r.rate_via,
+        legs: r.rate_legs,
+      })),
+    ),
+  };
 }
+
+const toCents = (v: string): bigint => {
+  const neg = v.startsWith("-");
+  const [w = "0", f = ""] = (neg ? v.slice(1) : v).split(".");
+  const c = BigInt(w) * 100n + BigInt((f + "00").slice(0, 2));
+  return neg ? -c : c;
+};
 
 /**
  * Tells whoever can decide the request's pending step that it is waiting for them.

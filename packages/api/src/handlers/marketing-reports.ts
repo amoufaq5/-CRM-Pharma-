@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 
+import { triangulatedShare, type TriangulatedShare } from "./conversion-basis.js";
 import { REPORTABLE_CLAIM_STATES, type RateLeg, type RateSource } from "./marketing.js";
 
 /**
@@ -56,11 +57,15 @@ export interface SpendLine {
   readonly costBasis: SampleCostBasis | null;
   /**
    * Where `converted`'s rate came from (0191, 0231), null when unconverted or uncosted. For a
-   * `triangulated` line, `rateVia` names the third currency and `rateLegs` both legs.
+   * `triangulated` line, `rateVia` names the currency or currencies converted through (comma
+   * separated) and `rateLegs` every leg, two or three (ADR-0026).
    */
   readonly rateSource: RateSource | null;
   readonly rateVia: string | null;
   readonly rateLegs: readonly RateLeg[] | null;
+  /** The rate `converted` was computed at and the date it was quoted for; null when unconverted. */
+  readonly rate: string | null;
+  readonly rateOn: string | null;
 }
 
 export type SampleCostBasis = "at_disbursement" | "current";
@@ -92,13 +97,16 @@ export async function spendLines(tx: PoolClient, q: SpendQuery): Promise<readonl
     rate_source: RateSource | null;
     rate_via: string | null;
     rate_legs: RateLeg[] | null;
+    rate: string | null;
+    rate_on: string | null;
   }>(
     // Each line's rate is asked once, in the outer query, so its basis travels with it: a line
     // converted through a third currency says so and names both legs (0231, docs/ADR-0023).
     `SELECT x.source, x.id, x.rep_profile_id, x.erp_contact_id, x.erp_item_id, x.on_date::text AS on_date,
             x.amount, x.currency, (x.exact * fx.rate)::numeric(14,2)::text AS converted,
             x.quantity, x.label, x.cost_basis,
-            fx.source AS rate_source, fx.via AS rate_via, fx.legs AS rate_legs
+            fx.source AS rate_source, fx.via AS rate_via, fx.legs AS rate_legs,
+            fx.rate::text AS rate, fx.rate_on::text AS rate_on
        FROM (
      SELECT 'sample' AS source, st.id::text AS id, st.rep_profile_id, st.erp_contact_id::text AS erp_contact_id,
             l.erp_item_id::text AS erp_item_id,
@@ -161,7 +169,25 @@ export async function spendLines(tx: PoolClient, q: SpendQuery): Promise<readonl
     rateSource: r.amount === null ? null : r.rate_source,
     rateVia: r.rate_via,
     rateLegs: r.rate_legs,
+    rate: r.amount === null ? null : r.rate,
+    rateOn: r.amount === null ? null : r.rate_on,
   }));
+}
+
+/** The triangulated part of a set of spend lines (docs/ADR-0026). Lines with no conversion are skipped. */
+export function spendTriangulated(lines: readonly SpendLine[]): TriangulatedShare | null {
+  return triangulatedShare(
+    lines.map((l) => ({
+      currency: l.currency,
+      amount: l.amount,
+      converted: l.converted,
+      rateSource: l.rateSource,
+      rate: l.rate,
+      rateOn: l.rateOn,
+      via: l.rateVia,
+      legs: l.rateLegs,
+    })),
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -258,8 +284,18 @@ export interface CostCard {
     readonly marketing: string;
     readonly total: string;
   };
-  /** Approved requests not yet spent, at their estimates, converted — beside the total, never in it. */
-  readonly committed: { readonly requests: number; readonly estimate: string; readonly unconverted: readonly { currency: string; amount: string }[] };
+  /**
+   * Approved requests not yet spent, at their estimates, converted — beside the total, never in it.
+   * `triangulated` is the part of the estimate converted through another currency (ADR-0026).
+   */
+  readonly committed: {
+    readonly requests: number;
+    readonly estimate: string;
+    readonly unconverted: readonly { currency: string; amount: string }[];
+    readonly triangulated: TriangulatedShare | null;
+  };
+  /** The part of `totals.total` converted through another currency, and through which rates (ADR-0026). */
+  readonly triangulated: TriangulatedShare | null;
   readonly unconverted: readonly { readonly source: string; readonly currency: string; readonly amount: string }[];
   readonly uncosted: { readonly lines: number; readonly quantity: number };
   /**
@@ -289,21 +325,34 @@ export async function costCard(
     contacts: [q.contactId],
   });
   const t = tally(lines);
-  const { rows } = await tx.query<{ n: string; estimate: string | null; unconverted: { currency: string; amount: string }[] | null }>(
-    `WITH c AS (
-       SELECT r.currency::text AS currency, r.estimated_cost,
-              (r.estimated_cost * crm.marketing_fx(r.currency, $1, r.planned_on))::numeric(14,2) AS v
-         FROM crm.marketing_request r
-        WHERE r.state = 'approved' AND r.erp_contact_id = $2
-          AND r.planned_on BETWEEN $3::date AND $4::date
-          AND ($5::uuid[] IS NULL OR r.rep_profile_id = ANY ($5::uuid[])))
-     SELECT count(*)::text AS n, COALESCE(sum(v), 0)::numeric(14,2)::text AS estimate,
-            (SELECT json_agg(json_build_object('currency', currency, 'amount', amount::text))
-               FROM (SELECT currency, sum(estimated_cost)::numeric(14,2) AS amount FROM c WHERE v IS NULL GROUP BY currency) u) AS unconverted
-       FROM c`,
+  // One row per approved request, with its rate's basis, so the estimate's triangulated part can be
+  // shown (ADR-0026); summed here exactly as the database summed it before: per request to the cent.
+  const { rows: pending } = await tx.query<{
+    currency: string;
+    estimated_cost: string;
+    v: string | null;
+    rate: string | null;
+    rate_on: string | null;
+    rate_source: RateSource | null;
+    rate_via: string | null;
+    rate_legs: RateLeg[] | null;
+  }>(
+    `SELECT r.currency::text AS currency, r.estimated_cost::text AS estimated_cost,
+            (r.estimated_cost * fx.rate)::numeric(14,2)::text AS v,
+            fx.rate::text AS rate, fx.rate_on::text AS rate_on, fx.source AS rate_source, fx.via AS rate_via, fx.legs AS rate_legs
+       FROM crm.marketing_request r
+       LEFT JOIN LATERAL crm.fx_quote(r.currency::text, $1, r.planned_on) fx ON true
+      WHERE r.state = 'approved' AND r.erp_contact_id = $2
+        AND r.planned_on BETWEEN $3::date AND $4::date
+        AND ($5::uuid[] IS NULL OR r.rep_profile_id = ANY ($5::uuid[]))`,
     [q.currency, q.contactId, q.from, q.to, q.reps],
   );
-  const committed = rows[0]!;
+  const unconvertedPending = new Map<string, bigint>();
+  let estimate = 0n;
+  for (const r of pending) {
+    if (r.v === null) unconvertedPending.set(r.currency, (unconvertedPending.get(r.currency) ?? 0n) + cents(r.estimated_cost));
+    else estimate += cents(r.v);
+  }
   return {
     erpContactId: q.contactId,
     from: q.from,
@@ -316,7 +365,24 @@ export async function costCard(
       marketing: money(t.bySource.marketing),
       total: money(t.converted),
     },
-    committed: { requests: Number(committed.n), estimate: committed.estimate ?? "0.00", unconverted: committed.unconverted ?? [] },
+    committed: {
+      requests: pending.length,
+      estimate: money(estimate),
+      unconverted: [...unconvertedPending.entries()].map(([currency, amount]) => ({ currency, amount: money(amount) })),
+      triangulated: triangulatedShare(
+        pending.map((r) => ({
+          currency: r.currency,
+          amount: r.estimated_cost,
+          converted: r.v,
+          rateSource: r.rate_source,
+          rate: r.rate,
+          rateOn: r.rate_on,
+          via: r.rate_via,
+          legs: r.rate_legs,
+        })),
+      ),
+    },
+    triangulated: spendTriangulated(lines),
     unconverted: unconvertedList(t),
     uncosted: { lines: t.uncostedLines, quantity: t.uncostedQuantity },
     costedAtCurrentCost: { lines: t.currentCostLines, amount: money(t.currentCostConverted) },
@@ -409,6 +475,8 @@ export interface AcquisitionReport {
   readonly uncosted: { readonly lines: number; readonly quantity: number };
   /** As on the cost card: sample lines with no recorded cost, priced at today's standard cost. */
   readonly costedAtCurrentCost: CurrentCostShare;
+  /** The part of the report's spend converted through another currency, and how (ADR-0026). */
+  readonly triangulated: TriangulatedShare | null;
 }
 
 const pair = (contact: string, item: string): string => `${contact}\u0000${item}`;
@@ -547,9 +615,8 @@ export async function acquisitionReport(
   const convertedNotTargeted = conversions.filter(
     (c) => !targetedAll.has(pair(c.erp_contact_id, c.erp_item_id)) && (q.reps === null || q.reps.includes(c.set_by)),
   ).length;
-  const all = tally(
-    lines.filter((l) => (l.erpItemId === null ? true : targetedAll.has(pair(l.erpContactId, l.erpItemId)))),
-  );
+  const counted = lines.filter((l) => (l.erpItemId === null ? true : targetedAll.has(pair(l.erpContactId, l.erpItemId))));
+  const all = tally(counted);
 
   return {
     from: q.from,
@@ -566,6 +633,7 @@ export async function acquisitionReport(
     unconverted: unconvertedList(all),
     uncosted: { lines: all.uncostedLines, quantity: all.uncostedQuantity },
     costedAtCurrentCost: { lines: all.currentCostLines, amount: money(all.currentCostConverted) },
+    triangulated: spendTriangulated(counted),
   };
 }
 

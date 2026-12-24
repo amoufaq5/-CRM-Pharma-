@@ -79,6 +79,19 @@ export const PlaceLinkBody = z
     /** The day the rep learned it: the link holds from then, not from when it reached the server. */
     validFrom: IsoDate,
     capturedAt: CapturedAt,
+    /**
+     * Set only by the device, when it moved this link away from a pharmacy the server refused as a
+     * duplicate (docs/ADR-0022, ADR-0026): what the link was queued with and the server's reason,
+     * so the server records the move with the link and tells the rep once it lands.
+     */
+    redirectedFrom: z
+      .object({
+        pharmacyId: Uuid,
+        pharmacyName: z.string().trim().min(1).max(200),
+        reason: z.string().trim().min(1).max(1000),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type PlaceLinkBody = z.infer<typeof PlaceLinkBody>;

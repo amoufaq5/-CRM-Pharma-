@@ -4,6 +4,7 @@ import { clearFormDraft } from "../../app/draft.js";
 import { runtime } from "../../app/runtime.js";
 import { state } from "../../app/state.js";
 import { formatDate } from "../../i18n/format.js";
+import { forgetPlaceCaches } from "../../app/device-caches.js";
 import { clearSession } from "../../session-store.js";
 import { render } from "../../shell/render.js";
 import { actions, button, emptyState, errorState, field, list, listItem, loadingState, notice, offlineState, section } from "../../ui/components.js";
@@ -165,6 +166,7 @@ export async function signOut(): Promise<void> {
   security.busy = false;
   security.me = null;
   clearSession();
+  forgetPlaceCaches();
   state.session = null;
   clearFormDraft();
   state.phase = "login";

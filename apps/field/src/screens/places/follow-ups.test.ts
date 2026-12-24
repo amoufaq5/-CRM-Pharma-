@@ -9,7 +9,8 @@ import { state } from "../../app/state.js";
 import { setLocale } from "../../i18n/index.js";
 import type { ApiTransport } from "../../transport.js";
 import { renderCorrections } from "./admin-pharmacy.js";
-import { moveTimes, type Pharmacy } from "./model.js";
+import { redirectLine } from "./doctor.js";
+import { moveTimes, type Link, type Pharmacy } from "./model.js";
 import { cachedPharmacyPage, renderDeviceSection } from "./offline.js";
 import { moveTimesLine } from "./pin.js";
 import { loadPharmacy, renderPharmacy, resetRegisterForTest } from "./register.js";
@@ -165,6 +166,38 @@ describe("a link moved to the pharmacy a duplicate named", () => {
     const html = renderDeviceSection(moved, Date.now());
     expect(html).toContain("so it was linked to that one instead");
     expect(html).toContain("Seif Pharmacy is already in the register 20 m from here");
+  });
+
+  it("carries the refused pharmacy's name and the reason in the link, for the doctor's page (docs/ADR-0026)", () => {
+    let q = enqueuePlacePharmacy([], { kind: "pharmacy", id: PH, name: "Seif Pharmacy", location: { latitude: 30, longitude: 31 }, capturedAt: "2026-12-23T08:15:00Z" }, 1000, { createdBy: ME });
+    q = enqueuePlaceLink(q, { kind: "link", id: "01933f6e-2a8b-7c3d-8e4f-5a6b7c8d9f03", accountId: "acct_1", pharmacyId: PH, validFrom: "2026-12-23", capturedAt: "2026-12-23T08:15:00Z" }, 1001, { createdBy: ME });
+    q = q.map((e) => (e.id === PH ? { ...e, state: "rejected" as const, lastReason: "Seif Pharmacy is already in the register 20 m from here" } : e));
+    const moved = redirectDuplicatePharmacyLinks(q, new Map([[PH, PH2]])).entries.find((e) => e.kind === "place_link");
+    expect(moved?.body).toMatchObject({ pharmacyId: PH2, redirectedFrom: { pharmacyId: PH, pharmacyName: "Seif Pharmacy", reason: "Seif Pharmacy is already in the register 20 m from here" } });
+  });
+
+  it("says on the doctor's page that a link was moved, and says nothing for an ordinary one", () => {
+    const link: Link = {
+      id: "l1",
+      erpAccountId: "acct_1",
+      erpContactId: "c1",
+      accountName: null,
+      pharmacy: { id: PH2, name: "Seif Pharmacy (Heliopolis)", status: "active", city: null },
+      sharePct: null,
+      note: null,
+      validFrom: "2026-12-23",
+      validTo: null,
+      redirectedFrom: { pharmacyId: PH, pharmacyName: "Seif <Pharmacy>", reason: "already in the register 20 m from here" },
+    };
+    const [line] = redirectLine(link);
+    expect(line).toContain("Queued offline with “Seif &lt;Pharmacy&gt;”, which was refused as a duplicate");
+    expect(line).toContain("already in the register 20 m from here");
+    expect(redirectLine({ ...link, redirectedFrom: null })).toEqual([]);
+    const { redirectedFrom: _r, ...old } = link;
+    expect(redirectLine(old)).toEqual([]);
+    setLocale("ar");
+    expect(redirectLine(link)[0]).toContain("Seif &lt;Pharmacy&gt;");
+    setLocale("en");
   });
 });
 

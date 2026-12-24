@@ -18,6 +18,44 @@ export type Specialty = z.infer<typeof Specialty>;
 
 export const SpecialtyList = z.object({ data: z.array(Specialty) });
 
+/** What `POST /v1/admin/specialties/import` answers, dry run or not (docs/ADR-0026). */
+export const SpecialtyImportAnswer = z.object({
+  importId: z.string().nullable(),
+  sha256: z.string(),
+  dryRun: z.boolean(),
+  rows: z.number(),
+  filed: z.number(),
+  changed: z.number(),
+  unchanged: z.number(),
+  refused: z.number(),
+  lines: z.array(
+    z.object({
+      line: z.number(),
+      erpContactId: z.string(),
+      specialtyCode: z.string(),
+      outcome: z.enum(["filed", "changed", "unchanged", "refused"]),
+      previousCode: z.string().nullable(),
+      refusal: z.string().nullable(),
+    }),
+  ),
+});
+export type SpecialtyImportAnswer = z.infer<typeof SpecialtyImportAnswer>;
+
+export const SpecialtyImportRecord = z.object({
+  id: z.string(),
+  importedAt: z.string(),
+  importedBy: z.string(),
+  reason: z.string(),
+  sha256: z.string(),
+  rows: z.number(),
+  filed: z.number(),
+  changed: z.number(),
+  unchanged: z.number(),
+  refused: z.number(),
+});
+export type SpecialtyImportRecord = z.infer<typeof SpecialtyImportRecord>;
+export const SpecialtyImportList = z.object({ data: z.array(SpecialtyImportRecord) });
+
 /** A doctor's filing with who made it and why. */
 export const DoctorSpecialty = Specialty.extend({
   setAt: z.string().nullable(),

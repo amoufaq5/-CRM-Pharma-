@@ -89,6 +89,7 @@ export const en = {
   linksHeading: "Dispensing pharmacies",
   noLinks: "No pharmacies linked yet. Link the ones this doctor's patients use.",
   linkLine: "since {from}",
+  linkRedirected: "Queued offline with “{name}”, which was refused as a duplicate, so it was recorded with this pharmacy: {reason}",
   sharePct: "{share}% of prescriptions",
   endLink: "End",
   linkedSay: "Linked.",

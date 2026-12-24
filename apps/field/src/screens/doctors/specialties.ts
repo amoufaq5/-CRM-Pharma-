@@ -4,8 +4,9 @@ import { render } from "../../shell/render.js";
 import { actions, button, errorState, field, list, listItem, loadingState, notice, offlineState, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
+import { formatDate, formatNumber } from "../../i18n/format.js";
 import { t, th } from "./i18n.js";
-import { Specialty, SpecialtyList } from "./model.js";
+import { Specialty, SpecialtyImportAnswer, SpecialtyImportList, SpecialtyList, type SpecialtyImportRecord } from "./model.js";
 
 /**
  * The company's list of doctor specialties (0226, docs/ADR-0022), under More.
@@ -16,14 +17,32 @@ import { Specialty, SpecialtyList } from "./model.js";
  * deleted, so a doctor filed under it keeps reading.
  */
 
-const view: { loaded: boolean; failure: string | null; data: readonly Specialty[]; busy: boolean } = {
+const view: {
+  loaded: boolean;
+  failure: string | null;
+  data: readonly Specialty[];
+  busy: boolean;
+  /** The file being imported, as text, and what the last check or import of it answered (ADR-0026). */
+  importText: string | null;
+  importFileName: string | null;
+  checked: SpecialtyImportAnswer | null;
+  imported: SpecialtyImportAnswer | null;
+  imports: readonly SpecialtyImportRecord[];
+} = {
   loaded: false,
   failure: null,
   data: [],
   busy: false,
+  importText: null,
+  importFileName: null,
+  checked: null,
+  imported: null,
+  imports: [],
 };
 
 const isAdministrator = (): boolean => state.roles.includes("administrator");
+/** The keepers of the doctor register, who file doctors and so may import filings (ADR-0022, 0026). */
+const isKeeper = (): boolean => state.roles.includes("administrator") || state.roles.includes("compliance");
 
 /** For tests: forget the screen. */
 export function resetSpecialtiesForTest(): void {
@@ -31,6 +50,11 @@ export function resetSpecialtiesForTest(): void {
   view.failure = null;
   view.data = [];
   view.busy = false;
+  view.importText = null;
+  view.importFileName = null;
+  view.checked = null;
+  view.imported = null;
+  view.imports = [];
 }
 
 export async function loadSpecialties(): Promise<void> {
@@ -55,6 +79,11 @@ export async function loadSpecialties(): Promise<void> {
   view.data = parsed.data.data;
   view.failure = null;
   view.loaded = true;
+  if (isKeeper()) {
+    const imports = await transport.request("GET", "/v1/admin/specialties/imports");
+    const list = imports.kind === "ok" ? SpecialtyImportList.safeParse(imports.body) : null;
+    view.imports = list !== null && list.success ? list.data.data : [];
+  }
   render();
 }
 
@@ -86,7 +115,8 @@ export function renderSpecialties(): string {
     heading: th("specialtiesHeading"),
     body: `${notice("note", th("specialtiesNote"))}${items.length === 0 ? notice("note", th("specialtiesEmpty")) : list(items)}`,
   });
-  if (!admin) return listing;
+  const importer = isKeeper() ? renderImport() : "";
+  if (!admin) return `${listing}${importer}`;
   const reason = field(
     th("specialtyReasonLabel"),
     `<input type="text" name="specialty-admin-reason" maxlength="1000" dir="auto" placeholder="${escapeHtml(t("specialtyAdminReasonPlaceholder"))}" />`,
@@ -103,7 +133,129 @@ export function renderSpecialties(): string {
       )}
     </form>`,
   });
-  return `${section({ body: `${notice("note", th("specialtyAdminReasonNote"))}${reason}` })}${add}${listing}`;
+  return `${section({ body: `${notice("note", th("specialtyAdminReasonNote"))}${reason}` })}${add}${listing}${importer}`;
+}
+
+// ---- filing doctors from a file (docs/ADR-0026) -------------------------------------------------
+
+/** One answer's counts, then every line that is not plainly filed: changes and refusals first. */
+export function importAnswerHtml(a: SpecialtyImportAnswer): string {
+  const counts = th(a.dryRun ? "specialtyImportWould" : "specialtyImportDid", {
+    rows: formatNumber(a.rows),
+    filed: formatNumber(a.filed),
+    changed: formatNumber(a.changed),
+    unchanged: formatNumber(a.unchanged),
+    refused: formatNumber(a.refused),
+  });
+  const shown = [...a.lines.filter((l) => l.outcome === "refused"), ...a.lines.filter((l) => l.outcome === "changed")].slice(0, 200);
+  const rows = shown.map((l) =>
+    listItem({
+      name: th("specialtyImportLine", { line: formatNumber(l.line), contact: l.erpContactId, code: l.specialtyCode }),
+      meta:
+        l.outcome === "refused"
+          ? th("specialtyImportRefusedBecause", { reason: l.refusal ?? "" })
+          : th("specialtyImportChangedFrom", { from: l.previousCode ?? "" }),
+      ...(l.outcome === "refused" ? { metaTone: "error" as const } : {}),
+    }),
+  );
+  return `${notice(a.refused > 0 ? "warn" : "good", counts)}${rows.length === 0 ? "" : list(rows)}${
+    shown.length < a.refused + a.changed ? notice("note", th("specialtyImportMore", { count: formatNumber(a.refused + a.changed - shown.length) })) : ""
+  }`;
+}
+
+function renderImport(): string {
+  const checkedThisFile = view.checked !== null && view.importText !== null;
+  const history =
+    view.imports.length === 0
+      ? ""
+      : `<h3>${th("specialtyImportHistory")}</h3>${list(
+          view.imports.slice(0, 10).map((i) =>
+            listItem({
+              name: th("specialtyImportRecord", {
+                when: formatDate(i.importedAt),
+                by: i.importedBy,
+                filed: formatNumber(i.filed),
+                changed: formatNumber(i.changed),
+                refused: formatNumber(i.refused),
+              }),
+              meta: th("specialtyReason", { reason: i.reason }),
+            }),
+          ),
+        )}`;
+  return section({
+    heading: th("specialtyImportHeading"),
+    body: `${notice("note", th("specialtyImportNote"))}<form id="specialty-import-form">
+      ${field(th("chooseFile"), `<input type="file" name="specialty-import-file" accept=".csv,text/csv" />`)}
+      ${view.importFileName !== null ? `<p class="meta">${th("specialtyImportFile", { name: view.importFileName })}</p>` : ""}
+      ${field(
+        th("specialtyReasonLabel"),
+        `<input type="text" name="specialty-import-reason" maxlength="1000" dir="auto" placeholder="${escapeHtml(t("specialtyImportReasonPlaceholder"))}" />`,
+      )}
+      ${actions(
+        button({ id: "specialty-import-check", label: th("specialtyImportCheck"), variant: "secondary", disabled: !state.online || view.busy }),
+        button({ id: "specialty-import-apply", label: th("specialtyImportApply"), disabled: !state.online || view.busy || !checkedThisFile }),
+      )}
+    </form>${view.imported !== null ? importAnswerHtml(view.imported) : view.checked !== null ? importAnswerHtml(view.checked) : ""}${history}`,
+  });
+}
+
+async function readImportFile(root: HTMLElement): Promise<void> {
+  const input = root.querySelector<HTMLInputElement>('input[name="specialty-import-file"]');
+  const file = input?.files?.[0];
+  if (file === undefined) return;
+  view.importText = await file.text();
+  view.importFileName = file.name;
+  // A new file has not been checked: the import button waits for a check of THIS file.
+  view.checked = null;
+  view.imported = null;
+  render();
+}
+
+async function sendImport(root: HTMLElement, dryRun: boolean): Promise<void> {
+  const transport = runtime.transport;
+  if (transport === null || !state.online) {
+    say("warn", t("noNetwork"));
+    render();
+    return;
+  }
+  if (view.importText === null) {
+    say("error", t("specialtyImportNoFile"));
+    render();
+    return;
+  }
+  const reason = (root.querySelector<HTMLInputElement>('input[name="specialty-import-reason"]')?.value ?? "").trim();
+  if (reason.length < 10) {
+    say("error", t("specialtyNeedsReason"));
+    render();
+    return;
+  }
+  view.busy = true;
+  render();
+  const r = await transport.request("POST", "/v1/admin/specialties/import", { csv: view.importText, reason, dryRun });
+  view.busy = false;
+  if (r.kind !== "ok") {
+    say("error", r.kind === "network" ? t("noNetwork") : t("serverSaid", { detail: r.detail ?? String(r.status) }));
+    render();
+    return;
+  }
+  const parsed = SpecialtyImportAnswer.safeParse(r.body);
+  if (!parsed.success) {
+    say("error", t("serverSaid", { detail: parsed.error.issues[0]?.message ?? "" }));
+    render();
+    return;
+  }
+  if (dryRun) {
+    view.checked = parsed.data;
+    view.imported = null;
+    render();
+    return;
+  }
+  view.imported = parsed.data;
+  view.checked = null;
+  view.importText = null;
+  view.importFileName = null;
+  say("good", t("specialtyImportDone"));
+  await loadSpecialties();
 }
 
 function adminReason(root: HTMLElement): string | null {
@@ -138,6 +290,9 @@ async function send(method: string, path: string, body: unknown, done: Parameter
 
 export function wireSpecialties(root: HTMLElement): void {
   root.querySelector("#specialties-retry")?.addEventListener("click", () => void loadSpecialties());
+  root.querySelector('input[name="specialty-import-file"]')?.addEventListener("change", () => void readImportFile(root));
+  root.querySelector("#specialty-import-check")?.addEventListener("click", () => void sendImport(root, true));
+  root.querySelector("#specialty-import-apply")?.addEventListener("click", () => void sendImport(root, false));
   root.querySelector("#specialty-add-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const reason = adminReason(root);

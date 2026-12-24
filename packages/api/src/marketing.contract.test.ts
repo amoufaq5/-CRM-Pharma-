@@ -741,7 +741,7 @@ describe("marketing requests, adoption stages and cost per doctor, through the A
     expect((await call("PUT", "/v1/admin/marketing/policy", { body: { ...policy, functionalCurrency: null } })).body)
       .toMatchObject({ functionalCurrency: null });
 
-    // A pair with no path at all stays unconverted: one hop only, and nothing rates the yen.
+    // A pair with no path at all stays unconverted: nothing rates the yen.
     expect(await sql("SELECT * FROM crm.fx_quote('JPY', 'SAR', '2026-12-05')")).toEqual([]);
 
     // A request in KWD, whose threshold is judged in USD: no KWD→USD rate, so through EUR on 11-01,
@@ -757,6 +757,93 @@ describe("marketing requests, adoption stages and cost per doctor, through the A
       { from: "EUR", to: "USD", rate: "1.0800000000", inverse: false, source: "erp", rateOn: "2026-11-01" },
     ]);
     await expect(sql("UPDATE crm.marketing_request SET threshold_rate_basis = NULL WHERE id = $1", [kwd.body.id])).rejects.toThrow(/marketing-request-frozen/);
+  });
+
+  it("converts through two intermediate currencies when one is not enough, and every total names how (docs/ADR-0026)", async () => {
+    // OMR is rated only into QAR, and QAR only into EUR. The company keeps QAR as its functional
+    // currency, so the candidates for OMR→USD are QAR and EUR: neither alone reaches USD from OMR,
+    // both in turn do, all three legs quoted on 11-01: 9.5 × 0.25 × 1.08 = 2.565.
+    await sql("INSERT INTO crm.currency_snapshot (tenant_id, erp_currency_id, code) VALUES ($1, 'cur_omr', 'OMR'), ($1, 'cur_qar', 'QAR')", [TENANT]);
+    await sql(
+      `INSERT INTO crm.exchange_rate_snapshot (tenant_id, erp_exchange_rate_id, from_currency_id, to_currency_id, rate_type, rate_date, rate, source)
+       VALUES ($1, 'fx_h1', 'cur_omr', 'cur_qar', 'spot', '2026-11-01', 9.5, 'central_bank'),
+              ($1, 'fx_h2', 'cur_qar', 'cur_eur', 'spot', '2026-11-01', 0.25, 'central_bank')`,
+      [TENANT],
+    );
+    expect(await sql("SELECT * FROM crm.fx_quote('OMR', 'USD', '2026-11-20')")).toEqual([]);
+    const policy = {
+      reportingCurrency: "USD",
+      requireManagerApproval: true,
+      requireMarketingApproval: true,
+      marketingApprovalThreshold: "1000.00",
+      requireBudget: false,
+      hcpAnnualCap: "2500.00",
+      reason: WHY,
+    };
+    expect((await call("PUT", "/v1/admin/marketing/policy", { body: { ...policy, functionalCurrency: "QAR" } })).status).toBe(200);
+
+    const [omr] = await sql<{ rate: string; source: string; rate_on: string; via: string; legs: unknown[] }>(
+      "SELECT rate::text, source, rate_on::text, via, legs FROM crm.fx_quote('OMR', 'USD', '2026-11-20')",
+    );
+    expect(omr).toMatchObject({ rate: "2.5650000000", source: "triangulated", rate_on: "2026-11-01", via: "QAR,EUR" });
+    expect(omr!.legs).toMatchObject([
+      { from: "OMR", to: "QAR", rate: "9.5000000000", inverse: false, source: "erp", rateOn: "2026-11-01" },
+      { from: "QAR", to: "EUR", rate: "0.2500000000", inverse: false, source: "erp", rateOn: "2026-11-01" },
+      { from: "EUR", to: "USD", rate: "1.0800000000", inverse: false, source: "erp", rateOn: "2026-11-01" },
+    ]);
+    // One intermediate is still preferred where it reaches: OMR→EUR goes through QAR alone.
+    expect(await sql("SELECT rate::text, via FROM crm.fx_quote('OMR', 'EUR', '2026-11-20')")).toEqual([{ rate: "2.3750000000", via: "QAR" }]);
+    // And a two-hop rate is reversible, through the same currencies the other way.
+    expect(await sql("SELECT via FROM crm.fx_quote('USD', 'OMR', '2026-11-20')")).toEqual([{ via: "EUR,QAR" }]);
+
+    // A request in OMR: the threshold stamp carries all three legs, and the check accepts them.
+    const filed = await call("POST", "/v1/marketing/requests", {
+      sub: REP,
+      body: fileBody({ erpContactId: DOCTOR_2, hcpName: "Dr Two", estimatedCost: "100.00", currency: "OMR", plannedOn: "2026-11-20", requestType: "materials" }),
+    });
+    expect(filed.status, JSON.stringify(filed.body)).toBe(201);
+    expect(filed.body.threshold).toMatchObject({ estimate: "256.50", rate: "2.5650000000", source: "triangulated" });
+    expect(filed.body.threshold.basis).toHaveLength(3);
+    const id = filed.body.id as string;
+
+    // Where it leaves Dr Two against the cap, with the basis of every conversion in the total.
+    const cap = await call("GET", `/v1/marketing/requests/${id}/cap`, { sub: REP });
+    expect(cap.status, JSON.stringify(cap.body)).toBe(200);
+    expect(cap.body.standing).toMatchObject({ year: 2026, cap: "2500.00", currency: "USD", over: false, unconvertible: [], includesThisRequest: true });
+    expect(cap.body.standing.triangulated).toMatchObject({ lines: 2, converted: "418.50" });
+    expect(cap.body.standing.triangulated.conversions).toEqual([
+      expect.objectContaining({ currency: "KWD", via: "EUR", rate: "3.2400000000", amount: "50.00", converted: "162.00", lines: 1 }),
+      expect.objectContaining({ currency: "OMR", via: "QAR,EUR", rate: "2.5650000000", amount: "100.00", converted: "256.50", lines: 1 }),
+    ]);
+    expect(cap.body.standing.triangulated.conversions[1].legs).toHaveLength(3);
+    // The breakdown is for those who may see the request: nobody else learns of it.
+    expect((await call("GET", `/v1/marketing/requests/${id}/cap`, { sub: OUTSIDER })).status).toBe(404);
+    expect((await call("GET", `/v1/marketing/requests/01933f6e-2a8b-7c3d-8e4f-5a6b7c8d9e01/cap`, { sub: REP })).status).toBe(404);
+
+    // Approved and not yet spent: the cost card's pending estimate names its triangulated part.
+    expect((await call("POST", `/v1/marketing/requests/${id}/approve`, { sub: MANAGER, body: {} })).status).toBe(200);
+    const pending = await call("GET", `/v1/hcps/${DOCTOR_2}/cost?from=2026-01-01&to=2026-12-31`, { sub: REP });
+    expect(pending.body.committed).toMatchObject({ requests: 1, estimate: "256.50" });
+    expect(pending.body.committed.triangulated).toMatchObject({ lines: 1, converted: "256.50" });
+    expect(pending.body.committed.triangulated.conversions[0]).toMatchObject({ currency: "OMR", via: "QAR,EUR" });
+
+    // Spent: the card's total and the acquisition report's spend name it, with the rate's legs.
+    expect(
+      (await call("POST", `/v1/marketing/requests/${id}/actual`, { sub: REP, body: { actualCost: "100.00", currency: "OMR", actualOn: "2026-11-21" } })).status,
+    ).toBe(200);
+    const card = await call("GET", `/v1/hcps/${DOCTOR_2}/cost?from=2026-01-01&to=2026-12-31`, { sub: REP });
+    expect(card.body.committed.triangulated).toBeNull();
+    expect(card.body.triangulated.conversions).toEqual([expect.objectContaining({ currency: "OMR", via: "QAR,EUR", converted: "256.50", rateOn: "2026-11-01" })]);
+    const report = await call("GET", "/v1/reports/acquisition?from=2026-10-01&to=2026-12-31", { sub: MANAGER });
+    expect(report.status).toBe(200);
+    expect(report.body.triangulated.conversions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ currency: "OMR", via: "QAR,EUR", converted: "256.50" })]),
+    );
+    // A doctor whose spend was all in direct rates has no breakdown to show.
+    const plain = await call("GET", `/v1/hcps/${DOCTOR}/cost?from=2026-01-01&to=2026-12-31`, { sub: REP });
+    expect(plain.body.triangulated).toBeNull();
+
+    expect((await call("PUT", "/v1/admin/marketing/policy", { body: { ...policy, functionalCurrency: null } })).status).toBe(200);
   });
 
   it("lets an administrator replace the stage list, keeping exactly one converted stage", async () => {

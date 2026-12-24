@@ -7,8 +7,21 @@ import { render } from "../../shell/render.js";
 import { actions, button, errorState, field, list, listItem, loadingState, notice, offlineState, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
-import { call, currentMe, date, knownProducts, loadMe, loadProducts, money, productLabel, stageName, type StageEvent } from "./api.js";
+import {
+  call,
+  currentMe,
+  date,
+  knownProducts,
+  loadMe,
+  loadProducts,
+  money,
+  productLabel,
+  stageName,
+  type StageEvent,
+  type TriangulatedShare,
+} from "./api.js";
 import { t, th } from "./i18n.js";
+import { triangulatedShareHtml } from "./requests.js";
 
 /**
  * Acquisition cost and conversion (docs/ADR-0015 §5), for a manager or for marketing.
@@ -46,6 +59,8 @@ interface Report {
   readonly uncosted: { readonly lines: number; readonly quantity: number };
   /** Sample lines recorded before the CRM kept a disbursement's cost; absent from older servers. */
   readonly costedAtCurrentCost?: { readonly lines: number; readonly amount: string };
+  /** The part of the spend converted through other currencies, and how (ADR-0026); absent from older servers. */
+  readonly triangulated?: TriangulatedShare | null;
 }
 
 /** The definition keys, in the order the help text lists them. */
@@ -186,6 +201,7 @@ export function renderReport(ctx: RouteContext): string {
     r.costedAtCurrentCost !== undefined && r.costedAtCurrentCost.lines > 0
       ? notice("note", th("currentCostLine", { count: r.costedAtCurrentCost.lines, amount: money(r.costedAtCurrentCost.amount, r.currency) }))
       : "",
+    triangulatedShareHtml(r.triangulated, r.currency),
   ].join("");
   parts.push(section({ heading: th("totalsHeading"), body: `${list([rowItem({ ...r.totals, label: t("costTotal") }, r.currency)])}${notes}` }));
   for (const [heading, rows] of [

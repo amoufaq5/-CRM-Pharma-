@@ -356,6 +356,8 @@ describe("the transfers-of-value disclosure, through the API", () => {
     // The meal is excluded and counted; last year's request is not here at all.
     expect(c.exclusions.meals).toEqual({ lines: 1, amount: "120.00" });
     expect(c.linesIncluded).toBe(6);
+    // Every rate here is direct (or the same currency): nothing converted through another to keep.
+    expect(c.conversions).toEqual([]);
     const events = await call("GET", `/v1/disclosure/exports/${draft}`);
     expect(events.body.events.map((e: { kind: string }) => e.kind)).toEqual(["prepared"]);
   });
@@ -516,6 +518,56 @@ describe("the transfers-of-value disclosure, through the API", () => {
     expect(byId.get(final)).toMatchObject({ status: "final", current: false });
     expect(byId.get(prep.body.id)).toMatchObject({ status: "final", current: true });
     expect(byId.get(draft)).toMatchObject({ status: "discarded" });
+  });
+
+  it("keeps the basis of every transfer it converts through other currencies, in the stored export and its note (docs/ADR-0026)", async () => {
+    // A disclosure kept in EUR: nothing rates AED or USD into EUR directly, so each AED amount goes
+    // through USD — the company's 3.6725 a dollar, inverted, then its 1.08 dollars a euro, inverted.
+    await withTenantContext(fx, TENANT, (tx) =>
+      withFixtureAttribution(tx, TENANT, (t) =>
+        t.query("INSERT INTO crm.marketing_fx_rate (tenant_id, from_currency, to_currency, valid_from, rate) VALUES ($1, 'EUR', 'USD', '2026-01-01', 1.08)", [
+          TENANT,
+        ]),
+      ),
+    );
+    const preview = await call("GET", "/v1/disclosure/preview?year=2026&country=AE&currency=EUR");
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    const conv = preview.body.conversions as Array<Record<string, any>>;
+    expect(conv.length).toBeGreaterThan(0);
+    for (const c of conv.filter((x) => x.currency === "AED")) {
+      expect(c).toMatchObject({ via: "USD", rateOn: "2026-01-01" });
+      expect(c.legs).toMatchObject([
+        { from: "AED", to: "USD", inverse: true, source: "company" },
+        { from: "USD", to: "EUR", inverse: true, source: "company" },
+      ]);
+    }
+    // The 2000 AED speaker fee: 2000 / 3.6725 / 1.08, at the rate rounded once to ten places.
+    const fee = conv.find((x) => x.id === ids["m2"]);
+    expect(fee).toMatchObject({ use: "disclosed", amount: "2000.00", currency: "AED" });
+    expect(Number(fee!.converted)).toBeCloseTo(2000 / 3.6725 / 1.08, 2);
+    // The meal is excluded and kept all the same; USD needs only one leg and carries no basis.
+    expect(conv.find((x) => x.id === ids["e1"])).toMatchObject({ use: "excluded" });
+    expect(conv.find((x) => x.id === ids["m3"])).toBeUndefined();
+    expect((preview.body.methodology as string[]).join(" ")).toContain("AED via USD");
+
+    const stored = await call("POST", "/v1/disclosure/exports", {
+      body: {
+        year: 2026,
+        country: "AE",
+        currency: "EUR",
+        rdAmount: "0.00",
+        rdSource: "R&D ledger 2026, finance",
+        supersedeReason: "the group reports this year in euros",
+      },
+    });
+    expect(stored.status, JSON.stringify(stored.body)).toBe(201);
+    expect(stored.body.content.conversions).toEqual(conv);
+    const [row] = await sql<{ n: number; csv: string }>(
+      "SELECT jsonb_array_length(content->'conversions') AS n, csv FROM crm.tov_disclosure WHERE id = $1",
+      [stored.body.id],
+    );
+    expect(row!.n).toBe(conv.length);
+    expect(row!.csv).toContain("AED via USD");
   });
 
   it("shows another tenant nothing", async () => {

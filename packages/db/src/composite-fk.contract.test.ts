@@ -337,6 +337,8 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   rep_absence_delegate_rep_profile_id_fkey: { table: "rep_absence", column: "delegate_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
   rep_absence_recorded_by_fkey: { table: "rep_absence", column: "recorded_by", parent: "rep_profile", onDelete: "RESTRICT" },
   rep_absence_cancelled_by_fkey: { table: "rep_absence", column: "cancelled_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  // 0260 (docs/ADR-0026): who imported a file of doctor specialties.
+  contact_specialty_import_imported_by_fkey: { table: "contact_specialty_import", column: "imported_by", parent: "rep_profile", onDelete: "RESTRICT" },
 };
 
 /**
@@ -561,6 +563,12 @@ const PROBES: Readonly<Record<string, Probe>> = {
     what: "a doctor filed under another tenant's specialty",
     sql: `INSERT INTO crm.contact_specialty (tenant_id, erp_contact_id, specialty_id) VALUES ($1, 'contact-fk', $2)`,
     params: [TENANT_FK_B, A.dsp],
+  },
+  contact_specialty_import_imported_by_fkey: {
+    what: "a specialty import recorded as another tenant's rep's",
+    sql: `INSERT INTO crm.contact_specialty_import (tenant_id, imported_by, reason, sha256, row_count, filed, changed, unchanged, refused)
+          VALUES ($1, $2, 'fk probe specialty import', repeat('a', 64), 0, 0, 0, 0, 0)`,
+    params: [TENANT_FK_B, A.rep1],
   },
   rep_stock_location_rep_profile_id_fkey: {
     what: "another tenant's rep given a stock location",
@@ -1948,8 +1956,8 @@ describe("a cross-tenant reference is refused by the database", () => {
         "account_assignment", "territory_assignment", "territory_move", "sales_line_product",
         "tenant_tombstone_attestation", "tenant_tombstone",
         "product_classification", "therapeutic_class", "therapeutic_area",
-        // 0226: a doctor's filing before the list entry it names.
-        "contact_specialty", "doctor_specialty",
+        // 0226: a doctor's filing before the list entry it names; 0260's import record names a rep.
+        "contact_specialty", "doctor_specialty", "contact_specialty_import",
       ]) {
         await tx.query(`DELETE FROM crm.${t} WHERE tenant_id = $1`, [tenant]);
       }
