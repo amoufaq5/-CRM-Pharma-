@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { raiseForSupervisors, raiseNotification } from "@crm/notify";
+import { noticeText, raiseForSupervisors, raiseNotification } from "@crm/notify";
 
 /**
  * Dead letters: telling someone, and the way back.
@@ -77,7 +77,6 @@ export async function raiseDeadLetterAlarm(
   }
 
   const reviveCount = rows[0]?.revive_count ?? 0;
-  const what = `${row.operation} ${row.entity}`;
   const detail = {
     kind: "erp_write_failed",
     // A revived row that dies again IS news, so the count is in the key. Without it the
@@ -100,20 +99,13 @@ export async function raiseDeadLetterAlarm(
     recipientRepProfileId: repProfileId,
     // Urgent for the rep: they are the one who believes this already happened.
     severity: "urgent",
-    subject: `Not recorded in the ERP: ${what}`,
-    body:
-      `A ${what} you made was refused by the ERP and will not be retried automatically. ` +
-      `It is saved here, so nothing is lost — but the ERP does not have it. Reason: ${reason.slice(0, 300)}`,
+    text: noticeText("erp_write_failed", { audience: "rep", operation: row.operation, entity: row.entity, reason }),
   });
 
   const escalations = await raiseForSupervisors(tx, tenantId, repProfileId, {
     ...detail,
     severity: "warning",
-    subject: `A rep's ERP write failed permanently: ${what}`,
-    body:
-      `A ${what} from one of your reps was refused by the ERP and will not retry. ` +
-      `Most causes are configuration on the ERP side; once fixed the write can be retried. ` +
-      `Reason: ${reason.slice(0, 300)}`,
+    text: noticeText("erp_write_failed", { audience: "supervisor", operation: row.operation, entity: row.entity, reason }),
   });
 
   return { repProfileId, notified: 1 + escalations.length };

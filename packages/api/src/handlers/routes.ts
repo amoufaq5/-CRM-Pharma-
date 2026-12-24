@@ -206,6 +206,7 @@ import { registerSpecialtyRoutes } from "./specialties.js";
 import { applyCountApprovalPolicyProposal, registerCountApprovalRoutes } from "./count-approval-routes.js";
 import { registerLicenceRoutes } from "./licence-routes.js";
 import { registerDisclosureRoutes } from "./disclosure-routes.js";
+import { registerLanguageRoutes } from "./language-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import { Router, type HandlerResult, type RequestContext } from "../router.js";
 import { addSignInRoutes, type SignInDeps } from "./signin.js";
@@ -4443,6 +4444,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   registerCountApprovalRoutes(router, helpers);
   registerLicenceRoutes(router, helpers);
   registerDisclosureRoutes(router, helpers);
+  // The language notices are written in: the person's own and the company's (0270); docs/ADR-0027.
+  registerLanguageRoutes(router, helpers);
 
   return router;
 }

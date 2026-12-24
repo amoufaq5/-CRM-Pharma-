@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from "pg";
 import { withTenantContext } from "@crm/db";
 import {
   appPool,
+  testPool,
   fixtureApprovers,
   registerFixtureTenant,
   withFixtureAttribution,
@@ -11,7 +12,12 @@ import {
   TENANT_DISCLOSURE_OTHER as OTHER,
 } from "@crm/db/testing";
 
-import { remindDisclosureDeadline, type DisclosureDeadlineResult } from "./handlers/disclosure-deadline.js";
+import {
+  disclosureYearStatus,
+  remindDisclosureDeadline,
+  type DisclosureDeadlineResult,
+  type DisclosureYearResult,
+} from "./handlers/disclosure-deadline.js";
 import { readSheetCells } from "./handlers/xlsx-testing.js";
 import { startApi, type RunningApi } from "./server.js";
 import type { JwksKey } from "./jwt.js";
@@ -49,6 +55,7 @@ const OWN_TABLES = [
   "contact_snapshot", "account_snapshot",
 ];
 const SILENCED = [
+  "tov_country_deadline",
   "tov_disclosure_event", "tov_disclosure", "tov_consent", "tov_recipient", "tov_expense_treatment", "tov_line_classification",
   "marketing_request", "marketing_fx_rate", "expense_claim", "sample_transaction", "sample_lot", "config_change",
 ];
@@ -92,6 +99,13 @@ describe("the transfers-of-value disclosure, through the API", () => {
   const remind = (on: string, tenant = TENANT): Promise<DisclosureDeadlineResult> =>
     withTenantContext(fx, tenant, (tx) => remindDisclosureDeadline(tx, tenant, on));
 
+  /** One year's part of a pass. */
+  const yearOf = (r: DisclosureDeadlineResult, year: number): DisclosureYearResult => {
+    const y = r.years.find((x) => x.year === year);
+    if (y === undefined) throw new Error(`the pass of ${r.on} did not look at ${String(year)}: ${r.years.map((x) => x.year).join(",")}`);
+    return y;
+  };
+
   /** Everyone a reminder is for on `on`: the compliance officers and the administrators. */
   const reminded = async (on: string): Promise<string[]> =>
     (
@@ -112,6 +126,10 @@ describe("the transfers-of-value disclosure, through the API", () => {
               AND table_name IN ('tov_recipient', 'tov_expense_treatment', 'tov_line_classification', 'marketing_fx_rate')`,
           [t],
         );
+        // The per-country deadlines and notice languages this suite sets (docs/ADR-0027).
+        await tx.query("DELETE FROM crm.tov_country_deadline WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.rep_language WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.config_change WHERE tenant_id = $1 AND table_name IN ('tov_country_deadline', 'company_language')", [t]);
         // The deadline reminders this suite raises (docs/ADR-0024), so a rerun starts unreminded.
         await tx.query(
           `DELETE FROM crm.notification_delivery WHERE tenant_id = $1 AND notification_id IN
@@ -258,12 +276,22 @@ describe("the transfers-of-value disclosure, through the API", () => {
 
   it("reminds nobody far from the deadline, and compliance once as it approaches and once when it has passed", async () => {
     // 2026's disclosure is due by 30 June 2027. In January nothing is read and nobody is told.
-    expect(await remind("2027-01-15")).toMatchObject({ year: 2026, deadline: "2027-06-30", stage: "not_yet", notified: 0 });
-
-    const holders = await reminded("2027-06-01");
+    const holders = await reminded("2027-01-15");
     expect(holders.length).toBeGreaterThan(0);
+    const january = await remind("2027-01-15");
+    expect(yearOf(january, 2026)).toMatchObject({ deadline: "2027-06-30", stage: "not_yet", notified: 0 });
+    // 2025 is older than the previous year and still unfinished: its one AE transfer (m6) has no
+    // final export, and its deadline passed in June 2026. ADR-0024 watched only the previous year
+    // and would never have said so again; it is watched until it is finished (docs/ADR-0027).
+    expect(yearOf(january, 2025)).toMatchObject({ deadline: "2026-06-30", stage: "passed", countries: ["AE"], outstanding: ["AE"], notified: holders.length });
+    expect(january.notified).toBe(holders.length);
+    expect(
+      await sql<{ n: string }>("SELECT count(*)::text AS n FROM crm.notification WHERE dedup_key = 'disclosure_deadline:2025:passed'"),
+    ).toEqual([{ n: String(holders.length) }]);
+    // Told once: the next pass does not repeat 2025.
+    expect(yearOf(await remind("2027-01-16"), 2025).notified).toBe(0);
     // 29 days before: the year has transfers in AE and three lines compliance has not placed yet.
-    const near = await remind("2027-06-01");
+    const near = yearOf(await remind("2027-06-01"), 2026);
     expect(near).toMatchObject({
       stage: "approaching",
       daysLeft: 29,
@@ -286,13 +314,79 @@ describe("the transfers-of-value disclosure, through the API", () => {
     expect(warned[0]!.body).toContain("no final export yet for AE");
 
     // After the deadline, still not done: urgent, once.
-    const late = await remind("2027-07-03");
+    const late = yearOf(await remind("2027-07-03"), 2026);
     expect(late).toMatchObject({ stage: "passed", daysLeft: -3, notified: holders.length });
     expect((await remind("2027-07-04")).notified).toBe(0);
     const urgent = await sql<{ kind: string; severity: string }>(
       "SELECT DISTINCT kind, severity FROM crm.notification WHERE dedup_key = 'disclosure_deadline:2026:passed'",
     );
     expect(urgent).toEqual([{ kind: "disclosure_deadline_passed", severity: "urgent" }]);
+  });
+
+  it("reads a country's own deadline, set and cleared by compliance with a reason (docs/ADR-0027)", async () => {
+    const reason = "national code requires publication by 31 March";
+    // A date some year does not have is refused, and so is a rep.
+    expect((await call("PUT", "/v1/disclosure/deadlines/AE", { body: { month: 2, day: 29, reason } })).status).toBe(422);
+    expect((await call("PUT", "/v1/disclosure/deadlines/AE", { body: { month: 4, day: 31, reason } })).status).toBe(422);
+    expect((await call("PUT", "/v1/disclosure/deadlines/AE", { body: { month: 3, day: 31 } })).status).toBe(422);
+    expect((await call("PUT", "/v1/disclosure/deadlines/AE", { sub: REP, body: { month: 3, day: 31, reason } })).status).toBe(403);
+    // Lower case is read as the same country, as everywhere in the disclosure.
+    const ok = await call("PUT", "/v1/disclosure/deadlines/ae", { body: { month: 3, day: 31, reason } });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toEqual({ country: "AE", month: 3, day: 31, template: "efpia" });
+    expect(await sql<{ n: string }>("SELECT count(*)::text AS n FROM crm.config_change WHERE table_name = 'tov_country_deadline'")).toEqual([{ n: "1" }]);
+
+    const standing = await call("GET", "/v1/disclosure/deadlines?year=2026");
+    expect(standing.status).toBe(200);
+    expect(standing.body.code).toEqual({ month: 6, day: 30, template: "efpia" });
+    expect(standing.body.countries).toMatchObject([{ country: "AE", month: 3, day: 31, template: "efpia" }]);
+    expect(standing.body.year.countries).toEqual([{ country: "AE", deadline: "2027-03-31", template: "efpia", national: true, final: false }]);
+
+    // The preparer reads notices in Arabic, by their own choice; the company default stays English.
+    const me = await call("PUT", "/v1/me/language", { body: { locale: "ar" } });
+    expect(me.status).toBe(200);
+    expect(me.body).toEqual({ chosen: "ar", companyDefault: null, effective: "ar" });
+    expect((await call("PUT", "/v1/me/language", { body: { locale: "fr" } })).status).toBe(422);
+    const preparer = (await sql<{ id: string }>("SELECT id::text AS id FROM crm.rep_profile WHERE subject = $1", [PREPARER]))[0]!.id;
+
+    // 15 February 2027: 135 days before the code's date, but 44 before AE's own. The warning comes
+    // now, under a key of its own so it never collides with the code date's.
+    const holders = await reminded("2027-02-15");
+    expect(holders).toContain(preparer);
+    const feb = yearOf(await remind("2027-02-15"), 2026);
+    expect(feb).toMatchObject({ stage: "approaching", deadline: "2027-03-31", daysLeft: 44, outstanding: ["AE"], notified: holders.length });
+    expect(feb.groups).toMatchObject([{ deadline: "2027-03-31", stage: "approaching", outstanding: ["AE"], unplaced: 3, nationalFor: ["AE"] }]);
+    const notices = await sql<{ recipient: string; locale: string; subject: string; body: string }>(
+      `SELECT recipient_rep_profile_id::text AS recipient, locale, subject, body FROM crm.notification
+        WHERE dedup_key = 'disclosure_deadline:2026:2027-03-31:approaching' ORDER BY 1`,
+    );
+    expect(notices.map((n) => n.recipient)).toEqual(holders);
+    for (const n of notices) {
+      if (n.recipient === preparer) {
+        expect(n.locale).toBe("ar");
+        expect(n.subject).toMatch(/[\u0600-\u06FF]/);
+        expect(n.subject).toContain("2026");
+        expect(n.body).toContain("AE");
+        expect(n.body).toContain("2027-03-31");
+      } else {
+        expect(n.locale).toBe("en");
+        expect(n.subject).toBe("The 2026 transfers-of-value disclosure is due by 2027-03-31");
+        expect(n.body).toContain("the date your company set for AE");
+        expect(n.body).not.toContain("Section 2.02");
+      }
+    }
+    // The inbox says which language each notice is in.
+    const inbox = await call("GET", "/v1/notifications?limit=100");
+    const mine = (inbox.body.data as { kind: string; locale: string; subject: string }[]).find((n) => n.subject.includes("2027-03-31"));
+    expect(mine?.locale).toBe("ar");
+    expect((await call("PUT", "/v1/me/language", { body: { locale: null } })).body).toEqual({ chosen: null, companyDefault: null, effective: "en" });
+
+    // Cleared: back to the code's date. Clearing needs a reason, and a country with no setting is 404.
+    expect((await call("DELETE", "/v1/disclosure/deadlines/AE", { body: {} })).status).toBe(422);
+    expect((await call("DELETE", "/v1/disclosure/deadlines/AE", { body: { reason: "the national code was withdrawn" } })).status).toBe(200);
+    expect((await call("DELETE", "/v1/disclosure/deadlines/AE", { body: { reason: "the national code was withdrawn" } })).status).toBe(404);
+    expect((await call("GET", "/v1/disclosure/deadlines")).body).toMatchObject({ countries: [], year: null });
+    expect(yearOf(await remind("2027-02-16"), 2026)).toMatchObject({ stage: "not_yet", deadline: "2027-06-30", notified: 0 });
   });
 
   it("refuses a grant of consent without evidence", async () => {
@@ -461,8 +555,9 @@ describe("the transfers-of-value disclosure, through the API", () => {
   });
 
   it("stops reminding once every country has a current final export", async () => {
-    const r = await remind("2027-07-05");
-    expect(r).toMatchObject({ stage: "finished", countries: ["AE"], finalCountries: ["AE"], outstanding: [], unplaced: 0, notified: 0 });
+    const pass = await remind("2027-07-05");
+    expect(yearOf(pass, 2026)).toMatchObject({ stage: "finished", countries: ["AE"], finalCountries: ["AE"], outstanding: [], unplaced: 0, notified: 0 });
+    expect(pass.notified).toBe(0);
     // A draft's workbook says it is a draft above the header.
     const wb = await fetch(`${baseUrl}/v1/disclosure/exports/${draft}/file?format=xlsx`, {
       headers: { authorization: `Bearer ${token(PREPARER)}`, "x-tenant-id": TENANT },
@@ -470,6 +565,31 @@ describe("the transfers-of-value disclosure, through the API", () => {
     const cells = readSheetCells(Buffer.from(await wb.arrayBuffer()));
     expect(cells.get("A1")?.value).toMatch(/^DISCARDED - not approved; do not publish/);
     expect(cells.get("A2")?.value).toBe("section");
+  });
+
+  it("counts a final export only in the template its country publishes in (docs/ADR-0027)", async () => {
+    // Only 'efpia' is admitted today, so the case cannot be written as crm_app. As the owner, in a
+    // transaction that is rolled back: the CHECK is dropped and AE's finals are relabelled as
+    // another template; the year must then read as unfinished for AE.
+    const owner = testPool();
+    const c = await owner.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("ALTER TABLE crm.tov_disclosure DISABLE TRIGGER USER");
+      await c.query("ALTER TABLE crm.tov_disclosure DROP CONSTRAINT tov_disclosure_template_check");
+      const moved = await c.query("UPDATE crm.tov_disclosure SET template = 'national' WHERE tenant_id = $1 AND reporting_year = 2026 AND status = 'final'", [TENANT]);
+      expect(moved.rowCount).toBeGreaterThan(0);
+      await c.query("SET LOCAL ROLE crm_app");
+      await c.query("SELECT set_config('app.current_tenant_id', $1, true)", [TENANT]);
+      const s = await disclosureYearStatus(c, 2026, "2027-07-05", []);
+      expect(s).toMatchObject({ stage: "passed", countries: ["AE"], finalCountries: [], outstanding: ["AE"] });
+    } finally {
+      await c.query("ROLLBACK");
+      c.release();
+      await owner.end();
+    }
+    // Rolled back: finished again.
+    expect(yearOf(await remind("2027-07-05"), 2026).stage).toBe("finished");
   });
 
   it("refuses to serve a stored file that no longer matches its digest, and records no download of it", async () => {
@@ -578,6 +698,8 @@ describe("the transfers-of-value disclosure, through the API", () => {
     expect((await call("GET", `/v1/disclosure/exports/${final}`, { tenant: OTHER })).status).toBe(404);
     expect((await call("GET", `/v1/disclosure/exports/${final}/file?format=xlsx`, { tenant: OTHER })).status).toBe(404);
     // A tenant with nothing to disclose is not reminded, and another tenant's reminders are not its own.
-    expect(await remind("2027-07-05", OTHER)).toMatchObject({ stage: "nothing_to_disclose", notified: 0 });
+    const other = await remind("2027-07-05", OTHER);
+    expect(other.notified).toBe(0);
+    expect(other.years.map((y) => y.stage)).toEqual(["nothing_to_disclose", "not_yet"]);
   });
 });

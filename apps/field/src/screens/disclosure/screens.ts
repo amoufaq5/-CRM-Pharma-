@@ -2,6 +2,7 @@ import { captureFormDraft, clearFormDraft } from "../../app/draft.js";
 import { runtime } from "../../app/runtime.js";
 import { state } from "../../app/state.js";
 import { formatDate } from "../../i18n/format.js";
+import { LOCALES, locale } from "../../i18n/index.js";
 import { render } from "../../shell/render.js";
 import { actions, button, emptyState, errorState, field, list, listItem, loadingState, notice, offlineState, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
@@ -181,6 +182,42 @@ interface ConsentRow {
   readonly recordedAt: string;
 }
 
+/** A company's own disclosure date for one country (0270, docs/ADR-0027). */
+export interface CountryDeadline {
+  readonly country: string;
+  readonly month: number;
+  readonly day: number;
+  readonly template: string;
+  readonly updatedAt: string;
+}
+type DeadlineStage = "not_yet" | "nothing_to_disclose" | "finished" | "approaching" | "passed";
+interface DeadlineGroup {
+  readonly deadline: string;
+  readonly daysLeft: number;
+  readonly stage: "not_yet" | "approaching" | "passed";
+  readonly outstanding: readonly string[];
+  readonly unplaced: number;
+  readonly nationalFor: readonly string[];
+}
+export interface DeadlineStanding {
+  readonly code: { readonly month: number; readonly day: number; readonly template: string };
+  readonly warningDays: number;
+  readonly countries: readonly CountryDeadline[];
+  readonly year: {
+    readonly year: number;
+    readonly stage: DeadlineStage;
+    readonly unplaced: number;
+    readonly countries: readonly {
+      readonly country: string;
+      readonly deadline: string;
+      readonly template: string;
+      readonly national: boolean;
+      readonly final: boolean;
+    }[];
+    readonly groups: readonly DeadlineGroup[];
+  } | null;
+}
+
 const KEEPERS = ["compliance", "administrator"];
 const isKeeper = (): boolean => state.roles.some((r) => KEEPERS.includes(r));
 
@@ -200,12 +237,17 @@ const home: {
   treatments: readonly Treatment[];
   preview: Disclosure | null;
   form: FormValues;
+  /** The deadlines per country; null until read, and when the read failed (`deadlinesFailed`). */
+  deadlines: DeadlineStanding | null;
+  deadlinesFailed: string | null;
 } = {
   loaded: false,
   failed: null,
   exports: [],
   treatments: [],
   preview: null,
+  deadlines: null,
+  deadlinesFailed: null,
   form: { year: String(new Date().getFullYear() - 1), country: "", currency: "", rdAmount: "", rdSource: "", supersedeReason: "" },
 };
 const one: { id: string; loaded: boolean; failed: string | null; row: ExportDetail | null } = { id: "", loaded: false, failed: null, row: null };
@@ -224,6 +266,8 @@ export function resetDisclosureForTest(): void {
   home.exports = [];
   home.treatments = [];
   home.preview = null;
+  home.deadlines = null;
+  home.deadlinesFailed = null;
   home.form = { year: "2025", country: "", currency: "", rdAmount: "", rdSource: "", supersedeReason: "" };
   one.id = "";
   one.loaded = false;
@@ -259,9 +303,12 @@ export async function loadHome(): Promise<void> {
     render();
     return;
   }
-  const [exports, treatments] = await Promise.all([
+  const year = Number(home.form.year);
+  const deadlinesPath = Number.isInteger(year) && year >= 2015 && year <= 2100 ? `/v1/disclosure/deadlines?year=${year}` : "/v1/disclosure/deadlines";
+  const [exports, treatments, deadlines] = await Promise.all([
     call<{ data: ExportRow[] }>("GET", "/v1/disclosure/exports"),
     call<{ data: Treatment[] }>("GET", "/v1/disclosure/expense-treatments"),
+    call<DeadlineStanding>("GET", deadlinesPath),
   ]);
   if (!exports.ok) {
     home.failed = exports.message;
@@ -270,6 +317,9 @@ export async function loadHome(): Promise<void> {
     home.exports = exports.body.data;
     home.treatments = treatments.ok ? treatments.body.data : [];
   }
+  // A failed deadlines read costs that one section, not the screen: exports are the work.
+  home.deadlines = deadlines.ok ? deadlines.body : null;
+  home.deadlinesFailed = deadlines.ok ? null : deadlines.message;
   home.loaded = true;
   render();
 }
@@ -386,11 +436,83 @@ function renderExports(): string {
   return section({ heading: th("exportsHeading"), body: rows.length === 0 ? emptyState(th("exportsNone")) : list(rows) });
 }
 
+const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+
+/** A date the company sets each year, as the reader's language writes a month and a day (no year: it recurs). */
+function monthDay(month: number, day: number): string {
+  return new Intl.DateTimeFormat(LOCALES[locale()].dateTag, { month: "long", day: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(2001, month - 1, day)));
+}
+function monthName(month: number): string {
+  return new Intl.DateTimeFormat(LOCALES[locale()].dateTag, { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2001, month - 1, 1)));
+}
+
+const stageLabel = (stage: DeadlineStage): string => t(`deadlineStage_${stage}`);
+
+function renderYearStanding(d: DeadlineStanding): string {
+  const y = d.year;
+  if (y === null) return "";
+  const rows = y.countries.map((c) =>
+    listItem({
+      name: th("deadlineCountryLine", { country: c.country, date: formatDate(c.deadline) }),
+      meta: [
+        escapeHtml(c.national ? t("deadlineCompanyDate") : t("deadlineCodeDate")),
+        escapeHtml(c.final ? t("deadlineFinal") : t("deadlineNotFinal")),
+      ],
+      ...(c.final ? {} : { metaTone: "error" as const }),
+    }),
+  );
+  return `<h3>${th("deadlineYearHeading", { year: String(y.year), stage: stageLabel(y.stage) })}</h3>
+    ${y.countries.length === 0 ? emptyState(th("deadlineYearNone")) : list(rows)}
+    ${y.unplaced > 0 ? notice("warn", th("deadlineUnplaced", { count: y.unplaced })) : ""}`;
+}
+
+export function renderDeadlines(): string {
+  if (home.deadlinesFailed !== null) {
+    return section({ heading: th("deadlinesHeading"), body: notice("warn", th("deadlinesUnread", { detail: home.deadlinesFailed })) });
+  }
+  const d = home.deadlines;
+  if (d === null) return "";
+  const settings = d.countries.map((c) =>
+    listItem({
+      name: th("deadlineSettingLine", { country: c.country, date: monthDay(c.month, c.day) }),
+      meta: [th("deadlineSettingMeta", { date: formatDate(c.updatedAt) })],
+      actions: actions(button({ label: th("deadlineClear"), variant: "secondary", data: { dscClearDeadline: c.country }, disabled: !state.online })),
+    }),
+  );
+  const monthOptions = MONTHS.map((m) => `<option value="${m}">${escapeHtml(monthName(m))}</option>`).join("");
+  return section({
+    heading: th("deadlinesHeading"),
+    body: `${notice("note", th("deadlinesIntro", { date: monthDay(d.code.month, d.code.day), days: d.warningDays }))}
+      ${renderYearStanding(d)}
+      <h3>${th("deadlineSettingsHeading")}</h3>
+      ${settings.length === 0 ? emptyState(th("deadlineSettingsNone")) : list(settings)}
+      <form id="dsc-deadline-form">
+        ${field(th("country"), `<input type="text" name="dsc-dl-country" dir="ltr" autocomplete="off" maxlength="2" />`)}
+        ${field(th("deadlineMonth"), `<select name="dsc-dl-month">${monthOptions}</select>`)}
+        ${field(th("deadlineDay"), `<input type="number" name="dsc-dl-day" min="1" max="31" inputmode="numeric" dir="ltr" />`)}
+        ${reasonField("dsc-dl-reason")}
+        ${actions(button({ label: th("deadlineSave"), id: "dsc-deadline-save", disabled: !state.online }))}
+      </form>`,
+  });
+}
+
+/** The body `PUT /v1/disclosure/deadlines/:country` takes, or why the form cannot be sent. */
+export function deadlineRequest(country: string, month: string, day: string, reason: string): { country: string; body: Record<string, unknown> } | { error: string } {
+  if (!/^[A-Za-z]{2}$/.test(country)) return { error: t("deadlineNeedCountry") };
+  const m = Number(month);
+  const dd = Number(day);
+  // The same real-date rule the server holds: 29 February never, the 31st only in a long month.
+  const longest = m === 2 ? 28 : [4, 6, 9, 11].includes(m) ? 30 : 31;
+  if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(dd) || dd < 1 || dd > longest) return { error: t("deadlineNeedDate") };
+  if (reason.length < 10) return { error: t("sayWhy") };
+  return { country: country.toUpperCase(), body: { month: m, day: dd, reason } };
+}
+
 export function renderHome(): string {
   if (!isKeeper()) return notice("note", th("notKeeper"));
   if (home.failed !== null) return state.online ? errorState(escapeHtml(home.failed)) : offlineState();
   if (!home.loaded) return loadingState();
-  return [renderForm(), renderPreview(), renderExports(), renderTreatments()].join("");
+  return [renderForm(), renderPreview(), renderExports(), renderDeadlines(), renderTreatments()].join("");
 }
 
 async function write(method: string, path: string, body: Record<string, unknown>, success: string, after: () => Promise<void>): Promise<unknown> {
@@ -450,6 +572,24 @@ export function wireHome(root: HTMLElement): void {
       const fee = treatment === "fee_for_service" || treatment === "fee_for_service_expenses";
       const body: Record<string, unknown> = { treatment, reason, ...(fee ? { recipient: v(`dsc-rcp-${id}`) } : {}) };
       void write("PUT", `/v1/disclosure/lines/${encodeURIComponent(b.dataset["dscSource"] ?? "")}/${encodeURIComponent(id)}`, body, t("saved"), refreshPreview);
+    });
+  }
+  root.querySelector("#dsc-deadline-save")?.addEventListener("click", () => {
+    const req = deadlineRequest(v("dsc-dl-country"), v("dsc-dl-month"), v("dsc-dl-day"), v("dsc-dl-reason"));
+    if ("error" in req) {
+      say("error", req.error);
+      return;
+    }
+    void write("PUT", `/v1/disclosure/deadlines/${encodeURIComponent(req.country)}`, req.body, t("deadlineSaved"), loadHome);
+  });
+  for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-dsc-clear-deadline]")) {
+    b.addEventListener("click", () => {
+      const reason = v("dsc-dl-reason");
+      if (reason.length < 10) {
+        say("error", t("sayWhy"));
+        return;
+      }
+      void write("DELETE", `/v1/disclosure/deadlines/${encodeURIComponent(b.dataset["dscClearDeadline"] ?? "")}`, { reason }, t("deadlineCleared"), loadHome);
     });
   }
   for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-dsc-treatment]")) {

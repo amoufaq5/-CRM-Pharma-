@@ -208,18 +208,18 @@ with last year's disclosure not final, that is an urgent notice on the first nig
 
 ## Open
 
-- **The scheduler binary itself did not run the reminder live**: it needs an ERP to start, and the
+- ~~**The scheduler binary itself did not run the reminder live**: it needs an ERP to start, and the
   reminder was driven through its engine instead (above). The gate's scheduler section booted the binary
-  against the ERP without asserting on the sweep.
-- **The notice text is English.** Push titles are in both languages, but the notification body, like
-  every other notification body the server raises, is written in English.
-- **National deadlines.** Several national codes that transpose the EFPIA code set their own dates; the
+  against the ERP without asserting on the sweep.~~ Closed by ADR-0027 §5, against a stand-in ERP.
+- ~~**The notice text is English.** Push titles are in both languages, but the notification body, like
+  every other notification body the server raises, is written in English.~~ Closed by ADR-0027 §1.
+- ~~**National deadlines.** Several national codes that transpose the EFPIA code set their own dates; the
   reminder states the code's date and nothing it has not read. A per-country deadline would need a
-  setting.
-- **Only the previous year is watched.** A year still unfinished more than a year after its deadline
-  stops being reminded (its stage is decided once, in the year its deadline fell).
-- **The template column is not consulted.** "Finished" counts a final export of any template per
-  country; there is one template today.
+  setting.~~ Closed by ADR-0027 §2.
+- ~~**Only the previous year is watched.** A year still unfinished more than a year after its deadline
+  stops being reminded (its stage is decided once, in the year its deadline fell).~~ Closed by ADR-0027 §3.
+- ~~**The template column is not consulted.** "Finished" counts a final export of any template per
+  country; there is one template today.~~ Closed by ADR-0027 §4.
 - **The capture is the boot pack.** A tenant on its own activated manifest is served its own slugs; the
   client reads those from the tenant's schema, and `resourceSlug` refuses an entity the capture lacks
   rather than guessing.

@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { notifyPendingMarketingApprovals, raiseNotification } from "@crm/notify";
+import { noticeText, notifyPendingMarketingApprovals, raiseNotification } from "@crm/notify";
 
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import type { Principal } from "../principal.js";
@@ -1275,11 +1275,17 @@ async function tellRequester(tx: PoolClient, r: MarketingRequest, event: "approv
     recipientRepProfileId: r.repProfileId,
     kind: "marketing_request_decided",
     severity: event === "refused" ? "warning" : "info",
-    subject: event === "approved" ? "Marketing request approved" : "Marketing request refused",
-    body:
+    text: noticeText(
+      "marketing_request_decided",
       event === "approved"
-        ? `Your request for ${r.hcpName} (${r.estimatedCost} ${r.currency}) is approved. Record the actual cost once it is spent.`
-        : `Your request for ${r.hcpName} was refused at the ${r.refusal?.step ?? "approval"} step: ${r.refusal?.reason ?? ""}`,
+        ? { event, hcpName: r.hcpName, estimatedCost: r.estimatedCost, currency: r.currency }
+        : {
+            event,
+            hcpName: r.hcpName,
+            step: r.refusal?.step === "manager" || r.refusal?.step === "marketing" ? r.refusal.step : null,
+            reason: r.refusal?.reason ?? "",
+          },
+    ),
     dedupKey: `marketing_request:${r.id}:${event}`,
     payload: { marketingRequestId: r.id, state: r.state },
   });

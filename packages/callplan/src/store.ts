@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { raiseForSupervisors, raiseNotification } from "@crm/notify";
+import { noticeText, raiseForSupervisors, raiseNotification } from "@crm/notify";
 
 import {
   CallPlanNotFoundError,
@@ -321,10 +321,7 @@ export async function submitPlan(
     await raiseForSupervisors(tx, info.tenant_id, plan.rep_profile_id, {
       kind: "call_plan_submitted",
       severity: "info",
-      subject: `${info.display_name} submitted a call plan for ${info.cycle_code}`,
-      body:
-        `${info.display_name}'s call plan for cycle ${info.cycle_code} is waiting for approval. ` +
-        `You cannot approve a plan you submitted yourself.`,
+      text: noticeText("call_plan_submitted", { repName: info.display_name, cycleCode: info.cycle_code }),
       // Keyed on the plan and the revision-independent event: a plan returned and
       // resubmitted is the same plan, and re-notifying on every resubmission would train
       // the manager to ignore it.
@@ -346,7 +343,7 @@ export async function returnPlanToDraft(tx: PoolClient, planId: string): Promise
            RETURNING ${PLAN_COLUMNS}`,
     params: [planId],
   });
-  await notifyPlanOwner(tx, plan, "call_plan_returned", "sent back for rework", null);
+  await notifyPlanOwner(tx, plan, "call_plan_returned", null);
   return plan;
 }
 
@@ -360,7 +357,6 @@ async function notifyPlanOwner(
   tx: PoolClient,
   plan: CallPlan,
   kind: "call_plan_approved" | "call_plan_returned",
-  verb: string,
   note: string | null,
 ): Promise<void> {
   const { rows } = await tx.query<{ tenant_id: string; cycle_code: string }>(
@@ -375,11 +371,7 @@ async function notifyPlanOwner(
     recipientRepProfileId: plan.rep_profile_id,
     kind,
     severity: "info",
-    subject: `Your call plan for ${info.cycle_code} was ${verb}`,
-    body:
-      `Your call plan for cycle ${info.cycle_code} was ${verb}.` +
-      (note !== null && note !== "" ? ` Note: ${note}` : "") +
-      (kind === "call_plan_returned" ? " It is editable again." : ""),
+    text: noticeText(kind, { cycleCode: info.cycle_code, note }),
     // Includes the revision, so a resubmitted-and-re-decided plan notifies again — unlike
     // the submission, where a repeat would be noise, a second decision is new information.
     dedupKey: `call_plan:${plan.id}:${kind}:r${plan.revision}`,
@@ -409,7 +401,7 @@ export async function approvePlan(
            RETURNING ${PLAN_COLUMNS}`,
     params: [planId, approvedBy, opts.now ?? new Date(), opts.note ?? null],
   });
-  await notifyPlanOwner(tx, plan, "call_plan_approved", "approved", opts.note ?? null);
+  await notifyPlanOwner(tx, plan, "call_plan_approved", opts.note ?? null);
   return plan;
 }
 

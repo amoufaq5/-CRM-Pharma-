@@ -1,4 +1,4 @@
-import { raiseNotification } from "@crm/notify";
+import { noticeText, raiseNotification } from "@crm/notify";
 import type { PoolClient } from "pg";
 
 import { translateSampleError } from "./errors.js";
@@ -178,11 +178,7 @@ async function notifyRecalled(
     recipientRepProfileId: receiver,
     kind: "sample_transfer_recalled",
     severity: "warning",
-    subject: `${sender} took back ${quantity} of lot ${lotNumber}`,
-    body:
-      `${sender} recalled the ${quantity} unit(s) of lot ${lotNumber} that were on ` +
-      `their way to you. Nothing is owed and nothing is outstanding; the material is back ` +
-      `on their balance.`,
+    text: noticeText("sample_transfer_recalled", { sender, quantity: String(quantity), lotNumber }),
     // Keyed on the TRANSFER, like the awaiting-acceptance signal it corrects, so the two
     // are a matched pair and a replay of either notifies once.
     dedupKey: `transfer:${recall.transfer_of ?? recall.id}:recalled`,

@@ -553,7 +553,8 @@ export class Scheduler {
           warnExpiringLicences(tx, tenantId, this.now().toISOString().slice(0, 10)),
         );
         // 0240 (docs/ADR-0024): the yearly transfers-of-value disclosure deadline, a date like the
-        // two above. Its own transaction for the same reason the licence warning has one.
+        // two above — since 0270 (docs/ADR-0027) every unfinished year, each country on the date
+        // the company set for it. Its own transaction for the same reason the licence warning has one.
         const d = await withTenantContext(client, tenantId, (tx) =>
           remindDisclosureDeadline(tx, tenantId, this.now().toISOString().slice(0, 10)),
         );

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 
-import { raiseForSupervisors } from "@crm/notify";
+import { noticeText, raiseForSupervisors } from "@crm/notify";
 import { shortfallOf, type StockShortfall } from "@crm/relay";
 
 /**
@@ -668,17 +668,21 @@ export async function reconcileRep(
       [repProfileId],
     );
     const name = rep[0]?.display_name ?? "a rep";
-    await raiseForSupervisors(tx, tenantId, repProfileId, {
+    // "Notified" means somebody was told: a rep with no supervisor on file raises nothing, and
+    // counting that run as notified made the scheduler's log line claim a notice nobody got.
+    const raised = await raiseForSupervisors(tx, tenantId, repProfileId, {
       kind: "sample_reconciliation_difference",
       severity: "warning",
-      subject: `${name}'s samples disagree with the ERP in ${findings.length} way(s)`,
-      body: findings.map((f) => `• ${f.detail}`).join("\n").slice(0, 2000),
+      text: noticeText("sample_reconciliation_difference", {
+        repName: name,
+        findings: findings.map((f) => ({ kind: f.kind, detail: f.detail, itemId: f.erp_item_id })),
+      }),
       dedupKey: `reconcile:${repProfileId}:${fingerprint}`,
       subjectTable: "crm.sample_reconciliation",
       subjectId: runId,
       payload: { differences: findings.length, kinds: [...new Set(findings.map((f) => f.kind))] },
     });
-    notified = true;
+    notified = raised.some((r) => r.created);
   }
   return { runId, differences: findings.length, notified };
 }

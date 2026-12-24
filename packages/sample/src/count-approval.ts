@@ -10,7 +10,7 @@
  */
 import type { PoolClient } from "pg";
 
-import { raiseNotification } from "@crm/notify";
+import { noticeText, raiseNotification } from "@crm/notify";
 
 import { enqueueErpMirror, type ErpMirrorResult } from "./erp-mirror.js";
 import { CountAdjustmentError, translateSampleError } from "./errors.js";
@@ -284,10 +284,10 @@ export async function decideCountAdjustment(
     recipientRepProfileId: adjustment.rep_profile_id,
     kind: "sample_count_adjustment_decided",
     severity: approved ? "info" : "warning",
-    subject: approved ? "Your stock count was approved" : "Your stock count was sent back",
-    body: approved
-      ? `The difference on your stock count was approved and ${written} adjustment(s) were applied.`
-      : `The difference on your stock count was rejected: ${adjustment.rejection_reason ?? ""}. Recount and submit it again.`,
+    text: noticeText(
+      "sample_count_adjustment_decided",
+      approved ? { approved: true, adjustments: written } : { approved: false, reason: adjustment.rejection_reason ?? "" },
+    ),
     dedupKey: `sample_count_adjustment:${adjustmentId}:${adjustment.status}`,
     // The request is the subject (0232): an approval settles it, a rejection stays open until
     // the rep recounts — which is what retention asks before pruning the notice.
@@ -315,13 +315,7 @@ export async function notifyApprovers(tx: PoolClient, tenantId: string, adjustme
       recipientRepProfileId: approver.rep_profile_id,
       kind: "sample_count_awaiting_approval",
       severity: approver.standing === "supervisor" ? "info" : "warning",
-      subject: "A stock count is waiting for your approval",
-      body:
-        approver.standing === "supervisor"
-          ? `A stock count found a difference on ${adjustment.lines.length} lot(s) and needs your approval before it is applied.`
-          : approver.standing === "delegate"
-            ? `A stock count found a difference on ${adjustment.lines.length} lot(s). The approver is away and named you to decide in their place.`
-            : `A stock count is waiting for approval and is now with you (${approver.standing}): it waited past the company's limit, or the approver before you is away.`,
+      text: noticeText("sample_count_awaiting_approval", { standing: approver.standing, lots: adjustment.lines.length }),
       dedupKey: `sample_count_adjustment:${adjustmentId}:approver:${approver.rep_profile_id}`,
       subjectTable: "crm.sample_count_adjustment",
       subjectId: adjustmentId,

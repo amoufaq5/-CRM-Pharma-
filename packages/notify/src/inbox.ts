@@ -13,6 +13,8 @@ export interface InboxItem {
   readonly payload: Readonly<Record<string, unknown>>;
   readonly created_at: Date;
   readonly read_at: Date | null;
+  /** The language subject and body are written in (0270, docs/ADR-0027). */
+  readonly locale: "en" | "ar";
 }
 
 export async function inbox(

@@ -177,6 +177,8 @@ sign-in routes need a CRM session.
 | `GET /v1/notifications/unread-count` | a real count of a real column |
 | `POST /v1/notifications/:id/read` | idempotent; keeps the first read timestamp |
 | `POST /v1/notifications/read-all` | |
+| `GET\|PUT /v1/me/language` | the language the caller reads; notices the server raises for them are written in it, else in the company's default, else English (ADR-0027) |
+| `GET\|PUT /v1/admin/company-language` | the language notices are written in for people who have not chosen one (**administrator**, with a reason) (ADR-0027) |
 | `GET /v1/me/devices` | the caller's phones registered for push, each named by the last six characters of its token |
 | `PUT /v1/me/devices/:installationId` | register this phone's push token after sign-in; idempotent, a new token replaces the old |
 | `DELETE /v1/me/devices/:installationId` | sign-out: this phone stops receiving the caller's pushes |
@@ -263,7 +265,8 @@ sign-in routes need a CRM session.
 | `GET /v1/hcps/:contactId/cost` | what was spent on a doctor, `?from&to`: samples (at the cost recorded when they were given, ADR-0019), expense claims, marketing requests, in the reporting currency |
 | `GET /v1/marketing/team/stages` | stage changes recorded by the caller's team |
 | `GET /v1/reports/acquisition` | doctors targeted and converted, spend, CAC and time to conversion, `?from&to&itemId&scope=team\|tenant`, `&format=csv`; `…/definitions` says what each figure means |
-| `GET /v1/disclosure/preview`, `GET\|POST /v1/disclosure/exports`, `GET …/exports/:id`, `GET …/exports/:id/file?format=csv\|excel\|xlsx\|note`, `POST …/exports/:id/approve\|discard` | the transfers-of-value disclosure for a year, country and currency in the EFPIA template's structure (ADR-0021): a draft, approved by a second person, final exports never change and every download is recorded; `xlsx` is a workbook built from the approved CSV (ADR-0024). The nightly expiry sweep reminds compliance and administrators of the 30 June deadline (ADR-0024) (**compliance** or **administrator**) |
+| `GET /v1/disclosure/preview`, `GET\|POST /v1/disclosure/exports`, `GET …/exports/:id`, `GET …/exports/:id/file?format=csv\|excel\|xlsx\|note`, `POST …/exports/:id/approve\|discard` | the transfers-of-value disclosure for a year, country and currency in the EFPIA template's structure (ADR-0021): a draft, approved by a second person, final exports never change and every download is recorded; `xlsx` is a workbook built from the approved CSV (ADR-0024). The nightly expiry sweep reminds compliance and administrators of each year's deadline, the code's 30 June or a country's own date (ADR-0024, ADR-0027) (**compliance** or **administrator**) |
+| `GET /v1/disclosure/deadlines[?year=]`, `PUT\|DELETE /v1/disclosure/deadlines/:country` | a company's disclosure deadline per country, a month and day of the year after the reporting year, and where a year stands against each date; setting and clearing need a reason (ADR-0027) (**compliance** or **administrator**) |
 | `GET\|POST /v1/disclosure/consents`, `GET /v1/disclosure/recipients`, `PUT …/recipients/:kind/:erpId`, `PUT /v1/disclosure/expense-treatments/:category`, `PUT /v1/disclosure/lines/:source/:id` | a doctor's consent to individual disclosure per year (a grant needs evidence), recipients' city, address and identifier, how an expense category is disclosed, and a single line's classification (**compliance** or **administrator**, with a reason) |
 
 Every error is RFC 9457 `application/problem+json` — one shape, no exceptions. The ERP

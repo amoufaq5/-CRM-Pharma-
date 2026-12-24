@@ -58,7 +58,8 @@ export const en = {
   severity_urgent: "Urgent",
   receivedAgo: "Received {ago}",
   readAgo: "read {ago}",
-  inboxNote: "Shown as the server wrote it. Marking a notice read keeps the first time you read it, on every device you use.",
+  inboxNote:
+    "Shown as the server wrote it, in the language you chose on the More screen, or your company's default if you have not chosen. A notice keeps the language it was written in. Marking a notice read keeps the first time you read it, on every device you use.",
   needsNetworkToMark: "Marking read needs a network: your inbox is kept on the server, so another device sees the same thing.",
   badgeLabel: { one: "{count} unread notice", other: "{count} unread notices" },
   notFoundNotice: "That notice is no longer in your inbox — it may have been removed by the retention rule.",

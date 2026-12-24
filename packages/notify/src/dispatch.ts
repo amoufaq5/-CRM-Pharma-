@@ -176,6 +176,7 @@ export async function claimDue(
               'severity', n.severity,
               'subject', n.subject,
               'body', n.body,
+              'locale', n.locale,
               'recipient', jsonb_build_object('repProfileId', rp.id, 'displayName', rp.display_name),
               'subjectRef', jsonb_build_object('table', n.subject_table, 'id', n.subject_id),
               'payload', n.payload,

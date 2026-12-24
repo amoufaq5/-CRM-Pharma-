@@ -176,3 +176,26 @@ describe("integrity", () => {
     expect(admin.receipts.status).toBe("ok");
   });
 });
+
+describe("the company's notice language (docs/ADR-0027)", () => {
+  it("is shown, saved with a reason, and read back", async () => {
+    const { loadCompanyLanguage, renderLanguagePage, resetLanguageViewForTest } = await import("./language.js");
+    resetLanguageViewForTest();
+    state.roles = ["administrator"];
+    const server = installFakeServer();
+    server.answer("GET", "/v1/admin/company-language", { status: 200, body: { defaultLocale: "en", configured: false } });
+    await loadCompanyLanguage();
+    let html = renderLanguagePage();
+    expect(html).toContain("no administrator has chosen yet");
+    expect(html).toContain('<option value="ar" lang="ar">العربية</option>');
+    setLocale("ar");
+    html = renderLanguagePage();
+    expect(html).toContain("لغة الإشعارات في الشركة");
+    expect(visibleEntries().map((e) => e.path)).toContain("/admin/language");
+  });
+
+  it("is listed for administrators only", () => {
+    state.roles = ["compliance"];
+    expect(visibleEntries().map((e) => e.path)).not.toContain("/admin/language");
+  });
+});

@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 
+import { noticeText } from "./notice-text.js";
 import { raiseNotification } from "./raise.js";
 
 /**
@@ -306,7 +307,6 @@ export async function notifyPendingApprovals(
  * would make the second notice disappear into the first.
  */
 function buildNotice(n: NoticeRow): Parameters<typeof raiseNotification>[2] {
-  const what = n.four_eyes_columns.join(", ");
   const common = {
     kind: "config_change_awaiting_approval" as const,
     // `warning` rather than `info`: nothing is broken, but a colleague is blocked on this
@@ -316,6 +316,13 @@ function buildNotice(n: NoticeRow): Parameters<typeof raiseNotification>[2] {
     subjectTable: "crm.config_proposal",
     subjectId: n.proposal_id,
     payload: { tableName: n.table_name, columns: n.four_eyes_columns, why: n.why },
+  };
+  const facts = {
+    proposedBy: n.proposed_by_name,
+    columns: n.four_eyes_columns,
+    table: n.table_name,
+    reason: n.proposed_reason,
+    role: n.role,
   };
   if (n.why === "overdue") {
     return {
@@ -330,71 +337,26 @@ function buildNotice(n: NoticeRow): Parameters<typeof raiseNotification>[2] {
       // `warning` because somebody is blocked on the reader; this one is `urgent` because the
       // thing that has gone wrong is that nobody acted on the first one.
       severity: "urgent" as const,
-      subject: `Overdue: ${what} has been waiting ${n.waiting_days} day(s) for a second signature`,
-      body:
-        `${n.proposed_by_name} asked to change ${what} on ${n.table_name} ` +
-        `${n.waiting_days} day(s) ago — "${n.proposed_reason}" — and it is past the date it ` +
-        `should have been decided by. It takes a second holder of the ${n.role} grant to ` +
-        `approve or reject it, and nothing happens until somebody does. This is the only ` +
-        `reminder: nobody will be told again.`,
+      text: noticeText("config_change_approval_overdue", { ...facts, waitingDays: n.waiting_days }),
       dedupKey: `config_proposal:${n.proposal_id}:overdue`,
     };
   }
-  if (n.why === "all_away") {
-    return {
-      ...common,
-      subject: `A change to ${what} waits: everybody who can approve it is away`,
-      body:
-        `${n.proposed_by_name} asked to change ${what} on ${n.table_name} — ` +
-        `"${n.proposed_reason}". Every other holder of the ${n.role} grant is recorded as away` +
-        (n.back_at === null ? "" : ` (the first is back at ${n.back_at})`) +
-        `, so nobody is expected to decide it until then. They can still approve it if they choose. ` +
-        `Granting ${n.role} to somebody who is here, or a holder cancelling their absence, is what ` +
-        `moves it sooner.`,
-      dedupKey: `config_proposal:${n.proposal_id}:all_away`,
-    };
-  }
-  if (n.why === "can_decide" && n.standing === "delegate") {
-    return {
-      ...common,
-      subject: `${n.proposed_by_name} needs a second signature on ${what}`,
-      body:
-        `${n.proposed_by_name} asked to change ${what} on ${n.table_name} — ` +
-        `"${n.proposed_reason}". ${n.on_behalf_of_name ?? "A colleague"} is away and named you ` +
-        `for their four-eyes approvals; you hold the ${n.role} grant, so you can approve or reject it.`,
-      dedupKey: `config_proposal:${n.proposal_id}:awaiting`,
-    };
-  }
-  if (n.why === "can_decide" && n.away) {
-    return {
-      ...common,
-      subject: `${n.proposed_by_name} needs a second signature on ${what}`,
-      body:
-        `${n.proposed_by_name} asked to change ${what} on ${n.table_name} — ` +
-        `"${n.proposed_reason}". You are recorded as away, and so is every other holder of the ` +
-        `${n.role} grant, so it waits for one of you. You cannot approve your own.`,
-      dedupKey: `config_proposal:${n.proposal_id}:awaiting`,
-    };
-  }
-  if (n.why === "can_decide") {
-    return {
-      ...common,
-      subject: `${n.proposed_by_name} needs a second signature on ${what}`,
-      body:
-        `${n.proposed_by_name} asked to change ${what} on ${n.table_name} — ` +
-        `"${n.proposed_reason}". It takes two people, so it cannot happen until you or ` +
-        `another holder of the ${n.role} grant approves it. You cannot approve your own.`,
-      dedupKey: `config_proposal:${n.proposal_id}:awaiting`,
-    };
-  }
-  return {
-    ...common,
-    subject: `A change to ${what} is stuck: nobody can approve it`,
-    body:
-      `${n.proposed_by_name} asked to change ${what} on ${n.table_name} — ` +
-      `"${n.proposed_reason}". It takes two different people and there is nobody else in ` +
-      `this tenant holding the ${n.role} grant, so it cannot be approved by anyone. ` +
-      `Granting ${n.role} to a second rep is what unblocks it, and that is yours to do.`,
-    dedupKey: `config_proposal:${n.proposal_id}:blocked`,
-  };
+  const why =
+    n.why === "all_away"
+      ? "all_away"
+      : n.why === "can_decide"
+        ? n.standing === "delegate"
+          ? "delegate"
+          : n.away
+            ? "away"
+            : "can_decide"
+        : "blocked";
+  const text = noticeText("config_change_awaiting_approval", {
+    ...facts,
+    why,
+    onBehalfOf: n.on_behalf_of_name,
+    backAt: n.back_at,
+  });
+  const dedupSuffix = why === "all_away" ? "all_away" : why === "blocked" ? "blocked" : "awaiting";
+  return { ...common, text, dedupKey: `config_proposal:${n.proposal_id}:${dedupSuffix}` };
 }

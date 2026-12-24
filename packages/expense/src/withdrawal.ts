@@ -1,4 +1,4 @@
-import { raiseNotification } from "@crm/notify";
+import { noticeText, raiseNotification } from "@crm/notify";
 import type { PoolClient } from "pg";
 
 import {
@@ -151,11 +151,12 @@ export async function withdrawClaim(
       recipientRepProfileId: withdrawn.rep_profile_id,
       kind: "expense_withdrawn",
       severity: "warning",
-      subject: `Your expense claim was closed: ${withdrawn.currency} ${withdrawn.amount}`,
-      body:
-        `Your ${withdrawn.currency} ${withdrawn.amount} claim from ${withdrawn.incurred_on} was refused in the ERP, ` +
-        `and your manager has closed it, so it will not be paid. Their reason: ${trimmed.slice(0, 500)} ` +
-        `If something can be corrected, file a new claim that corrects this one.`,
+      text: noticeText("expense_withdrawn", {
+        currency: withdrawn.currency,
+        amount: String(withdrawn.amount),
+        incurredOn: String(withdrawn.incurred_on),
+        reason: trimmed,
+      }),
       subjectTable: "crm.expense_claim",
       subjectId: withdrawn.id,
       dedupKey: `expense-withdrawn:${withdrawn.id}`,

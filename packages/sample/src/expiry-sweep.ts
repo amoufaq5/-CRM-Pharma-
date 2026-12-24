@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 
-import { raiseForSupervisors, raiseNotification } from "@crm/notify";
+import { noticeText, raiseForSupervisors, raiseNotification } from "@crm/notify";
 
 import { enqueueErpMirror } from "./erp-mirror.js";
 import { translateSampleError } from "./errors.js";
@@ -386,17 +386,24 @@ export async function sweepExpiredStock(
         recipientRepProfileId: holding.rep_profile_id,
         kind: "disposal_obligation_raised",
         severity: "warning",
-        subject: isContinuation
-          ? `Expired stock back in your custody: lot ${holding.lot_number}`
-          : `Expired stock to dispose of: lot ${holding.lot_number}`,
-        body: isContinuation
-          ? `${holding.quantity_on_hand} unit(s) of lot ${holding.lot_number} are back on your ` +
-            `balance. This is the same disposal you were told about on ` +
-            `${obligation.discovered_on} and the deadline has not moved: record a destruction ` +
-            `or return it to a warehouse by ${obligation.due_by}.`
-          : `${holding.quantity_on_hand} unit(s) of lot ${holding.lot_number} expired on ` +
-            `${holding.expiry_date}. Record a destruction or return it to a warehouse by ` +
-            `${obligation.due_by}.`,
+        text: noticeText(
+          "disposal_obligation_raised",
+          isContinuation
+            ? {
+                continuation: true,
+                lotNumber: holding.lot_number,
+                quantity: String(holding.quantity_on_hand),
+                discoveredOn: String(obligation.discovered_on),
+                dueBy: String(obligation.due_by),
+              }
+            : {
+                continuation: false,
+                lotNumber: holding.lot_number,
+                quantity: String(holding.quantity_on_hand),
+                expiryDate: String(holding.expiry_date),
+                dueBy: String(obligation.due_by),
+              },
+        ),
         // Scoped to the lot and the event, with no date in it: the key is what makes a
         // nightly sweep tell them once rather than every night. A continuation is keyed
         // to its own obligation instead, so each return is news exactly once.
@@ -492,7 +499,6 @@ export async function sweepExpiredStock(
       );
       const lotNumber = lotRows[0]?.lot_number ?? row.lot_id;
       const detail = {
-        subject: `OVERDUE: expired stock not disposed of (lot ${lotNumber})`,
         dedupKey: `disposal:${row.lot_id}:overdue`,
         subjectTable: "crm.disposal_obligation",
         subjectId: row.id,
@@ -505,9 +511,7 @@ export async function sweepExpiredStock(
         kind: "disposal_obligation_overdue",
         // Urgent for the rep holding it: this is the finding an inspection would open with.
         severity: "urgent",
-        body:
-          `Lot ${lotNumber} was due to be disposed of by ${row.due_by} and is still on your ` +
-          `balance. Record a destruction or return it to a warehouse now.`,
+        text: noticeText("disposal_obligation_overdue", { audience: "holder", lotNumber, dueBy: row.due_by }),
       });
       notified += 1;
 
@@ -518,9 +522,7 @@ export async function sweepExpiredStock(
         ...detail,
         kind: "disposal_obligation_overdue",
         severity: "warning",
-        body:
-          `Lot ${lotNumber} on a rep's balance was due for disposal by ${row.due_by} and has ` +
-          `not been actioned.`,
+        text: noticeText("disposal_obligation_overdue", { audience: "supervisor", lotNumber, dueBy: row.due_by }),
       }, { on: today });
       notified += escalations.length;
     }

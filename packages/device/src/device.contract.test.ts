@@ -8,7 +8,7 @@ import {
   withAttribution,
   withTenantContext,
 } from "@crm/db";
-import { raiseNotification, type FetchLike } from "@crm/notify";
+import { noticeText, raiseNotification, type FetchLike } from "@crm/notify";
 import { generateKeyPairSync } from "node:crypto";
 
 import { listDevices, registerDevice, revokeDevice } from "./devices.js";
@@ -83,8 +83,7 @@ describe("phones, pushes and the offline policy (0090, 0091)", () => {
         recipientRepProfileId: recipient,
         kind: "sample_transfer_awaiting_acceptance",
         severity: "warning",
-        subject: "Dr Layla Haddad has not signed for lot L-221",
-        body: "3 units",
+        text: noticeText("sample_transfer_awaiting_acceptance", { sender: "Dr Layla Haddad", quantity: "3", lotNumber: "L-221" }),
         dedupKey: dedup,
       }),
     );

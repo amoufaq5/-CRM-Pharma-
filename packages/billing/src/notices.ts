@@ -1,4 +1,4 @@
-import { raiseNotification } from "@crm/notify";
+import { noticeText, raiseNotification, type NoticeText } from "@crm/notify";
 import type { PoolClient } from "pg";
 
 import { crmBand, type UserBandId } from "./catalog.js";
@@ -23,60 +23,24 @@ export interface BandNotice {
   readonly freeUntil?: string | null;
 }
 
-function capText(band: UserBandId): string {
-  const b = crmBand(band);
-  return b.maxUsers === null ? "a quoted plan" : `the ${String(b.maxUsers)}-user band`;
+/**
+ * How loud a band notice is, and what it says in each language. The sentences are in `@crm/notify`'s
+ * notice texts (docs/ADR-0027); the band's cap is read here, from the catalog, and handed over.
+ */
+export function bandNoticeText(n: BandNotice): { readonly text: NoticeText; readonly severity: "info" | "warning" } {
+  const severity: "info" | "warning" = n.event === "moved_up" || n.event === "moved_up_in_free_month" ? "info" : "warning";
+  return {
+    severity,
+    text: noticeText("billing_band_changed", {
+      event: n.event,
+      users: n.users,
+      fromMaxUsers: crmBand(n.fromBand).maxUsers,
+      toMaxUsers: crmBand(n.toBand).maxUsers,
+      freeUntil: n.freeUntil ?? null,
+    }),
+  };
 }
 
-export function bandNoticeText(n: BandNotice): { readonly subject: string; readonly body: string; readonly severity: "info" | "warning" } {
-  switch (n.event) {
-    case "moved_up":
-      return {
-        severity: "info",
-        subject: `The CRM plan moved up to ${capText(n.toBand)}`,
-        body:
-          `${String(n.users)} people can now sign in to the CRM, more than ${capText(n.fromBand)} covers, so the plan moved to ` +
-          `${capText(n.toBand)} at once. The difference for the rest of this billing period is invoiced now. Nobody was refused. ` +
-          `If you disable logins, the plan moves back down at renewal.`,
-      };
-    case "moved_up_in_free_month":
-      return {
-        severity: "info",
-        subject: `The CRM plan moved up to ${capText(n.toBand)}`,
-        body:
-          `${String(n.users)} people can now sign in to the CRM, more than ${capText(n.fromBand)} covers, so the plan moved to ` +
-          `${capText(n.toBand)} at once. Your first CRM month is free${n.freeUntil != null ? ` until ${n.freeUntil.slice(0, 10)}` : ""}, ` +
-          `so nothing is charged for the move now; when the free month ends, the rest of the billing period is invoiced at ` +
-          `${capText(n.toBand)}. Nobody was refused.`,
-      };
-    case "over_trial_cap":
-      return {
-        severity: "warning",
-        subject: "The CRM trial covers 10 users",
-        body:
-          `${String(n.users)} people can now sign in to the CRM and the trial covers ${capText(n.fromBand)}. Nobody was refused. ` +
-          `The plan moves to ${capText(n.toBand)} when the trial ends and a card is on file.`,
-      };
-    case "needs_quote":
-      return {
-        severity: "warning",
-        subject: "The CRM needs a quoted plan",
-        body:
-          `${String(n.users)} people can now sign in to the CRM, more than the largest listed band covers (200). Nobody was refused. ` +
-          `Ask CrossEngin for a quoted plan; until then the current plan stays as it is.`,
-      };
-    case "move_up_not_configured":
-      return {
-        severity: "warning",
-        subject: "The CRM plan could not be moved up",
-        body:
-          `${String(n.users)} people can now sign in to the CRM, more than ${capText(n.fromBand)} covers. Nobody was refused. ` +
-          `This deployment has no Stripe key, so the plan was not changed; the operator has been told in the log.`,
-      };
-  }
-}
-
-/** Tells every current administrator once. Returns how many new notices were raised. */
 export async function notifyBandAdministrators(tx: PoolClient, tenantId: string, n: BandNotice): Promise<number> {
   const text = bandNoticeText(n);
   const { rows: admins } = await tx.query<{ rep_profile_id: string }>(
@@ -88,8 +52,7 @@ export async function notifyBandAdministrators(tx: PoolClient, tenantId: string,
       recipientRepProfileId: admin.rep_profile_id,
       kind: "billing_band_changed",
       severity: text.severity,
-      subject: text.subject,
-      body: text.body,
+      text: text.text,
       dedupKey: `billing-band:${n.event}:${n.itemId}:${n.fromBand}:${n.toBand}`,
       payload: { event: n.event, fromBand: n.fromBand, toBand: n.toBand, users: n.users, ...(n.freeUntil != null ? { freeUntil: n.freeUntil } : {}) },
     });
@@ -126,10 +89,7 @@ export async function notifyTrialStuck(tx: PoolClient, tenantId: string, attempt
       recipientRepProfileId: admin.rep_profile_id,
       kind: "billing_trial_stuck",
       severity: "urgent",
-      subject: "Setting up this company's CRM subscription keeps failing",
-      body:
-        `The CRM has tried ${String(attempts)} times to set up this company's CRM line in Stripe and each attempt failed. ` +
-        `The last answer was: ${reason.slice(0, 300)}. It keeps trying; whoever runs the deployment's Stripe account needs to fix the cause.`,
+      text: noticeText("billing_trial_stuck", { attempts, reason }),
       dedupKey: `billing-trial-stuck:${String(attempts)}`,
       payload: { attempts, reason: reason.slice(0, 300) },
     });

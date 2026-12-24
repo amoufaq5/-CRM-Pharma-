@@ -181,7 +181,8 @@ Every new screen string is in both catalogs: the absence form's times, the compa
 per-kind delegate fields and their descriptions on an absence, the company time-zone setting on the
 policy screen, the queue's delegate and away lines, a delegate's decision on a request, and the
 four-eyes drift block and its confirmation. The i18n parity tests pass. Server notice sentences are
-English, as every other server notice is. No new notification kind was added, so the push titles
+English, as every other server notice is (closed by ADR-0027 §1: they are now written in the reader's
+language). No new notification kind was added, so the push titles
 (bilingual, per kind) are unchanged.
 
 ## Upgrade

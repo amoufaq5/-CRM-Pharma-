@@ -24,6 +24,7 @@ export interface HubEntry {
 export const HUB_ENTRIES: readonly HubEntry[] = [
   { path: "/admin/roles", label: () => t("rolesMenu"), description: () => t("rolesMenuDescription"), for: "any" },
   { path: "/config", label: () => t("configMenu"), description: () => t("configMenuDescription"), for: "any" },
+  { path: "/admin/language", label: () => t("languageMenu"), description: () => t("languageMenuDescription"), for: "administrator" },
   { path: "/admin/integrity", label: () => t("integrityMenu"), description: () => t("integrityMenuDescription"), for: "administrator" },
   { path: "/admin/notifications", label: () => t("endpointsMenu"), description: () => t("endpointsMenuDescription"), for: "administrator" },
   { path: "/admin/notifications/limits", label: () => t("limitsMenu"), description: () => t("limitsMenuDescription"), for: "administrator" },

@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 
-import { raiseForSupervisors, raiseNotification } from "@crm/notify";
+import { noticeText, raiseForSupervisors, raiseNotification } from "@crm/notify";
 
 import { ControlledUnitsError, SampleIssueError, translateSampleError } from "./errors.js";
 import { caseOnlyCollisions, caseOnlyMatch, normaliseSerial } from "./serials.js";
@@ -447,10 +447,7 @@ async function notifyAwaitingReceipt(
     recipientRepProfileId: repProfileId,
     kind: "sample_issue_awaiting_receipt",
     severity: "info",
-    subject: `The warehouse issued you ${quantity} of lot ${lot.lot_number}`,
-    body:
-      `The warehouse issued ${quantity} unit(s) of lot ${lot.lot_number} to you in the ERP. ` +
-      `Confirm it when it arrives, or report what differs. Until then none of it can be handed out.`,
+    text: noticeText("sample_issue_awaiting_receipt", { quantity: String(quantity), lotNumber: lot.lot_number }),
     dedupKey: `issue:${issueId}:awaiting`,
     subjectTable: "crm.sample_issue",
     subjectId: issueId,
@@ -689,11 +686,13 @@ export async function disputeIssue(
   await raiseForSupervisors(tx, tenantId, issue.rep_profile_id, {
     kind: "sample_issue_disputed",
     severity: "warning",
-    subject: `${issue.rep_name} reported a difference in a sample delivery`,
-    body:
-      `${issue.rep_name} reported ${input.kind.replace("_", " ")} on ${issue.quantity} unit(s) of lot ` +
-      `${issue.lot_number ?? "(unnamed)"}: ${String(input.receivedQuantity)} received. ` +
-      `None of it can be handed out until you resolve it.`,
+    text: noticeText("sample_issue_disputed", {
+      repName: issue.rep_name,
+      dispute: input.kind,
+      quantity: String(issue.quantity),
+      lotNumber: issue.lot_number ?? null,
+      receivedQuantity: String(input.receivedQuantity),
+    }),
     dedupKey: `issue:${issue.id}:disputed`,
     subjectTable: "crm.sample_issue",
     subjectId: issue.id,

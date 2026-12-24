@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 
-import { raiseNotification } from "@crm/notify";
+import { noticeText, raiseNotification } from "@crm/notify";
 
 import {
   ControlledUnitsError,
@@ -490,10 +490,7 @@ export async function transferOut(
     recipientRepProfileId: input.toRepProfileId,
     kind: "sample_transfer_awaiting_acceptance",
     severity: "warning",
-    subject: `${sender} sent you ${String(input.quantity)} of lot ${lotNumber}`,
-    body:
-      `${sender} transferred ${String(input.quantity)} unit(s) of lot ${lotNumber} to you. ` +
-      `It stays on their balance as in-transit until you accept it.`,
+    text: noticeText("sample_transfer_awaiting_acceptance", { sender, quantity: String(input.quantity), lotNumber }),
     // Keyed on the transfer, so a replayed offline sync of the same transfer does not
     // notify twice.
     dedupKey: `transfer:${movement.id}:awaiting`,

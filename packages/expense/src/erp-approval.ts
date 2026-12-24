@@ -1,5 +1,5 @@
 import { withTenantContext } from "@crm/db";
-import { raiseForSupervisors, raiseNotification } from "@crm/notify";
+import { noticeText, raiseForSupervisors, raiseNotification, type ErpExpenseStepWord } from "@crm/notify";
 import { movedStateOf } from "@crm/relay";
 import type { PoolClient } from "pg";
 
@@ -386,7 +386,7 @@ async function advanceOne(
   }
 }
 
-const STEP_WORDS: Readonly<Record<ErpApprovalStep, string>> = {
+const STEP_WORDS: Readonly<Record<ErpApprovalStep, ErpExpenseStepWord>> = {
   create: "record",
   "transition:submit": "submit",
   "transition:approve": "approve",
@@ -403,11 +403,7 @@ async function raiseErpApprovalRefused(
   decision: Extract<ApprovalDecision, { kind: "refused" }>,
 ): Promise<number> {
   const money = `${claim.currency} ${claim.amount}`;
-  const word = STEP_WORDS[decision.step];
-  const why = decision.reason !== null ? ` Reason: ${decision.reason.slice(0, 300)}` : "";
-  const retry =
-    `Retry the write (POST /v1/erp-writes/${decision.outboxId}/retry) once it can succeed; the ` +
-    `ERP then shows a fresh request to approve and the claim continues on its own.`;
+  const step = STEP_WORDS[decision.step];
   const detail = blockedDetail(
     claim,
     `expense-erp-approval:${claim.id}:${decision.outboxId}:${decision.reviveCount}`,
@@ -422,38 +418,28 @@ async function raiseErpApprovalRefused(
   );
 
   if (decision.movedInErpTo !== null) {
-    return raiseMovedInErp(tx, tenantId, claim, decision, detail, money, word, decision.movedInErpTo);
+    return raiseMovedInErp(tx, tenantId, claim, decision, detail, money, step, decision.movedInErpTo);
   }
 
-  const supervisorBody = decision.secondPersonRequired
-    ? `The ERP refused the "${word}" step of a ${money} expense from ${claim.incurred_on} under its ` +
-      `segregation of duties: the person who created the ERP record cannot also approve it. A ` +
-      `SECOND person in the ERP, with the approve permission on Expense, must approve it. ${retry}`
-    : `A person in the ERP declined the "${word}" step of a ${money} expense from ` +
-      `${claim.incurred_on}, so the claim is posted but cannot be reimbursed.${why} If the ` +
-      `decision was a mistake, ${retry.charAt(0).toLowerCase()}${retry.slice(1)}`;
-
+  const refused = {
+    case: "erp_refused",
+    money,
+    incurredOn: String(claim.incurred_on),
+    step,
+    secondPersonRequired: decision.secondPersonRequired,
+    outboxId: decision.outboxId,
+    reason: decision.reason,
+  } as const;
   const told = await raiseNotification(tx, tenantId, {
     ...detail,
     recipientRepProfileId: claim.rep_profile_id,
     severity: "warning",
-    subject: decision.secondPersonRequired
-      ? `Your expense needs a second approver in the ERP: ${money}`
-      : `Your expense was not approved in the ERP: ${money}`,
-    body: decision.secondPersonRequired
-      ? `Your ${money} claim from ${claim.incurred_on} reached the ERP, but its rules need a ` +
-        `different person to approve it than the one who created it there. Your manager has ` +
-        `been told; nothing is lost.`
-      : `Your ${money} claim from ${claim.incurred_on} reached the ERP, but the "${word}" step ` +
-        `was declined there.${why} Your manager has been told.`,
+    text: noticeText("expense_post_blocked", { ...refused, audience: "rep" }),
   });
   const escalations = await raiseForSupervisors(tx, tenantId, claim.rep_profile_id, {
     ...detail,
     severity: "urgent",
-    subject: decision.secondPersonRequired
-      ? `Expense needs a second approver in the ERP (${money})`
-      : `Expense refused in the ERP (${money})`,
-    body: supervisorBody,
+    text: noticeText("expense_post_blocked", { ...refused, audience: "supervisor" }),
   });
   return (told.created ? 1 : 0) + escalations.filter((e) => e.created).length;
 }
@@ -471,28 +457,28 @@ async function raiseMovedInErp(
   decision: Extract<ApprovalDecision, { kind: "refused" }>,
   detail: ReturnType<typeof blockedDetail>,
   money: string,
-  word: string,
+  step: ErpExpenseStepWord,
   state: string,
 ): Promise<number> {
+  const moved = {
+    case: "moved_in_erp",
+    money,
+    incurredOn: String(claim.incurred_on),
+    step,
+    state,
+    claimId: claim.id,
+    outboxId: decision.outboxId,
+  } as const;
   const told = await raiseNotification(tx, tenantId, {
     ...detail,
     recipientRepProfileId: claim.rep_profile_id,
     severity: "warning",
-    subject: `Your expense was changed in the ERP: ${money}`,
-    body:
-      `Your ${money} claim from ${claim.incurred_on} reached the ERP, but somebody there set its record to ` +
-      `"${state}" by hand before the "${word}" step ran. Your manager has been told.`,
+    text: noticeText("expense_post_blocked", { ...moved, audience: "rep" }),
   });
   const escalations = await raiseForSupervisors(tx, tenantId, claim.rep_profile_id, {
     ...detail,
     severity: "urgent",
-    subject: `Expense changed by hand in the ERP (${money})`,
-    body:
-      `The ERP record of a ${money} expense from ${claim.incurred_on} was set to "${state}" by somebody in the ` +
-      `ERP, outside the CRM, so the CRM's "${word}" step can never run against it and retrying will not help. ` +
-      `If that was the right decision, withdraw the claim in the CRM (POST /v1/expenses/${claim.id}/withdraw). ` +
-      `If it was a mistake, put the record right in the ERP first, then retry the write ` +
-      `(POST /v1/erp-writes/${decision.outboxId}/retry).`,
+    text: noticeText("expense_post_blocked", { ...moved, audience: "supervisor" }),
   });
   return (told.created ? 1 : 0) + escalations.filter((e) => e.created).length;
 }

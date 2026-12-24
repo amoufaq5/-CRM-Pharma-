@@ -55,12 +55,16 @@ export {
   type CorsDecision,
   type CorsPolicy,
 } from "./cors.js";
-// docs/ADR-0024: the disclosure deadline reminder, run nightly by the scheduler.
+// docs/ADR-0024, ADR-0027: the disclosure deadline reminder, run nightly by the scheduler.
 export {
+  CODE_DEADLINE,
   DISCLOSURE_WARNING_DAYS,
   disclosureDeadline,
   remindDisclosureDeadline,
   summariseDisclosureDeadline,
+  type CountryDeadline,
+  type DisclosureDeadlineGroup,
   type DisclosureDeadlineResult,
   type DisclosureDeadlineStage,
+  type DisclosureYearResult,
 } from "./handlers/disclosure-deadline.js";

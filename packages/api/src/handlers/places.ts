@@ -1,4 +1,4 @@
-import { raiseNotification } from "@crm/notify";
+import { noticeText, raiseNotification } from "@crm/notify";
 import type { PoolClient } from "pg";
 
 import type { Principal } from "../principal.js";
@@ -1797,8 +1797,12 @@ async function tellRedirected(tx: PoolClient, p: Principal, link: LinkView): Pro
     recipientRepProfileId: p.repProfileId,
     kind: "place_link_redirected",
     severity: "info",
-    subject: "A pharmacy link you recorded offline went to the pharmacy already in the register",
-    body: `Your link from ${doctor} to "${r.pharmacyName}" was recorded with ${link.pharmacy.name}, because the pharmacy you added was refused: ${r.reason}`,
+    text: noticeText("place_link_redirected", {
+      doctor,
+      queuedPharmacyName: r.pharmacyName,
+      pharmacyName: link.pharmacy.name,
+      reason: r.reason,
+    }),
     dedupKey: `place_link_redirected:${link.id}`,
     payload: {
       linkId: link.id,

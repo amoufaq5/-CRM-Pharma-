@@ -3,10 +3,12 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Pool, PoolClient } from "pg";
 import { withTenantContext } from "@crm/db";
-import { appPool, TENANT_NOTIFY as TENANT, fixtureAuthor, wipeEndpoints, registerFixtureTenant} from "@crm/db/testing";
+import { appPool, TENANT_NOTIFY as TENANT, fixtureAuthor, wipeEndpoints, registerFixtureTenant, withFixtureAttribution, wipeConfigChanges } from "@crm/db/testing";
 
 import { NotificationDispatcher, MAX_ATTEMPTS, nextDelayMs } from "./dispatch.js";
 import { inbox, markAllRead, markRead, unreadCount } from "./inbox.js";
+import { noticeText } from "./notice-text.js";
+import { companyLanguage, setCompanyLanguage, setRepLanguage } from "./language.js";
 import { raiseForSupervisors, raiseNotification } from "./raise.js";
 import { WebhookSender, verifyWebhook, type FetchLike } from "./sender.js";
 
@@ -105,11 +107,18 @@ describe("notifications", () => {
       recipientRepProfileId: REP,
       kind: "disposal_obligation_raised",
       severity: "warning",
-      subject: "Expired stock to dispose of",
-      body: "Lot LOT-A expired on 2026-03-31.",
+      text: noticeText("disposal_obligation_raised", {
+        continuation: false,
+        lotNumber: "LOT-A",
+        quantity: "3",
+        expiryDate: "2026-03-31",
+        dueBy: "2026-04-30",
+      }),
       dedupKey: "disposal:lot-a:raised",
       ...overrides,
     });
+
+  const OVERDUE = noticeText("disposal_obligation_overdue", { audience: "holder", lotNumber: "LOT-A", dueBy: "2026-04-30" });
 
   const addEndpoint = async (
     tx: PoolClient,
@@ -150,7 +159,15 @@ describe("notifications", () => {
       await inTenant(async (tx) => {
         await addEndpoint(tx, { url: "https://hooks.example.com/x" });
         const first = await raise(tx);
-        const second = await raise(tx, { body: "a later wording" });
+        const second = await raise(tx, {
+          text: noticeText("disposal_obligation_raised", {
+            continuation: false,
+            lotNumber: "LOT-A",
+            quantity: "4",
+            expiryDate: "2026-03-31",
+            dueBy: "2026-04-30",
+          }),
+        });
         expect(first.created).toBe(true);
         expect(first.deliveries).toBe(1);
         expect(second.created).toBe(false);
@@ -174,12 +191,56 @@ describe("notifications", () => {
       });
     });
 
+    it("writes each notice in its reader's language: their own choice, else the company's default (docs/ADR-0027)", async () => {
+      await inTenant(async (tx) => {
+        // No company setting and no choice: English, as before 0270.
+        expect((await raise(tx, { dedupKey: "lang:1" })).locale).toBe("en");
+        expect(await companyLanguage(tx, TENANT)).toEqual({ defaultLocale: "en", configured: false });
+      });
+      // The company default is a configuration change: refused without a signature (the last
+      // statement of its transaction, which the refusal aborts).
+      await expect(inTenant((tx) => setCompanyLanguage(tx, TENANT, "ar"))).rejects.toThrow();
+      await inTenant(async (tx) => {
+        await withFixtureAttribution(tx, TENANT, (t) => setCompanyLanguage(t, TENANT, "ar"));
+        expect(await companyLanguage(tx, TENANT)).toEqual({ defaultLocale: "ar", configured: true });
+        // Arabic for everyone who has not chosen...
+        const ar = await raise(tx, { dedupKey: "lang:2" });
+        expect(ar.locale).toBe("ar");
+        // ...and the person who chose English keeps English.
+        await setRepLanguage(tx, TENANT, MANAGER, "en");
+        expect((await raise(tx, { recipientRepProfileId: MANAGER, dedupKey: "lang:3" })).locale).toBe("en");
+        const { rows } = await tx.query<{ locale: string; subject: string; body: string }>(
+          "SELECT locale, subject, body FROM crm.notification WHERE tenant_id = $1 AND id = $2",
+          [TENANT, ar.id],
+        );
+        expect(rows[0]!.locale).toBe("ar");
+        expect(rows[0]!.subject).toMatch(/[\u0600-\u06FF]/);
+        expect(rows[0]!.body).toContain("LOT-A");
+        expect(rows[0]!.body).toContain("2026-04-30");
+        // The inbox says which.
+        expect((await inbox(tx, REP)).map((i) => i.locale).sort()).toEqual(["ar", "en"]);
+        // A notice already raised keeps its language when the choice changes.
+        await setRepLanguage(tx, TENANT, REP, "en");
+        expect((await raise(tx, { dedupKey: "lang:2" })).created).toBe(false);
+        const again = await tx.query<{ locale: string }>("SELECT locale FROM crm.notification WHERE tenant_id = $1 AND id = $2", [TENANT, ar.id]);
+        expect(again.rows[0]!.locale).toBe("ar");
+      });
+      // Back to how the suite found it.
+      await inTenant(async (tx) => {
+        await setRepLanguage(tx, TENANT, REP, null);
+        await setRepLanguage(tx, TENANT, MANAGER, null);
+        await withFixtureAttribution(tx, TENANT, (t) => t.query("DELETE FROM crm.company_language WHERE tenant_id = $1", [TENANT]));
+        // The two signed changes name the fixture author, which teardown deletes with the reps.
+        await wipeConfigChanges(tx, TENANT);
+      });
+    });
+
     it("refuses an unknown kind at the database, not silently", async () => {
       await inTenant(async (tx) => {
         await expect(
           // @ts-expect-error — the point is that the database refuses it even if a caller
-          // bypasses the type.
-          raise(tx, { kind: "something_invented" }),
+          // bypasses the type (and brings text that claims the same invented kind).
+          raise(tx, { kind: "something_invented", text: { kind: "something_invented", copies: noticeText("disposal_obligation_raised", { continuation: false, lotNumber: "L", quantity: "1", expiryDate: "2026-03-31", dueBy: "2026-04-30" }).copies } }),
         ).rejects.toThrow(/notification_kind_check|violates check constraint/);
       });
     });
@@ -207,7 +268,7 @@ describe("notifications", () => {
           });
           expect((await raise(tx, { kind: "disposal_obligation_raised" })).deliveries).toBe(0);
           expect(
-            (await raise(tx, { kind: "disposal_obligation_overdue", dedupKey: "d2", severity: "urgent" }))
+            (await raise(tx, { kind: "disposal_obligation_overdue", text: OVERDUE, dedupKey: "d2", severity: "urgent" }))
               .deliveries,
           ).toBe(1);
         });
@@ -277,8 +338,7 @@ describe("notifications", () => {
         const results = await raiseForSupervisors(tx, TENANT, REP, {
           kind: "call_plan_submitted",
           severity: "info",
-          subject: "A plan needs approval",
-          body: "…",
+          text: noticeText("call_plan_submitted", { repName: "Rep", cycleCode: "C1" }),
           dedupKey: "plan:1:submitted",
         });
         expect(results).toHaveLength(1);
@@ -320,8 +380,7 @@ describe("notifications", () => {
         const results = await raiseForSupervisors(tx, TENANT, MANAGER, {
           kind: "call_plan_submitted",
           severity: "info",
-          subject: "x",
-          body: "y",
+          text: noticeText("call_plan_submitted", { repName: "Rep", cycleCode: "C2" }),
           dedupKey: "plan:2:submitted",
         });
         expect(results).toEqual([]);
@@ -429,7 +488,7 @@ describe("notifications", () => {
         async (url, received) => {
           const raised = await inTenant(async (tx) => {
             await addEndpoint(tx, { url, minSeverity: "info" });
-            return raise(tx, { severity: "urgent", kind: "disposal_obligation_overdue" });
+            return raise(tx, { severity: "urgent", kind: "disposal_obligation_overdue", text: OVERDUE });
           });
 
           const result = await dispatcher().drainTenant(TENANT);
@@ -446,6 +505,8 @@ describe("notifications", () => {
           expect(payload["notificationId"]).toBe(raised.id);
           expect(payload["kind"]).toBe("disposal_obligation_overdue");
           expect(payload["severity"]).toBe("urgent");
+          // The language the subject and body are written in travels with them (docs/ADR-0027).
+          expect(payload["locale"]).toBe("en");
           // The recipient travels resolved, so a receiver needs no second lookup.
           expect((payload["recipient"] as Record<string, unknown>)["displayName"]).toBe("ntf-rep");
           expect(got.headers["x-crm-event"]).toBe("disposal_obligation_overdue");

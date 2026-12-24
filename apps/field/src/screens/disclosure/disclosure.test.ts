@@ -8,6 +8,7 @@ import { setLocale } from "../../i18n/index.js";
 import type { ApiTransport } from "../../transport.js";
 import {
   consentBody,
+  deadlineRequest,
   formRequest,
   loadExport,
   loadHome,
@@ -242,5 +243,68 @@ describe("the disclosure screens", () => {
     });
     setLocale("ar");
     expect(renderRecipients()).toContain("لا توجد موافقة مسجلة");
+  });
+
+  it("shows each country's deadline, the company's own dates, and the year's standing", async () => {
+    state.roles = ["compliance"];
+    const calls = transport({
+      "/v1/disclosure/exports": { kind: "ok", status: 200, body: { data: [] } },
+      "/v1/disclosure/expense-treatments": { kind: "ok", status: 200, body: { data: [] } },
+      "/v1/disclosure/deadlines": {
+        kind: "ok",
+        status: 200,
+        body: {
+          code: { month: 6, day: 30, template: "efpia" },
+          warningDays: 60,
+          countries: [{ country: "FR", month: 3, day: 31, template: "efpia", updatedAt: "2026-01-10T08:00:00.000Z" }],
+          year: {
+            year: 2025,
+            stage: "passed",
+            unplaced: 2,
+            countries: [
+              { country: "AE", deadline: "2026-06-30", template: "efpia", national: false, final: true },
+              { country: "FR", deadline: "2026-03-31", template: "efpia", national: true, final: false },
+            ],
+            groups: [],
+          },
+        },
+      },
+    });
+    await loadHome();
+    expect(calls).toContain("GET /v1/disclosure/deadlines?year=2025");
+    const html = renderHome();
+    expect(html).toContain("Deadlines by country");
+    expect(html).toContain("2025: overdue");
+    expect(html).toContain("FR · due");
+    expect(html).toContain("your company&#39;s date");
+    expect(html).toContain("no final export yet");
+    expect(html).toContain("2 transfer(s) cannot be placed");
+    expect(html).toContain("FR · March 31 of the year after");
+    expect(html).toContain('data-dsc-clear-deadline="FR"');
+    setLocale("ar");
+    const ar = renderHome();
+    expect(ar).toContain("المواعيد النهائية حسب البلد");
+    expect(ar).toContain("فات الموعد");
+    expect(ar).toContain("مارس");
+  });
+
+  it("keeps the exports when the deadlines cannot be read", async () => {
+    state.roles = ["compliance"];
+    transport({
+      "/v1/disclosure/exports": { kind: "ok", status: 200, body: { data: [EXPORT] } },
+      "/v1/disclosure/expense-treatments": { kind: "ok", status: 200, body: { data: [] } },
+    });
+    await loadHome();
+    const html = renderHome();
+    expect(html).toContain("2026 · AE · AED");
+    expect(html).toContain("The deadlines could not be read");
+  });
+
+  it("refuses a date some year does not have before sending it", () => {
+    expect(deadlineRequest("fr", "3", "31", "national code art. 12")).toEqual({ country: "FR", body: { month: 3, day: 31, reason: "national code art. 12" } });
+    expect(deadlineRequest("fr", "2", "29", "national code art. 12")).toEqual({ error: expect.stringContaining("29 February") });
+    expect(deadlineRequest("fr", "4", "31", "national code art. 12")).toEqual({ error: expect.stringContaining("29 February") });
+    expect(deadlineRequest("france", "3", "31", "national code art. 12")).toEqual({ error: expect.stringContaining("two-letter") });
+    expect(deadlineRequest("fr", "3", "31", "short")).toEqual({ error: expect.stringContaining("ten characters") });
   });
 });

@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 
 import { meetsSeverity, type NotificationKind, type Severity } from "./kinds.js";
+import { isNoticeLocale, type NoticeLocale, type NoticeText } from "./notice-text.js";
 
 /**
  * Raising a notification: the one way anything in this system tells someone.
@@ -18,8 +19,13 @@ export interface RaiseInput {
   readonly recipientRepProfileId: string;
   readonly kind: NotificationKind;
   readonly severity: Severity;
-  readonly subject: string;
-  readonly body: string;
+  /**
+   * What the notice says, rendered in every language (`noticeText`, docs/ADR-0027). The recipient's
+   * language picks one: their own choice, else the company's, else English (`crm.notice_locale`).
+   * Must have been rendered for `kind`; a text written for another kind is refused rather than
+   * delivered under the wrong heading.
+   */
+  readonly text: NoticeText;
   /**
    * Makes raising idempotent, and is why the nightly sweep can call this unconditionally.
    * Include everything that makes the signal distinct and nothing that does not: an id
@@ -35,6 +41,8 @@ export interface RaiseResult {
   readonly id: string;
   /** False when the dedup key had already been used for this recipient. */
   readonly created: boolean;
+  /** The language the notice was written in (that of the existing row when nothing was created). */
+  readonly locale: NoticeLocale;
   /** Webhook deliveries enqueued. Zero when nothing was created, or no endpoint matched. */
   readonly deliveries: number;
   /**
@@ -73,11 +81,25 @@ export async function raiseNotification(
   tenantId: string,
   input: RaiseInput,
 ): Promise<RaiseResult> {
+  if (input.text.kind !== input.kind) {
+    throw new Error(`notification text for ${input.text.kind} raised as ${input.kind}`);
+  }
+  // The recipient's language, asked once per recipient: a notice raised for three managers may be
+  // written three ways. The row records the language its words are in, so a reader can tell which
+  // it was even after the person changes theirs.
+  const { rows: lang } = await tx.query<{ locale: string }>("SELECT crm.notice_locale($1, $2) AS locale", [
+    tenantId,
+    input.recipientRepProfileId,
+  ]);
+  const asked = lang[0]?.locale;
+  const locale: NoticeLocale = isNoticeLocale(asked) ? asked : "en";
+  const copy = input.text.copies[locale];
+
   const { rows } = await tx.query<{ id: string }>(
     `INSERT INTO crm.notification
        (tenant_id, recipient_rep_profile_id, kind, severity, subject, body,
-        subject_table, subject_id, payload, dedup_key)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        subject_table, subject_id, payload, dedup_key, locale)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
      ON CONFLICT (tenant_id, recipient_rep_profile_id, dedup_key) DO NOTHING
      RETURNING id`,
     [
@@ -85,12 +107,13 @@ export async function raiseNotification(
       input.recipientRepProfileId,
       input.kind,
       input.severity,
-      input.subject,
-      input.body,
+      copy.subject,
+      copy.body,
       input.subjectTable ?? null,
       input.subjectId ?? null,
       JSON.stringify(input.payload ?? {}),
       input.dedupKey,
+      locale,
     ],
   );
 
@@ -98,12 +121,13 @@ export async function raiseNotification(
   if (created === undefined) {
     // Already raised. No second notification, and crucially no second delivery — a
     // nightly sweep must not page someone every night about the same carton.
-    const { rows: existing } = await tx.query<{ id: string }>(
-      `SELECT id FROM crm.notification
+    const { rows: existing } = await tx.query<{ id: string; locale: string }>(
+      `SELECT id, locale FROM crm.notification
         WHERE tenant_id = $1 AND recipient_rep_profile_id = $2 AND dedup_key = $3`,
       [tenantId, input.recipientRepProfileId, input.dedupKey],
     );
-    return { id: existing[0]!.id, created: false, deliveries: 0, unaddressable: 0 };
+    const was = existing[0]!;
+    return { id: was.id, created: false, locale: isNoticeLocale(was.locale) ? was.locale : "en", deliveries: 0, unaddressable: 0 };
   }
 
   // Fan out to whichever endpoints want this signal. Filtering here rather than at send
@@ -159,7 +183,7 @@ export async function raiseNotification(
     deliveries += 1;
   }
 
-  return { id: created.id, created: true, deliveries, unaddressable };
+  return { id: created.id, created: true, locale, deliveries, unaddressable };
 }
 
 /**

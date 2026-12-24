@@ -31,6 +31,7 @@ import { connect as tlsConnect, type ConnectionOptions, type TLSSocket } from "n
 
 import type { DkimSigner } from "./dkim.js";
 import type { ChannelSender, EndpointConfig, SendOutcome, WebhookPayload } from "./sender.js";
+import type { NoticeLocale } from "./notice-text.js";
 
 /**
  * Where in the conversation a reply came from.
@@ -472,23 +473,64 @@ function wrapBase64(text: string): string {
  * leaves the system by email.
  */
 export function composeBody(payload: WebhookPayload): string {
+  // The footer in the language the notice was written in (docs/ADR-0027): an Arabic notice
+  // under an English footer reads as two messages. Absent (a payload from before 0270) is English.
+  const w = FOOTER_WORDS[payload.locale ?? "en"];
   return toCrlf(
     [
       payload.body,
       "",
-      `Severity:  ${payload.severity}`,
-      `Signal:    ${payload.kind}`,
-      `Recipient: ${payload.recipient.displayName}`,
+      `${w.severity}  ${w.severities[payload.severity] ?? payload.severity}`,
+      `${w.signal}    ${payload.kind}`,
+      `${w.recipient} ${payload.recipient.displayName}`,
       ...(payload.subjectRef.table === null
         ? []
-        : [`Record:    ${payload.subjectRef.table} ${payload.subjectRef.id ?? "(none)"}`]),
-      `Raised:    ${payload.createdAt}`,
-      `Delivery:  ${payload.deliveryId}`,
+        : [`${w.record}    ${payload.subjectRef.table} ${payload.subjectRef.id ?? "(none)"}`]),
+      `${w.raised}    ${payload.createdAt}`,
+      `${w.delivery}  ${payload.deliveryId}`,
       "",
-      "Sent by the CRM. Replies are not read.",
+      w.sentBy,
     ].join("\n"),
   );
 }
+
+/** The footer's labels in each notice language. The values beside them are codes and stay as they are. */
+const FOOTER_WORDS: Readonly<
+  Record<
+    NoticeLocale,
+    {
+      readonly severity: string;
+      readonly severities: Readonly<Record<string, string>>;
+      readonly signal: string;
+      readonly recipient: string;
+      readonly record: string;
+      readonly raised: string;
+      readonly delivery: string;
+      readonly sentBy: string;
+    }
+  >
+> = {
+  en: {
+    severity: "Severity:",
+    severities: {},
+    signal: "Signal:",
+    recipient: "Recipient:",
+    record: "Record:",
+    raised: "Raised:",
+    delivery: "Delivery:",
+    sentBy: "Sent by the CRM. Replies are not read.",
+  },
+  ar: {
+    severity: "الأهمية:",
+    severities: { info: "معلومة", warning: "تحذير", urgent: "عاجل" },
+    signal: "الإشارة:",
+    recipient: "المستلم:",
+    record: "السجل:",
+    raised: "أُنشئ:",
+    delivery: "التسليم:",
+    sentBy: "أرسله نظام إدارة علاقات العملاء. لا تُقرأ الردود.",
+  },
+};
 
 /** The message, headers and all. */
 export function buildMessage(payload: WebhookPayload, opts: MessageOptions): string {
@@ -505,6 +547,7 @@ export function buildMessage(payload: WebhookPayload, opts: MessageOptions): str
     ["Message-ID", `<${payload.deliveryId}@${domainOf(opts.from)}>`],
     ["MIME-Version", "1.0"],
     ["Content-Type", 'text/plain; charset="utf-8"'],
+    ["Content-Language", payload.locale ?? "en"],
     ["Content-Transfer-Encoding", opts.encoding],
     // Stops a vacation autoresponder answering a robot, and stops the loop that follows.
     ["Auto-Submitted", "auto-generated"],

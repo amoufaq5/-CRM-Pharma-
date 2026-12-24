@@ -33,7 +33,7 @@
  * table came to be empty in the first place.
  */
 import type { PoolClient } from "pg";
-import { raiseNotification } from "@crm/notify";
+import { noticeText, raiseNotification } from "@crm/notify";
 
 import { evaluateStaleness, readFreshness } from "./snapshot-store.js";
 
@@ -368,25 +368,22 @@ async function notifyOrphans(
     `SELECT rep_profile_id FROM crm.role_holders('administrator')`,
   );
   const where = `${finding.sourceTable}.${finding.sourceColumn}`;
-  const age =
-    finding.snapshotAgeSeconds === null
-      ? "of unknown age"
-      : `last refreshed ${String(Math.round(finding.snapshotAgeSeconds / 60))} minute(s) ago`;
   let raised = 0;
   for (const holder of rows) {
     const result = await raiseNotification(tx, tenantId, {
       recipientRepProfileId: holder.rep_profile_id,
       kind: "referential_orphans_found",
       severity: "warning",
-      subject: `${String(finding.orphanCount)} row(s) in ${where} name a missing ${finding.erpEntity}`,
-      body:
-        `The nightly integrity check found ${String(finding.orphanCount)} of ${String(finding.checkedCount)} ` +
-        `row(s) in crm.${finding.sourceTable} whose ${finding.sourceColumn} is not in ` +
-        `crm.${finding.snapshotTable}, which was ${age}. That is one of two things, and both ` +
-        `need somebody to look: the ERP deleted a ${finding.erpEntity} and nothing told us, or a ` +
-        `write got past the validation that should have refused it. Examples: ` +
-        `${finding.orphanSample.slice(0, 5).join(", ")}. ` +
-        `This is the only notice for this reference — a later check that comes back clean closes it.`,
+      text: noticeText("referential_orphans_found", {
+        orphanCount: finding.orphanCount,
+        checkedCount: finding.checkedCount,
+        sourceTable: finding.sourceTable,
+        sourceColumn: finding.sourceColumn,
+        snapshotTable: finding.snapshotTable,
+        erpEntity: finding.erpEntity,
+        snapshotAgeMinutes: finding.snapshotAgeSeconds === null ? null : Math.round(finding.snapshotAgeSeconds / 60),
+        examples: finding.orphanSample,
+      }),
       dedupKey: `referential-orphans:${where}`,
       subjectTable: "crm.referential_check_run",
       subjectId: runId,

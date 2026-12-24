@@ -1,6 +1,6 @@
 import type { ErpStandingObservation, NextAgentCheck, WriteProbe } from "@crm/acl";
 import { withTenantContext } from "@crm/db";
-import { raiseNotification } from "@crm/notify";
+import { noticeText, raiseNotification, type ErpStandingNoticeCase } from "@crm/notify";
 import type { Pool, PoolClient } from "pg";
 
 /**
@@ -80,66 +80,26 @@ interface StandingRow {
 }
 
 /**
- * Who is told, and in which words. The sentence names the remedy, because an administrator who
- * reads "the ERP refused" with no next step is left to rediscover this module.
+ * How loud, and which sentence. The sentences themselves are in `@crm/notify`'s notice texts
+ * (docs/ADR-0027), in each language; each names the remedy, because an administrator who reads
+ * "the ERP refused" with no next step is left to rediscover this module.
  */
 function noticeFor(
   state: string,
   erpStatus: string | null,
-): { readonly severity: "info" | "warning" | "urgent"; readonly subject: string; readonly body: string } {
+): { readonly severity: "info" | "warning" | "urgent"; readonly case: ErpStandingNoticeCase } {
   switch (state) {
     case "writes_blocked":
-      if (erpStatus === "pending_deletion") {
-        return {
-          severity: "urgent",
-          subject: "The ERP has queued this workspace for deletion",
-          body:
-            "The ERP refuses every change to this workspace because a deletion of it has been verified there. " +
-            "The CRM is holding its queued ERP writes instead of sending them; they will be delivered only if the " +
-            "deletion is rejected in the ERP. If the deletion is intended, nothing more is needed here.",
-        };
-      }
-      return {
-        severity: "warning",
-        subject: `The ERP has ${erpStatus === "archived" ? "archived" : "suspended"} this workspace`,
-        body:
-          `The ERP reports this workspace as ${erpStatus ?? "blocked"} and refuses changes to it. The CRM is holding ` +
-          "its queued ERP writes and will send them once the ERP accepts writes again; nothing is lost. Ask the ERP " +
-          "administrator to reactivate the workspace if this is not intended.",
-      };
+      if (erpStatus === "pending_deletion") return { severity: "urgent", case: "queued_for_deletion" };
+      return { severity: "warning", case: erpStatus === "archived" ? "archived" : "suspended" };
     case "reads_blocked":
-      return {
-        severity: "urgent",
-        subject: "The ERP reports this workspace as deleted",
-        body:
-          "The ERP refuses every request for this workspace because it has been deleted there. The CRM has stopped " +
-          "sending ERP writes for it. Stopping the CRM's own processing of the workspace needs the ERP's deletion " +
-          "receipt, which the CRM's agent cannot read; an operator must confirm the deletion.",
-      };
+      return { severity: "urgent", case: "deleted" };
     case "presumed_erased":
-      return {
-        severity: "urgent",
-        subject: "The ERP appears to have erased this workspace",
-        body:
-          "The ERP first queued this workspace for deletion and now no longer accepts the CRM's agent key, which is " +
-          "what an erasure in the ERP does. The CRM has stopped sending ERP writes. This is presumed, not proven: a " +
-          "revoked key looks the same. An operator must confirm in the ERP before the CRM's own data is touched.",
-      };
+      return { severity: "urgent", case: "presumed_erased" };
     case "key_refused":
-      return {
-        severity: "warning",
-        subject: "The ERP no longer accepts the CRM's agent key",
-        body:
-          "The ERP answers 401 to the CRM's agent key for this workspace: the agent may have been suspended, revoked " +
-          "or its token rotated. The CRM is holding its queued ERP writes. Load a working key (see the ERP " +
-          "credential section of the deployment guide) and the queue is released within minutes.",
-      };
+      return { severity: "warning", case: "key_refused" };
     default:
-      return {
-        severity: "info",
-        subject: "The ERP accepts this workspace's writes again",
-        body: "The ERP accepts writes for this workspace again. The CRM has released the ERP writes it was holding.",
-      };
+      return { severity: "info", case: "released" };
   }
 }
 
@@ -191,8 +151,7 @@ export async function recordStanding(
         recipientRepProfileId: admin.rep_profile_id,
         kind: "erp_tenant_standing_changed",
         severity: notice.severity,
-        subject: notice.subject,
-        body: notice.body,
+        text: noticeText("erp_tenant_standing_changed", { case: notice.case, erpStatus }),
         // One notice per change of standing per administrator: the instant it changed is part of
         // the key, so a later return to the same state is a new event and is told again.
         dedupKey: `erp-standing:${r.current_state}:${erpStatus ?? "-"}:${since.toISOString()}`,

@@ -130,4 +130,22 @@ export const ar: TranslationOf<typeof en> = {
   selfTest_mismatch: "لا يعيد الإنتاج",
   selfTest_threw: "أخفق",
   formatVersion: "الصيغة {version}",
+
+  // لغة الإشعارات في الشركة (0270، docs/ADR-0027).
+  languageMenu: "لغة الإشعارات",
+  languageMenuDescription: "اللغة التي يكتب بها الخادم إشعاراته لمن لم يختر لغته.",
+  languageTitle: "لغة الإشعارات",
+  languageHeading: "لغة الإشعارات في الشركة",
+  languageIntro:
+    "يكتب الخادم كل إشعار باللغة التي اختارها قارئه في شاشة «المزيد». ولمن لم يختر يستخدم هذه اللغة. ينطبق التغيير على الإشعارات التي تُنشأ من الآن؛ ويبقى الإشعار المرسَل بلغته.",
+  languageCurrent: "الحالية: {language}.",
+  languageCurrentUnset: "الحالية: {language} — لم يختر أي مسؤول بعد.",
+  languageDefault: "اللغة لمن لم يختر",
+  languageReason: "السبب (يُسجَّل باسمك)",
+  languageSave: "حفظ",
+  languageSaved: "حُفظ. تُكتب الإشعارات التي تُنشأ من الآن بهذه اللغة لمن لم يختر.",
+  languageSayWhy: "اذكر السبب في جملة من عشرة أحرف على الأقل: يُسجَّل التغيير باسمك.",
+  languageNoNetwork: "يحتاج هذا إلى الشبكة. لم يتغيّر شيء.",
+  languageServerSaid: "رفض الخادم: {detail}",
+  languageMismatch: "لم يكن ردّ الخادم بالشكل الذي يتوقعه هذا التطبيق. حدّث التطبيق، أو أبلغ مسؤولًا.",
 };
