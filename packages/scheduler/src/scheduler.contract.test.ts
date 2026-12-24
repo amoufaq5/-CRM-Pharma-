@@ -271,6 +271,9 @@ describe("scheduler against a real database", () => {
     expect((ok as { detail: string }).detail).toContain("opened=1");
     expect((ok as { detail: string }).detail).toContain("autoWrittenOff=0");
     expect((ok as { detail: string }).detail).toContain("graceDays=30");
+    // The disclosure deadline (docs/ADR-0024) rides the same pass: on 10 April 2026 the 2025
+    // disclosure's 30 June deadline is 81 days away, outside the 60-day window, so nothing is read.
+    expect((ok as { detail: string }).detail).toContain("disclosure2025=not_yet due=2026-06-30");
 
     await withTenantContext(admin, TENANT, async (tx) => {
       const { rows } = await tx.query<{ status: string; due_by: string }>(

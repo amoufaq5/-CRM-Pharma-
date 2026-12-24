@@ -499,6 +499,7 @@ export function renderExport(): string {
     heading: th("downloadsHeading"),
     body: `${e.status === "final" ? "" : notice("warn", th("draftWarning"))}${actions(
       button({ label: th("downloadCsv"), variant: "secondary", data: { dscFile: "csv" }, disabled: !state.online }),
+      button({ label: th("downloadXlsx"), variant: "secondary", data: { dscFile: "xlsx" }, disabled: !state.online }),
       button({ label: th("downloadExcel"), variant: "secondary", data: { dscFile: "excel" }, disabled: !state.online }),
       button({ label: th("downloadNote"), variant: "secondary", data: { dscFile: "note" }, disabled: !state.online }),
     )}`,
@@ -547,7 +548,7 @@ async function download(id: string, format: string): Promise<void> {
       return;
     }
     const disposition = response.headers.get("content-disposition") ?? "";
-    const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `transfers-of-value.${format === "note" ? "txt" : "csv"}`;
+    const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `transfers-of-value.${format === "note" ? "txt" : format === "xlsx" ? "xlsx" : "csv"}`;
     const url = URL.createObjectURL(await response.blob());
     const a = document.createElement("a");
     a.href = url;

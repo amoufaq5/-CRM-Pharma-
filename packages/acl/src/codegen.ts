@@ -30,6 +30,10 @@ function tsType(field: UiFieldSchema): string {
       return "string | number";
     case "reference":
       return "string";
+    case "file":
+      // A stored file's id since the ERP's ADR-0487 — and whatever JSON a record written before the
+      // ERP had file storage holds there, which the ERP's own description says it may.
+      return "unknown";
     default:
       return "string";
   }
@@ -65,11 +69,10 @@ function literalUnion(values: readonly string[]): string {
 /**
  * Generates typed bindings from a tenant's served `/v1/meta/schema`.
  *
- * Generated, never hand-written, because three ERP behaviours punish guessing:
- * the pluraliser is naive (`Opportunity` -> `/v1/opportunitys`), an unknown
- * filter param is silently dropped rather than rejected, and a non-sortable
- * sort falls back to the view default without complaint. All three fail quietly
- * and in the direction of returning MORE data than asked for.
+ * Generated, never hand-written, because ERP behaviours punish guessing: the
+ * collection slugs moved once already (a literal `s` until the ERP's ADR-0546,
+ * the old spelling now a deprecated alias), and a non-sortable sort falls back to
+ * the view default without complaint, which fails quietly.
  *
  * The emitted `ERP_ENTITY_META` carries the server's own filterable, sortable
  * and searchable sets so a compile-time mistake is possible at all — and
@@ -84,6 +87,7 @@ export function generateTypes(schema: UiSchema, opts: { source?: string } = {}):
     entities.map((e) => ({
       name: e.name,
       slug: e.slug,
+      legacySlug: e.legacySlug ?? null,
       stateField: e.stateField,
       fields: e.fields.map((f) => ({
         name: f.name,
@@ -114,10 +118,10 @@ export function generateTypes(schema: UiSchema, opts: { source?: string } = {}):
     "// Produced by @crm/acl codegen from GET /v1/meta/schema.",
     "// Regenerate with: pnpm erp:codegen && pnpm erp:codegen:baseline",
     "//",
-    "// Hand-writing any of this is a bug waiting to happen. The ERP's pluraliser is",
-    "// naive (Opportunity -> /v1/opportunitys), an unknown filter param is silently",
-    "// ignored rather than rejected, and a non-sortable sort quietly falls back to the",
-    "// view's default. Each failure is invisible and widens the result set.",
+    "// Hand-writing any of this is a bug waiting to happen. The ERP's collection slugs",
+    "// moved once already (Opportunity was served as opportunitys until the ERP's ADR-0546 and",
+    "// is /v1/opportunities now, the old spelling a deprecated alias), and a non-sortable",
+    "// sort quietly falls back to the view's default.",
     "",
     `export const SCHEMA_SHA256 = ${JSON.stringify(schemaSha256)};`,
     "",
@@ -132,6 +136,7 @@ export function generateTypes(schema: UiSchema, opts: { source?: string } = {}):
       [
         `  ${e.name}: {`,
         `    slug: ${JSON.stringify(e.slug)},`,
+        `    legacySlug: ${JSON.stringify(e.legacySlug ?? null)}, // deprecated alias; never requested`,
         `    stateField: ${JSON.stringify(e.stateField)},`,
         `    filterable: [${e.filterableFields.map((f) => JSON.stringify(f)).join(", ")}] as const,`,
         `    sortable: [${e.sortableFields.map((f) => JSON.stringify(f)).join(", ")}] as const,`,
@@ -140,7 +145,7 @@ export function generateTypes(schema: UiSchema, opts: { source?: string } = {}):
         `    numericFields: [${e.fields
           .filter((f) => f.input === "number")
           .map((f) => JSON.stringify(f.name))
-          .join(", ")}] as const, // range filters and sorts on these are WRONG on --store pg (R19)`,
+          .join(", ")}] as const, // compared and sorted as numbers since the ERP's ADR-0333`,
         "  },",
       ].join("\n"),
     ),

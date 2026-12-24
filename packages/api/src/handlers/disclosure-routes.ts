@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
+
 import { z } from "zod";
 
 import { requireAnyRole, type Principal } from "../principal.js";
-import { validationFailed } from "../problems.js";
+import { ApiError, validationFailed } from "../problems.js";
 import type { HandlerResult, RequestContext, Router } from "../router.js";
-import { EXCEL_BOM, EXPENSE_TREATMENTS, LINE_TREATMENTS, TOV_COLUMNS } from "./disclosure.js";
+import { disclosureXlsx, EXCEL_BOM, EXPENSE_TREATMENTS, LINE_TREATMENTS, sha256Hex, TOV_COLUMNS } from "./disclosure.js";
+import { XLSX_CONTENT_TYPE } from "./xlsx.js";
 import {
   approveExport,
   computeDisclosure,
@@ -108,7 +111,8 @@ const LineBody = z
     path: ["recipient"],
   });
 
-const FORMATS = ["csv", "excel", "note"] as const;
+/** `xlsx` (docs/ADR-0024): a native workbook made from the approved CSV, typed numbers and all. */
+const FORMATS = ["csv", "excel", "xlsx", "note"] as const;
 
 /** The currency an export is in: the one asked for, or the marketing policy's reporting currency. */
 async function currencyFor(asked: string | undefined, tx: Parameters<Parameters<RouteHelpers["inTenant"]>[1]>[0]): Promise<string> {
@@ -336,6 +340,15 @@ export function registerDisclosureRoutes(router: Router<Principal>, h: RouteHelp
       const f = format ?? "csv";
       const out = await h.inTenant(ctx.principal, async (tx) => {
         const e = await getExport(tx, id);
+        // The stored CSV is what the digest was taken of; a file built from bytes that no longer hash
+        // to it would be a file nobody approved, so it is refused rather than served — and, refused,
+        // it is not recorded as downloaded. The note is built from the content, not the CSV.
+        if (f !== "note" && sha256Hex(e.csv) !== e.row.contentSha256) {
+          throw new ApiError(
+            "signature_mismatch",
+            `export ${e.row.id}: the stored file no longer matches its recorded digest ${e.row.contentSha256}; nothing is served`,
+          );
+        }
         await recordDownload(tx, ctx.principal.tenantId, id, ctx.principal.repProfileId, e.row.contentSha256, f);
         return e;
       });
@@ -346,6 +359,20 @@ export function registerDisclosureRoutes(router: Router<Principal>, h: RouteHelp
           status: 200,
           body: draftLine + out.content.methodology.join("\r\n\r\n") + "\r\n",
           headers: { "content-type": "text/plain; charset=utf-8", "content-disposition": `attachment; filename="${base}-note.txt"`, "x-content-sha256": out.row.contentSha256 },
+        };
+      }
+      if (f === "xlsx") {
+        const bytes = disclosureXlsx(out.csv, draftLine === "" ? null : draftLine.trimEnd());
+        return {
+          status: 200,
+          body: bytes,
+          headers: {
+            "content-type": XLSX_CONTENT_TYPE,
+            "content-disposition": `attachment; filename="${base}.xlsx"`,
+            // The approved content's digest, as for every format, and this file's own beside it.
+            "x-content-sha256": out.row.contentSha256,
+            "x-file-sha256": createHash("sha256").update(bytes).digest("hex"),
+          },
         };
       }
       const csv = draftLine + out.csv;

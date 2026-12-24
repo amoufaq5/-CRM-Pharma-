@@ -113,6 +113,7 @@ export const en = {
   event_downloaded: "Downloaded",
   downloadsHeading: "Files",
   downloadCsv: "CSV",
+  downloadXlsx: "Excel workbook (.xlsx)",
   downloadExcel: "CSV for Excel",
   downloadNote: "Methodological note",
   draftWarning: "A draft is not approved: its files say so on the first line and must not be published.",

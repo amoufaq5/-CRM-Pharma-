@@ -324,39 +324,25 @@ expect(
 
 // The ERP's slugs are English plurals since its ADR-0546, and the old naive spelling of each is
 // still served as a DEPRECATED ALIAS of the same operation, with RFC 9745's `Deprecation` header.
-// So the ACL's fallback pluraliser, which reproduces the old naive rule, still reaches a live route
-// for every entity — through the alias where the canonical slug moved (docs/ADR-0021 §9).
-const fallbackMisses = [];
-const fallbackDeprecated = [];
-for (const e of entities) {
-  const guess = resourceSlug(e.name);
-  if (guess === e.slug) continue;
-  const res = await fetch(`${ERP_BASE}/v1/${guess}?limit=1`, { headers: { authorization: `Bearer ${goodToken}`, "x-tenant-id": TENANT } });
-  await res.text();
-  if (res.status === 404) fallbackMisses.push(`${e.name}: /v1/${guess}`);
-  else if (res.headers.get("deprecation") !== null) fallbackDeprecated.push(`${guess} -> ${e.slug}`);
-  else fallbackMisses.push(`${e.name}: /v1/${guess} answered ${res.status} with no Deprecation header`);
-}
+// The ACL's `resourceSlug` used to reproduce the old rule, so it reached the aliases; since
+// docs/ADR-0024 it reads the captured schema, so it names the canonical slug for every entity.
+const slugDisagreements = entities.filter((e) => resourceSlug(e.name) !== e.slug).map((e) => `${e.name}: ${resourceSlug(e.name)} vs ${e.slug}`);
 expect(
-  fallbackMisses.length === 0,
-  "the ACL's fallback pluraliser reaches a live route for every entity, through a deprecated alias where the slug moved",
-  fallbackMisses.join("; ") || `aliases: ${fallbackDeprecated.join(", ") || "none needed"}`,
+  slugDisagreements.length === 0,
+  "the ACL's resourceSlug is the served slug for every entity",
+  slugDisagreements.join("; ") || `${entities.length} of ${entities.length}`,
 );
 
-for (const [entity, english, naive] of [
-  ["Opportunity", "opportunities", "opportunitys"],
-  ["Currency", "currencies", "currencys"],
-]) {
-  const declared = schema.slugFor(entity);
-  const canonical = await fetch(`${ERP_BASE}/v1/${english}?limit=1`, { headers: { authorization: `Bearer ${goodToken}`, "x-tenant-id": TENANT } });
-  const alias = await fetch(`${ERP_BASE}/v1/${naive}?limit=1`, { headers: { authorization: `Bearer ${goodToken}`, "x-tenant-id": TENANT } });
+for (const e of entities.filter((x) => typeof x.legacySlug === "string")) {
+  const canonical = await fetch(`${ERP_BASE}/v1/${e.slug}?limit=1`, { headers: { authorization: `Bearer ${goodToken}`, "x-tenant-id": TENANT } });
+  const alias = await fetch(`${ERP_BASE}/v1/${e.legacySlug}?limit=1`, { headers: { authorization: `Bearer ${goodToken}`, "x-tenant-id": TENANT } });
   await canonical.text();
   await alias.text();
   expect(
-    declared === english && canonical.status === 200 && canonical.headers.get("deprecation") === null &&
-      alias.status === 200 && alias.headers.get("deprecation") !== null,
-    `${entity}: the schema declares /${english}, served plainly, and the old /${naive} is a deprecated alias`,
-    `declared=/${declared} /${english}=${canonical.status} dep=${canonical.headers.get("deprecation")} /${naive}=${alias.status} dep=${alias.headers.get("deprecation")}`,
+    schema.slugFor(e.name) === e.slug && canonical.status !== 404 && canonical.headers.get("deprecation") === null &&
+      alias.status === canonical.status && alias.headers.get("deprecation") !== null,
+    `${e.name}: the schema declares /${e.slug}, served plainly, and the old /${e.legacySlug} is a deprecated alias`,
+    `/${e.slug}=${canonical.status} dep=${canonical.headers.get("deprecation")} /${e.legacySlug}=${alias.status} dep=${alias.headers.get("deprecation")}`,
   );
 }
 
@@ -484,18 +470,21 @@ expect(
   ccSortRefusal === null ? "it was ACCEPTED" : ccSortRefusal.constructor.name,
 );
 
-const numericRefusal = refusal(() => schema.assertFilterable("Item", "list_price", "gte"));
+// Since docs/ADR-0024 a range filter and a sort on a number are ACCEPTED: the ERP compares numbers
+// as numbers (its ADR-0333, measured in section 4). What is refused is a value its numeric cast
+// cannot read, because the ERP turns that predicate into a constant (`ne` matches every row).
+const numericAccepted = refusal(() => schema.assertFilterable("Item", "list_price", "gte", "1000"));
+const numericSortAccepted = refusal(() => schema.assertSortable("Item", "list_price"));
 expect(
-  numericRefusal instanceof UnsupportedFilterError,
-  "assertFilterable refuses a range operator on Item.list_price (a declared-filterable NUMBER)",
-  numericRefusal === null ? "it was ACCEPTED" : numericRefusal.message.slice(0, 60),
+  numericAccepted === null && numericSortAccepted === null,
+  "assertFilterable accepts list_price[gte]=1000 and assertSortable accepts list_price (the ERP compares numerically)",
+  `gte=${numericAccepted === null ? "accepted" : numericAccepted.message.slice(0, 60)} sort=${numericSortAccepted === null ? "accepted" : numericSortAccepted.message.slice(0, 60)}`,
 );
-
-const numericSortRefusal = refusal(() => schema.assertSortable("Item", "list_price"));
+const wordRefusal = refusal(() => schema.assertFilterable("Item", "list_price", "ne", "n/a"));
 expect(
-  numericSortRefusal instanceof UnsupportedFilterError,
-  "assertSortable refuses Item.list_price (a declared-sortable NUMBER)",
-  numericSortRefusal === null ? "it was ACCEPTED" : numericSortRefusal.message.slice(0, 60),
+  wordRefusal instanceof UnsupportedFilterError,
+  "assertFilterable refuses a word as a number (list_price[ne]=n/a, which the ERP answers with every row)",
+  wordRefusal === null ? "it was ACCEPTED" : wordRefusal.message.slice(0, 80),
 );
 
 // And the ACL must not refuse what the ERP gets right, or it is just a wall.
@@ -515,8 +504,7 @@ section("4. the ERP compares decimals as numbers now; ISO-8601 dates were always
 // README rule 4 was "numbers are compared as text": ?list_price[gte]=1000 returned 9.00 and 100.00,
 // and ?sort=list_price ordered "100" before "9". Since CrossEngin's ADR-0333 a decimal is filtered
 // and sorted through a guarded numeric cast. The re-run found both corrected (docs/ADR-0021 §9).
-// The ACL still refuses a range filter or sort on a numeric field (§3c's rule 2); that refusal is
-// now stricter than the server needs, and lifting it is left open in ADR-0021.
+// The ACL refused a range filter or sort on a numeric field until docs/ADR-0024 lifted it (§3c).
 const gte1000 = await raw("/v1/items?list_price%5Bgte%5D=1000", goodToken);
 const returnedPrices = rows(gte1000).map((r) => r.list_price);
 const wrongRows = returnedPrices.filter((p) => Number(p) < 1000);

@@ -11,6 +11,8 @@ import {
   TENANT_DISCLOSURE_OTHER as OTHER,
 } from "@crm/db/testing";
 
+import { remindDisclosureDeadline, type DisclosureDeadlineResult } from "./handlers/disclosure-deadline.js";
+import { readSheetCells } from "./handlers/xlsx-testing.js";
 import { startApi, type RunningApi } from "./server.js";
 import type { JwksKey } from "./jwt.js";
 
@@ -86,6 +88,20 @@ describe("the transfers-of-value disclosure, through the API", () => {
   const sql = <T extends Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T[]> =>
     withTenantContext(fx, TENANT, async (tx) => (await tx.query<T>(text, params)).rows);
 
+  /** One pass of the nightly reminder, as the scheduler runs it, on the date given. */
+  const remind = (on: string, tenant = TENANT): Promise<DisclosureDeadlineResult> =>
+    withTenantContext(fx, tenant, (tx) => remindDisclosureDeadline(tx, tenant, on));
+
+  /** Everyone a reminder is for on `on`: the compliance officers and the administrators. */
+  const reminded = async (on: string): Promise<string[]> =>
+    (
+      await sql<{ id: string }>(
+        `SELECT rep_profile_id::text AS id FROM crm.role_holders('compliance', $1::date)
+         UNION SELECT rep_profile_id::text FROM crm.role_holders('administrator', $1::date) ORDER BY 1`,
+        [on],
+      )
+    ).map((r) => r.id);
+
   const cleanup = async (): Promise<void> => {
     for (const t of [TENANT, OTHER]) {
       await withTenantContext(fx, t, async (tx) => {
@@ -96,6 +112,13 @@ describe("the transfers-of-value disclosure, through the API", () => {
               AND table_name IN ('tov_recipient', 'tov_expense_treatment', 'tov_line_classification', 'marketing_fx_rate')`,
           [t],
         );
+        // The deadline reminders this suite raises (docs/ADR-0024), so a rerun starts unreminded.
+        await tx.query(
+          `DELETE FROM crm.notification_delivery WHERE tenant_id = $1 AND notification_id IN
+             (SELECT id FROM crm.notification WHERE tenant_id = $1 AND dedup_key LIKE 'disclosure_deadline:%')`,
+          [t],
+        );
+        await tx.query("DELETE FROM crm.notification WHERE tenant_id = $1 AND dedup_key LIKE 'disclosure_deadline:%'", [t]);
         for (const table of SILENCED) await tx.query(`ALTER TABLE crm.${table} ENABLE TRIGGER USER`);
       });
     }
@@ -233,6 +256,45 @@ describe("the transfers-of-value disclosure, through the API", () => {
     expect(r.body.individual.hco.map((x: { erpId: string }) => x.erpId)).toEqual([ACCOUNT]);
   });
 
+  it("reminds nobody far from the deadline, and compliance once as it approaches and once when it has passed", async () => {
+    // 2026's disclosure is due by 30 June 2027. In January nothing is read and nobody is told.
+    expect(await remind("2027-01-15")).toMatchObject({ year: 2026, deadline: "2027-06-30", stage: "not_yet", notified: 0 });
+
+    const holders = await reminded("2027-06-01");
+    expect(holders.length).toBeGreaterThan(0);
+    // 29 days before: the year has transfers in AE and three lines compliance has not placed yet.
+    const near = await remind("2027-06-01");
+    expect(near).toMatchObject({
+      stage: "approaching",
+      daysLeft: 29,
+      countries: ["AE"],
+      finalCountries: [],
+      outstanding: ["AE"],
+      unplaced: 3,
+      notified: holders.length,
+    });
+    // Idempotent: the next night's pass tells nobody again.
+    expect((await remind("2027-06-02")).notified).toBe(0);
+    const warned = await sql<{ recipient: string; kind: string; severity: string; subject: string; body: string }>(
+      `SELECT recipient_rep_profile_id::text AS recipient, kind, severity, subject, body
+         FROM crm.notification WHERE dedup_key = 'disclosure_deadline:2026:approaching' ORDER BY 1`,
+    );
+    expect(warned.map((w) => w.recipient)).toEqual(holders);
+    expect(warned[0]).toMatchObject({ kind: "disclosure_deadline_approaching", severity: "warning" });
+    expect(warned[0]!.subject).toBe("The 2026 transfers-of-value disclosure is due by 2027-06-30");
+    expect(warned[0]!.body).toContain("Section 2.02");
+    expect(warned[0]!.body).toContain("no final export yet for AE");
+
+    // After the deadline, still not done: urgent, once.
+    const late = await remind("2027-07-03");
+    expect(late).toMatchObject({ stage: "passed", daysLeft: -3, notified: holders.length });
+    expect((await remind("2027-07-04")).notified).toBe(0);
+    const urgent = await sql<{ kind: string; severity: string }>(
+      "SELECT DISTINCT kind, severity FROM crm.notification WHERE dedup_key = 'disclosure_deadline:2026:passed'",
+    );
+    expect(urgent).toEqual([{ kind: "disclosure_deadline_passed", severity: "urgent" }]);
+  });
+
   it("refuses a grant of consent without evidence", async () => {
     const r = await call("POST", "/v1/disclosure/consents", {
       body: { erpContactId: HANA, hcpName: "Dr Hana Saleh", year: 2026, decision: "granted", reason: WHY },
@@ -356,17 +418,85 @@ describe("the transfers-of-value disclosure, through the API", () => {
     const bytes = Buffer.from(await xl.arrayBuffer());
     expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     expect(bytes.subarray(3).toString("utf8")).toBe(stored[0]!.csv);
+    // The workbook (docs/ADR-0024): built from the approved CSV, served beside that CSV's digest.
+    const wb = await fetch(`${baseUrl}/v1/disclosure/exports/${final}/file?format=xlsx`, {
+      headers: { authorization: `Bearer ${token(PREPARER)}`, "x-tenant-id": TENANT },
+    });
+    expect(wb.status).toBe(200);
+    expect(wb.headers.get("content-type")).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    expect(wb.headers.get("content-disposition")).toContain("transfers-of-value-2026-AE-AED.xlsx");
+    expect(wb.headers.get("x-content-sha256")).toBe(stored[0]!.content_sha256);
+    const book = Buffer.from(await wb.arrayBuffer());
+    expect(wb.headers.get("x-file-sha256")).toBe(createHash("sha256").update(book).digest("hex"));
+    expect(book.subarray(0, 2).toString("latin1")).toBe("PK");
+    const cells = readSheetCells(book);
+    expect(cells.get("A1")).toMatchObject({ value: "section", style: 1 });
+    const laila = [...cells.values()].find((c) => c.value === "ليلى منصور");
+    expect(laila?.type).toBe("s");
+    const row = laila!.ref.slice(1);
+    // Her row's total is a number, not text.
+    expect(cells.get(`O${row}`)).toMatchObject({ type: "n", style: 2 });
+    // A second download is the same file.
+    const again = await fetch(`${baseUrl}/v1/disclosure/exports/${final}/file?format=xlsx`, {
+      headers: { authorization: `Bearer ${token(PREPARER)}`, "x-tenant-id": TENANT },
+    });
+    expect(Buffer.from(await again.arrayBuffer()).equals(book)).toBe(true);
     const note = await call("GET", `/v1/disclosure/exports/${final}/file?format=note`);
     expect(note.text).toContain("Section 1.02");
     const detail = await call("GET", `/v1/disclosure/exports/${final}`);
     expect(detail.body.events.filter((e: { kind: string }) => e.kind === "downloaded").map((e: { detail: string }) => e.detail)).toEqual([
       "csv",
       "excel",
+      "xlsx",
+      "xlsx",
       "note",
     ]);
+    // An unknown format is refused as invalid input.
+    expect((await call("GET", `/v1/disclosure/exports/${final}/file?format=nonsense`)).status).toBe(422);
     // A draft's file says it is a draft on its first line.
     const d = await call("GET", `/v1/disclosure/exports/${draft}/file`);
     expect(d.text.split("\r\n")[0]).toMatch(/^DISCARDED - not approved; do not publish/);
+  });
+
+  it("stops reminding once every country has a current final export", async () => {
+    const r = await remind("2027-07-05");
+    expect(r).toMatchObject({ stage: "finished", countries: ["AE"], finalCountries: ["AE"], outstanding: [], unplaced: 0, notified: 0 });
+    // A draft's workbook says it is a draft above the header.
+    const wb = await fetch(`${baseUrl}/v1/disclosure/exports/${draft}/file?format=xlsx`, {
+      headers: { authorization: `Bearer ${token(PREPARER)}`, "x-tenant-id": TENANT },
+    });
+    const cells = readSheetCells(Buffer.from(await wb.arrayBuffer()));
+    expect(cells.get("A1")?.value).toMatch(/^DISCARDED - not approved; do not publish/);
+    expect(cells.get("A2")?.value).toBe("section");
+  });
+
+  it("refuses to serve a stored file that no longer matches its digest, and records no download of it", async () => {
+    const before = await sql<{ csv: string }>("SELECT csv FROM crm.tov_disclosure WHERE id = $1", [draft]);
+    const set = (csv: string): Promise<unknown> =>
+      withTenantContext(fx, TENANT, async (tx) => {
+        // The immutability trigger is what normally stops this; the test goes around it to prove the
+        // file route does not rely on it alone.
+        await tx.query("ALTER TABLE crm.tov_disclosure DISABLE TRIGGER USER");
+        await tx.query("UPDATE crm.tov_disclosure SET csv = $2 WHERE id = $1", [draft, csv]);
+        await tx.query("ALTER TABLE crm.tov_disclosure ENABLE TRIGGER USER");
+      });
+    const downloads = async (): Promise<number> =>
+      Number((await sql<{ n: string }>("SELECT count(*)::text AS n FROM crm.tov_disclosure_event WHERE disclosure_id = $1 AND kind = 'downloaded'", [draft]))[0]!.n);
+    const n = await downloads();
+    await set(before[0]!.csv.replace("individual,", "individual ,"));
+    try {
+      for (const format of ["csv", "excel", "xlsx"]) {
+        const r = await call("GET", `/v1/disclosure/exports/${draft}/file?format=${format}`);
+        expect(r.status).toBe(409);
+        expect(r.body.detail).toMatch(/no longer matches its recorded digest/);
+      }
+      // The note is built from the content, which still matches, and is served.
+      expect((await call("GET", `/v1/disclosure/exports/${draft}/file?format=note`)).status).toBe(200);
+      expect(await downloads()).toBe(n + 1);
+    } finally {
+      await set(before[0]!.csv);
+    }
+    expect((await call("GET", `/v1/disclosure/exports/${draft}/file?format=xlsx`)).status).toBe(200);
   });
 
   it("corrects a final disclosure only by a new export that supersedes it", async () => {
@@ -394,5 +524,8 @@ describe("the transfers-of-value disclosure, through the API", () => {
     expect(r.status).toBe(200);
     expect(r.body.data).toEqual([]);
     expect((await call("GET", `/v1/disclosure/exports/${final}`, { tenant: OTHER })).status).toBe(404);
+    expect((await call("GET", `/v1/disclosure/exports/${final}/file?format=xlsx`, { tenant: OTHER })).status).toBe(404);
+    // A tenant with nothing to disclose is not reminded, and another tenant's reminders are not its own.
+    expect(await remind("2027-07-05", OTHER)).toMatchObject({ stage: "nothing_to_disclose", notified: 0 });
   });
 });

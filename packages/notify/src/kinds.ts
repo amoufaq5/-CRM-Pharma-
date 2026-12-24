@@ -152,6 +152,18 @@ export const NOTIFICATION_KINDS = [
    * To the compliance officers and to the reps who own the prescriber's account.
    */
   "hcp_licence_expiring",
+  /**
+   * 0240 (docs/ADR-0024): a year's transfers-of-value disclosure is due within sixty days (30 June
+   * of the next year, EFPIA Disclosure Code Section 2.02) and is not finished. To the compliance
+   * officers and administrators, once per person per year.
+   */
+  "disclosure_deadline_approaching",
+  /**
+   * 0240: the same disclosure is past its deadline and still not finished. A second kind and not a
+   * louder first one, for `disposal_obligation_overdue`'s reason: one subject, two facts, and an
+   * endpoint may route the second where the first does not go. Once per person per year.
+   */
+  "disclosure_deadline_passed",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

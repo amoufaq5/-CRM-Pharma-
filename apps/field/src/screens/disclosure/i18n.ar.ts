@@ -114,6 +114,7 @@ export const ar: TranslationOf<typeof en> = {
   event_downloaded: "نُزّل",
   downloadsHeading: "الملفات",
   downloadCsv: "ملف CSV",
+  downloadXlsx: "مصنّف Excel بصيغة xlsx",
   downloadExcel: "ملف CSV لبرنامج Excel",
   downloadNote: "المذكرة المنهجية",
   draftWarning: "المسودة غير معتمدة: تذكر ملفاتها ذلك في السطر الأول ولا يجوز نشرها.",

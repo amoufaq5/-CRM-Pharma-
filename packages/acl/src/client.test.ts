@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ErpClient, parseListPage, type FetchLike, type TenantCredential } from "./client.js";
 import { ErpError } from "./problems.js";
 import { UnknownEntityError, UnsupportedFilterError } from "./ui-schema.js";
-import { ERP_SCHEMA_FIXTURE } from "./fixtures.js";
+import { ERP_SCHEMA_FIXTURE, ERP_SCHEMA_FULL } from "./fixtures.js";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 
@@ -16,13 +16,14 @@ interface Call {
 /** Records every request and replies from a queue of canned responses. */
 function harness(
   responses: Array<{ status: number; body: unknown }> = [],
+  schema: unknown = ERP_SCHEMA_FIXTURE,
 ): { client: ErpClient; calls: Call[]; enqueue: (status: number, body: unknown) => void } {
   const calls: Call[] = [];
   const queue = [...responses];
   const fetchImpl: FetchLike = (url, init) => {
     calls.push({ url, method: init.method, headers: init.headers, ...(init.body !== undefined ? { body: init.body } : {}) });
     if (url.endsWith("/v1/meta/schema")) {
-      return Promise.resolve(response(200, ERP_SCHEMA_FIXTURE));
+      return Promise.resolve(response(200, schema));
     }
     const next = queue.shift() ?? { status: 200, body: { data: [], page: { nextCursor: null } } };
     return Promise.resolve(response(next.status, next.body));
@@ -82,12 +83,44 @@ describe("auth and transport", () => {
 });
 
 describe("schema-derived slugs", () => {
-  it("uses the server's naive plural, not the English one", async () => {
+  it("requests the slug the server publishes, never its deprecated alias", async () => {
+    // The ERP served `/v1/opportunitys` until its ADR-0546 and serves `/v1/opportunities` now, the
+    // old spelling only as a deprecated alias. The client reads the slug from the served schema,
+    // so it followed without a code change; this pins that it never sends the alias.
     const { client, calls } = harness();
     await client.list(TENANT, "Opportunity");
-    // `/v1/opportunities` would 404. This is the whole reason slugs are derived.
-    expect(calls.at(-1)!.url).toContain("/v1/opportunitys");
-    expect(calls.at(-1)!.url).not.toContain("/v1/opportunities");
+    expect(calls.at(-1)!.url).toContain("/v1/opportunities");
+    expect(calls.at(-1)!.url).not.toContain("/v1/opportunitys");
+  });
+
+  it("never requests a legacy slug, for any operation on any entity that has one (docs/ADR-0024)", async () => {
+    // Every entity in the captured schema whose old spelling is still served as an alias, driven
+    // through every request shape the client builds. A URL naming an alias is a request that works
+    // today and stops working the day the ERP retires the alias.
+    const withAlias = ERP_SCHEMA_FULL.entities.filter((e) => e.legacySlug !== undefined);
+    expect(withAlias.map((e) => e.name).sort()).toEqual(
+      ["Activity", "BillOfMaterials", "Currency", "JournalEntry", "Opportunity"],
+    );
+    const legacy = new Set(withAlias.map((e) => e.legacySlug!));
+    const { client, calls, enqueue } = harness([], ERP_SCHEMA_FULL);
+    for (const e of withAlias) {
+      await client.list(TENANT, e.name);
+      enqueue(200, { id: "r1" });
+      await client.get(TENANT, e.name, "r1");
+      enqueue(201, { id: "r1" });
+      await client.create(TENANT, e.name, { id: "r1" });
+      enqueue(200, { id: "r1" });
+      await client.update(TENANT, e.name, "r1", { name: "x" });
+      const t = e.transitions[0];
+      if (t !== undefined) {
+        enqueue(200, { id: "r1" });
+        await client.transition(TENANT, e.name, "r1", t.name);
+      }
+    }
+    const segments = calls.map((c) => new URL(c.url).pathname.split("/")[2]);
+    expect(segments.filter((s) => s !== undefined && legacy.has(s))).toEqual([]);
+    // And the canonical spellings were all requested, so the assertion above is not vacuous.
+    for (const e of withAlias) expect(segments).toContain(e.slug);
   });
 
   it("fetches the schema once and reuses it within the TTL", async () => {
@@ -139,17 +172,47 @@ describe("filter validation — refusing what the ERP would mishandle", () => {
     expect(calls.length).toBeGreaterThan(before - 1);
   });
 
-  it("refuses a range filter on a numeric field, naming the snapshot table", async () => {
-    const { client } = harness();
-    await expect(
-      client.list(TENANT, "Item", { filters: [{ field: "list_price", op: "gte", value: "1000" }] }),
-    ).rejects.toThrow(/TEXT comparison|crm\.\*_snapshot/);
+  it("sends a range filter on a numeric field — the ERP compares numbers as numbers (docs/ADR-0024)", async () => {
+    // Refused until ADR-0024, because the deployed store compared `document ->> 'list_price'` as
+    // text (report R19). Since the ERP's ADR-0333 it filters through a guarded numeric cast; the
+    // live gate measures `?list_price[gte]=1000` returning exactly the rows at or above 1000.
+    const { client, calls } = harness();
+    await client.list(TENANT, "Item", { filters: [{ field: "list_price", op: "gte", value: "1000" }] });
+    expect(queryOf(calls.at(-1)!.url).get("list_price[gte]")).toBe("1000");
   });
 
-  it("allows EQUALITY on a numeric field — only ranges are affected", async () => {
+  it("allows EQUALITY on a numeric field", async () => {
     const { client, calls } = harness();
     await client.list(TENANT, "Item", { filters: [{ field: "list_price", op: "eq", value: "10" }] });
     expect(queryOf(calls.at(-1)!.url).get("list_price")).toBe("10");
+  });
+
+  it.each([
+    ["n/a", "ne"],
+    ["n/a", "gt"],
+    ["1e3", "gte"],
+    [" 7", "eq"],
+    ["0x10", "lt"],
+    ["Infinity", "lte"],
+  ])("refuses %j as a value for %s on a numeric field, before sending", async (value, op) => {
+    // The ERP does not refuse a value its numeric cast cannot read: it replaces the predicate
+    // with a constant, so `ne` with a word matches EVERY row. Refused here, with no request made.
+    const { client, calls } = harness();
+    await client.schema(TENANT);
+    const before = calls.length;
+    await expect(
+      client.list(TENANT, "Item", { filters: [{ field: "list_price", op, value }] }),
+    ).rejects.toThrow(/not a plain decimal number/);
+    expect(calls.length).toBe(before);
+  });
+
+  it("checks every member of an `in` list on a numeric field", async () => {
+    const { client, calls } = harness();
+    await client.list(TENANT, "Item", { filters: [{ field: "list_price", op: "in", value: ["10", "20.50", "-3"] }] });
+    expect(queryOf(calls.at(-1)!.url).get("list_price[in]")).toBe("10,20.50,-3");
+    await expect(
+      client.list(TENANT, "Item", { filters: [{ field: "list_price", op: "in", value: ["10", "ten"] }] }),
+    ).rejects.toThrow(/"ten" is not a plain decimal number/);
   });
 
   it("allows a range filter on a DATE — ISO-8601 sorts chronologically as text", async () => {
@@ -165,11 +228,11 @@ describe("filter validation — refusing what the ERP would mishandle", () => {
     expect(queryOf(calls.at(-1)!.url).get("incurred_on[gte]")).toBe("2026-09-01");
   });
 
-  it("refuses sorting by a numeric field", async () => {
-    const { client } = harness();
-    await expect(
-      client.list(TENANT, "Item", { sort: { field: "list_price" } }),
-    ).rejects.toThrow(/lexicographically/);
+  it("sends a sort on a numeric field — the ERP orders numbers as numbers (docs/ADR-0024)", async () => {
+    const { client, calls } = harness();
+    await client.list(TENANT, "Item", { sort: { field: "list_price", direction: "desc" } });
+    expect(queryOf(calls.at(-1)!.url).get("sort")).toBe("list_price");
+    expect(queryOf(calls.at(-1)!.url).get("order")).toBe("desc");
   });
 
   it("refuses sorting by a non-sortable field", async () => {
@@ -259,7 +322,7 @@ describe("writes", () => {
     const { client, enqueue, calls } = harness();
     enqueue(200, { id: "o1", stage: "won" });
     await client.transition(TENANT, "Opportunity", "o1", "win");
-    expect(calls.at(-1)!.url).toContain("/v1/opportunitys/o1/win");
+    expect(calls.at(-1)!.url).toContain("/v1/opportunities/o1/win");
   });
 
   it("refuses an unknown transition locally instead of sending a doomed request", async () => {

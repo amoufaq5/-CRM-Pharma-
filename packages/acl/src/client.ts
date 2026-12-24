@@ -538,7 +538,7 @@ export class ErpClient {
 
     for (const f of options.filters ?? []) {
       const op = f.op ?? "eq";
-      schema.assertFilterable(entity, f.field, op);
+      schema.assertFilterable(entity, f.field, op, f.value);
       const key = op === "eq" ? f.field : `${f.field}[${op}]`;
       params.append(key, Array.isArray(f.value) ? f.value.join(",") : String(f.value));
     }

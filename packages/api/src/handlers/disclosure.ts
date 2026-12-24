@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { cents, money } from "./marketing-reports.js";
+import { writeXlsx, XLSX_NUMBER, type XlsxCell } from "./xlsx.js";
 
 /**
  * The yearly transfers-of-value disclosure, in the EFPIA template (docs/ADR-0021).
@@ -259,6 +260,61 @@ function classify(
   return { kind: "placed", column: t, recipient: "hcp" };
 }
 
+/**
+ * Whom a placed line is disclosed against and in which country: the country recorded with the
+ * transfer, else the recipient's, else the institution's in the ERP (Section 2.05); for an HCO the
+ * recipient's own first. One function for the disclosure and for the deadline reminder, so the two
+ * cannot disagree about which countries a year's transfers belong to.
+ */
+function placeRecipient(
+  l: SourceLine,
+  recipient: RecipientKind,
+  input: Pick<DisclosureInput, "details" | "accounts">,
+): { readonly erpId: string; readonly country: string | null } {
+  const erpId = recipient === "hcp" ? l.erpContactId : l.erpAccountId;
+  const detail = input.details.get(`${recipient}:${erpId}`) ?? null;
+  const accountCountry = input.accounts.get(l.erpAccountId)?.country ?? null;
+  const country =
+    recipient === "hcp"
+      ? (l.hcpCountry ?? detail?.country ?? accountCountry)
+      : (detail?.country ?? accountCountry ?? l.hcpCountry ?? null);
+  return { erpId, country: country ?? null };
+}
+
+export interface DisclosureCountries {
+  /** The countries the year's disclosable transfers belong to, sorted. */
+  readonly countries: readonly string[];
+  /**
+   * Transfers that cannot be placed yet: no category or treatment (an issue the classifier raises)
+   * or no country. Each could belong to any country's disclosure, so a year with any of them is
+   * not finished whatever exports exist.
+   */
+  readonly unplaced: number;
+}
+
+/**
+ * Which countries a year's disclosure is owed in (docs/ADR-0024), from the same classification and
+ * placement the disclosure itself uses. No exchange rate is needed: a line with no rate still
+ * belongs to its country, and the disclosure for that country cannot be final until the rate is
+ * entered, so it must still count.
+ */
+export function disclosureCountries(input: DisclosureInput): DisclosureCountries {
+  const countries = new Set<string>();
+  let unplaced = 0;
+  for (const l of input.lines) {
+    const c = classify(l);
+    if (c.kind === "excluded") continue;
+    if (c.kind === "issue") {
+      unplaced += 1;
+      continue;
+    }
+    const { country } = placeRecipient(l, c.recipient, input);
+    if (country === null) unplaced += 1;
+    else countries.add(country);
+  }
+  return { countries: [...countries].sort(), unplaced };
+}
+
 const percent = (part: number, whole: number): string | null => {
   if (whole === 0) return null;
   // Two decimals, half away from zero, in integers: part × 10000 / whole.
@@ -286,14 +342,8 @@ export function buildDisclosure(input: DisclosureInput): DisclosureResult {
       if (l.converted !== null) bucket[1] += cents(l.converted);
       continue;
     }
-    const erpId = c.recipient === "hcp" ? l.erpContactId : l.erpAccountId;
-    const detail = input.details.get(`${c.recipient}:${erpId}`) ?? null;
-    const accountCountry = input.accounts.get(l.erpAccountId)?.country ?? null;
-    const country =
-      c.recipient === "hcp"
-        ? (l.hcpCountry ?? detail?.country ?? accountCountry)
-        : (detail?.country ?? accountCountry ?? l.hcpCountry ?? null);
-    if (country === null || country === undefined) {
+    const { erpId, country } = placeRecipient(l, c.recipient, input);
+    if (country === null) {
       issues.push({
         code: "no_country",
         source: l.source,
@@ -533,14 +583,25 @@ export const CSV_HEADER = [
   "note",
 ] as const;
 
-/** One cell. Text that a spreadsheet would read as a formula gets a leading apostrophe. */
+/**
+ * Text that a spreadsheet would read as a formula gets a leading apostrophe. One function for the
+ * CSV and the `.xlsx` (docs/ADR-0024), so the two files escape the same cells the same way.
+ * Idempotent: an escaped cell starts with `'`, which is not a trigger.
+ */
+export function formulaSafe(s: string): string {
+  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+}
+
+/** One cell. Text is formula-escaped; anything with a comma, quote or line break is quoted. */
 function cell(v: string | number | null, text: boolean): string {
   const s = v === null ? "" : String(v);
-  const safe = text && /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  const safe = text ? formulaSafe(s) : s;
   return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
 
 const TEXT_COLUMNS = new Set([0, 1, 2, 3, 4, 5, 6, 7, 15, 16, 17]);
+/** The amount columns: the six categories and the total. */
+const NUMBER_COLUMNS: ReadonlySet<number> = new Set([8, 9, 10, 11, 12, 13, 14]);
 const line = (values: readonly (string | number | null)[]): string => values.map((v, i) => cell(v, TEXT_COLUMNS.has(i))).join(",");
 
 const amountCells = (a: Readonly<Record<TovColumn, string | number | null>>, kind: RecipientKind): (string | number | null)[] =>
@@ -576,6 +637,106 @@ export function disclosureCsv(r: DisclosureResult): string {
   );
   for (const p of r.methodology) out.push(line(["note", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, p]));
   return out.join("\r\n") + "\r\n";
+}
+
+/**
+ * Reads back a CSV this module wrote: RFC 4180, CRLF or LF, quoted cells with doubled quotes.
+ * Refuses an unterminated quote rather than guessing where the cell ended.
+ */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cur = "";
+  let quoted = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cur += '"';
+          i += 2;
+          continue;
+        }
+        quoted = false;
+        i += 1;
+        continue;
+      }
+      cur += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+    } else if (ch === ",") {
+      row.push(cur);
+      cur = "";
+    } else if (ch === "\r" || ch === "\n") {
+      row.push(cur);
+      rows.push(row);
+      row = [];
+      cur = "";
+      if (ch === "\r" && text[i + 1] === "\n") i += 1;
+    } else {
+      cur += ch;
+    }
+    i += 1;
+  }
+  if (quoted) throw new Error("the CSV ends inside a quoted cell");
+  if (cur !== "" || row.length > 0) {
+    row.push(cur);
+    rows.push(row);
+  }
+  return rows;
+}
+
+const MEASURE_FORMAT: Readonly<Record<string, "money" | "integer" | "decimal">> = {
+  amount: "money",
+  number_of_recipients: "integer",
+  percentage_of_recipients: "decimal",
+};
+
+/**
+ * The disclosure as a native `.xlsx` (docs/ADR-0024), MADE FROM THE APPROVED CSV rather than from
+ * the computed content: the bytes that were approved are the CSV's (ADR-0021 §4), so the workbook
+ * is a re-encoding of those bytes and cannot say something they do not. Each CSV cell becomes one
+ * spreadsheet cell, in the same row and column:
+ *
+ * - the header row is bold text;
+ * - an amount column (the six categories and the total) holds a NUMBER where the CSV holds a plain
+ *   decimal, formatted by the row's measure — `amount` to two decimals, `number_of_recipients` as a
+ *   whole number, `percentage_of_recipients` to two decimals — and text where it holds `N/A`;
+ * - every other cell is text, formula-escaped by `formulaSafe` exactly as the CSV is (a no-op on a
+ *   cell the CSV already escaped), and written as an inline string, which a spreadsheet never
+ *   evaluates in any case.
+ *
+ * `draftLine`, for an export that is not final, is the CSV's first line again: row 1 says the file
+ * is not approved and must not be published, above the header.
+ */
+export function disclosureXlsx(csv: string, draftLine: string | null): Buffer {
+  const parsed = parseCsv(csv);
+  const header = parsed[0];
+  if (header === undefined || header.join(",") !== CSV_HEADER.join(",")) {
+    throw new Error("the stored CSV does not start with the disclosure header");
+  }
+  const rows: XlsxCell[][] = [];
+  if (draftLine !== null) rows.push([{ kind: "text", value: draftLine, bold: true }]);
+  rows.push(header.map((h) => ({ kind: "text", value: h, bold: true })));
+  for (const values of parsed.slice(1)) {
+    const format = MEASURE_FORMAT[values[2] ?? ""];
+    rows.push(
+      values.map((v, i): XlsxCell => {
+        if (v === "") return null;
+        if (NUMBER_COLUMNS.has(i) && format !== undefined && XLSX_NUMBER.test(v)) return { kind: "number", value: v, format };
+        return { kind: "text", value: formulaSafe(v) };
+      }),
+    );
+  }
+  return writeXlsx({
+    name: "Transfers of value",
+    rows,
+    widths: [11, 10, 24, 28, 18, 10, 32, 18, 14, 14, 14, 14, 14, 14, 14, 9, 14, 80],
+  });
 }
 
 /** The same bytes with a UTF-8 byte-order mark, which is what makes a spreadsheet read Arabic names. */

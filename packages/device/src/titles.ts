@@ -130,6 +130,15 @@ export const PUSH_TITLES: Readonly<Record<NotificationKind, Readonly<Record<Push
     en: "A prescriber's licence is about to run out",
     ar: "ترخيص ممارس صحي على وشك الانتهاء",
   },
+  // 0240 (docs/ADR-0024): the yearly transfers-of-value disclosure deadline.
+  disclosure_deadline_approaching: {
+    en: "The transfers-of-value disclosure is due soon",
+    ar: "موعد الإفصاح عن عمليات نقل القيمة يقترب",
+  },
+  disclosure_deadline_passed: {
+    en: "The transfers-of-value disclosure is past its deadline",
+    ar: "تجاوز الإفصاح عن عمليات نقل القيمة موعده النهائي",
+  },
 };
 
 const GENERIC: Readonly<Record<PushLocale, string>> = {

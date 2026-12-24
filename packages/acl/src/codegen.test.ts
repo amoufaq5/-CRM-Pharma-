@@ -31,13 +31,17 @@ describe("generateTypes", () => {
     expect(result.source).toMatch(/account_id.*-> Account/);
   });
 
-  it("records the server's slug — including the naive plural", () => {
-    expect(result.source).toContain('slug: "opportunitys"');
+  it("records the server's slug, and its deprecated alias beside it", () => {
+    // The ERP's ADR-0546 respelled `opportunitys`; the old spelling is still served, as an alias.
+    expect(result.source).toContain('slug: "opportunities"');
+    expect(result.source).toContain('legacySlug: "opportunitys"');
+    expect(result.source).toMatch(/Item: \{\n    slug: "items",\n    legacySlug: null,/);
   });
 
-  it("records numeric fields explicitly, so a caller can see what is unsafe to range-filter", () => {
-    // The real `Item` has five numeric fields, not the two the hand-written fixture
-    // claimed. Every one of them is unsafe to range-filter on the deployed store.
+  it("records numeric fields explicitly", () => {
+    // The real `Item` has five numeric fields, not the two the hand-written fixture claimed.
+    // They were unsafe to range-filter on the deployed store until the ERP's ADR-0333 made the
+    // comparison numeric (docs/ADR-0024).
     expect(result.source).toMatch(
       /Item: \{[\s\S]*?numericFields: \["standard_cost", "list_price", "reorder_point", "reorder_quantity", "weight_kg"\]/,
     );
