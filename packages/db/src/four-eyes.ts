@@ -106,6 +106,26 @@ export interface ConfigProposal {
    * at a proposal that will never move deserves to be told why rather than left to infer it.
    */
   readonly eligible_deciders: number;
+  /**
+   * What has moved on the proposal's row since it was made and approving would overwrite (0250,
+   * docs/ADR-0025): column -> {atProposal, now, proposed}. `{}` when nothing has; null on a
+   * decided proposal. An approval of a proposal with drift must confirm the `now` values.
+   */
+  readonly drift: Record<string, ProposalDrift> | null;
+  /** What the approver confirmed had moved, kept on an approved proposal (0250). */
+  readonly confirmed_drift: Record<string, ProposalDrift> | null;
+  /**
+   * True when everybody who could decide is recorded as away right now (0250): the proposal is
+   * not stuck, they may still decide it, and the administrators have been told.
+   */
+  readonly deciders_away: boolean;
+}
+
+/** One figure on a proposal's row that moved after the proposal was made (0250). */
+export interface ProposalDrift {
+  readonly atProposal: unknown;
+  readonly now: unknown;
+  readonly proposed: unknown;
 }
 
 /** A rep who could decide a proposal — returned so the caller can tell them. */
@@ -123,7 +143,12 @@ const PROPOSAL_COLUMNS = `
   p.decision, p.decided_by::text AS decided_by, dr.display_name AS decided_by_name,
   p.decided_at, p.decided_reason, p.applied_at, p.decide_by,
   (p.decision IS NULL AND p.decide_by < now()) AS overdue,
-  crm.config_proposal_eligible_deciders(p.id) AS eligible_deciders`;
+  crm.config_proposal_eligible_deciders(p.id) AS eligible_deciders,
+  CASE WHEN p.decision IS NULL THEN crm.config_proposal_drift(p.id) END AS drift,
+  p.confirmed_drift,
+  (p.decision IS NULL
+   AND EXISTS (SELECT 1 FROM crm.config_proposal_deciders(p.id) d)
+   AND NOT EXISTS (SELECT 1 FROM crm.config_proposal_deciders(p.id) d WHERE NOT d.away)) AS deciders_away`;
 
 const PROPOSAL_FROM = `
   FROM crm.config_proposal p
@@ -350,6 +375,11 @@ export async function decideConfigProposal(
   decision: ProposalDecision,
   decidedBy: string,
   reason: string,
+  /**
+   * For an approval of a proposal whose row has moved since it was made (0250): the values in
+   * force the approver was shown, column -> value. Refused when it does not match the row now.
+   */
+  confirmDrift?: Record<string, unknown> | null,
 ): Promise<ConfigProposal> {
   // TRANSLATED HERE, not only inside `withAttribution`.
   //
@@ -363,11 +393,12 @@ export async function decideConfigProposal(
   // The lesson is that translation belongs with the statement that can raise, not with a
   // wrapper that happens to enclose most of them.
   try {
-    await tx.query("SELECT crm.decide_config_proposal($1, $2, $3, $4)", [
+    await tx.query("SELECT crm.decide_config_proposal($1, $2, $3, $4, $5::jsonb)", [
       id,
       decision,
       decidedBy,
       reason,
+      confirmDrift === undefined || confirmDrift === null ? null : JSON.stringify(confirmDrift),
     ]);
   } catch (err) {
     throw translateAttributionError(err);

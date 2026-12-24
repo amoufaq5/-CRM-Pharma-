@@ -18,6 +18,7 @@ import {
   REQUEST_TYPES,
   TOV_CATEGORIES,
   type MarketingRequest,
+  type QueuedRequest,
   type RateLeg,
   type RequestType,
 } from "./api.js";
@@ -35,7 +36,7 @@ import { doctorLabel, ensureDoctorNames, knownDoctor } from "../doctors/director
 const view: {
   failed: string | null;
   mine: readonly MarketingRequest[] | null;
-  queue: readonly MarketingRequest[] | null;
+  queue: readonly QueuedRequest[] | null;
   one: MarketingRequest | null;
 } = { failed: null, mine: null, queue: null, one: null };
 
@@ -52,6 +53,10 @@ function stateLine(r: MarketingRequest): string {
 }
 
 function row(r: MarketingRequest): string {
+  return rowWith(r, []);
+}
+
+function rowWith(r: MarketingRequest, more: readonly string[]): string {
   return listItem({
     name: `<a href="${escapeHtml(href("/marketing/requests/:id", { id: r.id }))}">${th("requestLine", {
       type: t(`type_${r.requestType}`),
@@ -64,6 +69,7 @@ function row(r: MarketingRequest): string {
         product: productLabel(r.erpItemId, r.productName),
       }),
       stateLine(r),
+      ...more,
     ],
   });
 }
@@ -102,7 +108,7 @@ export function renderMine(): string {
 // ---- the approval queue -----------------------------------------------------------------------
 
 export async function loadQueue(): Promise<void> {
-  const r = await call<{ data: MarketingRequest[] }>("GET", "/v1/marketing/queue");
+  const r = await call<{ data: QueuedRequest[] }>("GET", "/v1/marketing/queue");
   if (r.ok) {
     view.queue = r.body.data;
     view.failed = null;
@@ -118,8 +124,22 @@ export function renderQueue(): string {
   if (view.queue === null) return loadingState();
   return section({
     heading: th("queueHeading"),
-    body: view.queue.length === 0 ? notice("good", th("queueEmpty")) : list(view.queue.map(row)),
+    body: view.queue.length === 0 ? notice("good", th("queueEmpty")) : list(view.queue.map(queueRow)),
   });
+}
+
+/**
+ * A queued request, saying when the caller decides it for somebody away, or is away themself and
+ * asked only because everybody else who could decide it is too (docs/ADR-0025).
+ */
+function queueRow(r: QueuedRequest): string {
+  const why =
+    r.queueStanding === "delegate"
+      ? th("queueForAbsent", { name: r.queueOnBehalfOfName ?? "" })
+      : r.queueAway === true
+        ? th("queueYouAway")
+        : "";
+  return rowWith(r, why === "" ? [] : [why]);
 }
 
 // ---- the form ---------------------------------------------------------------------------------
@@ -278,7 +298,10 @@ export async function loadOne(ctx: RouteContext): Promise<void> {
 
 function decisionLine(step: "manager" | "marketing", d: MarketingRequest["manager"]): string {
   if (d === null) return "";
-  const line = th("decidedBy", { step: t(`step_${step}`), name: d.byName, date: date(d.at) });
+  const line =
+    d.forName === null || d.forName === undefined
+      ? th("decidedBy", { step: t(`step_${step}`), name: d.byName, date: date(d.at) })
+      : th("decidedByFor", { step: t(`step_${step}`), name: d.byName, forName: d.forName, date: date(d.at) });
   return `<span class="meta">${line}${d.note !== null ? ` — ${th("decisionNote", { note: d.note })}` : ""}</span>`;
 }
 
@@ -310,7 +333,15 @@ export function renderOne(): string {
     r.refusal !== null
       ? notice(
           "warn",
-          th("refusedBy", { step: t(`step_${r.refusal.step as "manager" | "marketing"}`), name: r.refusal.byName, date: date(r.refusal.at), reason: r.refusal.reason }),
+          th("refusedBy", {
+            step: t(`step_${r.refusal.step as "manager" | "marketing"}`),
+            name:
+              r.refusal.forName === null || r.refusal.forName === undefined
+                ? r.refusal.byName
+                : t("nameFor", { name: r.refusal.byName, forName: r.refusal.forName }),
+            date: date(r.refusal.at),
+            reason: r.refusal.reason,
+          }),
         )
       : "",
     r.cancellation !== null ? notice("note", th("cancelledOn", { date: date(r.cancellation.at), reason: r.cancellation.reason })) : "",

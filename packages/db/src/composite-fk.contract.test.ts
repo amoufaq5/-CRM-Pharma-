@@ -337,6 +337,13 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   rep_absence_delegate_rep_profile_id_fkey: { table: "rep_absence", column: "delegate_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
   rep_absence_recorded_by_fkey: { table: "rep_absence", column: "recorded_by", parent: "rep_profile", onDelete: "RESTRICT" },
   rep_absence_cancelled_by_fkey: { table: "rep_absence", column: "cancelled_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  // 0250 (docs/ADR-0025): a delegate per kind of approval, and on whose behalf a delegate decided.
+  rep_absence_delegate_stock_count_rep_profile_id_fkey: { table: "rep_absence", column: "delegate_stock_count_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  rep_absence_delegate_marketing_rep_profile_id_fkey: { table: "rep_absence", column: "delegate_marketing_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  rep_absence_delegate_four_eyes_rep_profile_id_fkey: { table: "rep_absence", column: "delegate_four_eyes_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  marketing_request_manager_decided_for_fkey: { table: "marketing_request", column: "manager_decided_for", parent: "rep_profile", onDelete: "RESTRICT" },
+  marketing_request_marketing_decided_for_fkey: { table: "marketing_request", column: "marketing_decided_for", parent: "rep_profile", onDelete: "RESTRICT" },
+  marketing_request_refused_for_fkey: { table: "marketing_request", column: "refused_for", parent: "rep_profile", onDelete: "RESTRICT" },
 };
 
 /**
@@ -498,9 +505,10 @@ const tovd = (approver: string, discarder: string, supersedes: string): string =
            ${supersedes}, ${supersedes !== "NULL" ? "'fk probe supersede reason'" : "NULL"}, 0, 'fk probe R&D source')`;
 
 /** A whole `crm.rep_absence` row for the probes (0230): the person, the delegate, the recorder. */
-const ABS = (rep: string, delegate: string, recorder: string): string =>
-  `INSERT INTO crm.rep_absence (tenant_id, rep_profile_id, starts_on, ends_on, delegate_rep_profile_id, reason, recorded_by)
-   VALUES ($1, ${rep}, DATE '2026-03-01', DATE '2026-03-02', ${delegate}, 'fk probe absence', ${recorder})`;
+const ABS = (rep: string, delegate: string, recorder: string, column = "delegate_rep_profile_id"): string =>
+  `INSERT INTO crm.rep_absence (tenant_id, rep_profile_id, starts_on, ends_on, starts_at, ends_at, ${column}, reason, recorded_by)
+   VALUES ($1, ${rep}, DATE '2026-03-01', DATE '2026-03-02', TIMESTAMPTZ '2026-03-01 00:00Z', TIMESTAMPTZ '2026-03-03 00:00Z',
+           ${delegate}, 'fk probe absence', ${recorder})`;
 
 /** A whole `crm.sample_count_adjustment` row for the probes (0180): count, rep, requester. */
 const sca = (count: string, rep: string, requester: string): string =>
@@ -1596,10 +1604,58 @@ const PROBES: Readonly<Record<string, Probe>> = {
   },
   rep_absence_cancelled_by_fkey: {
     what: "an absence cancelled by another tenant's rep",
-    sql: `INSERT INTO crm.rep_absence (tenant_id, rep_profile_id, starts_on, ends_on, reason, recorded_by,
+    sql: `INSERT INTO crm.rep_absence (tenant_id, rep_profile_id, starts_on, ends_on, starts_at, ends_at, reason, recorded_by,
                                        cancelled_by, cancelled_at, cancel_reason)
-          VALUES ($1, $2, DATE '2026-03-01', DATE '2026-03-02', 'fk probe absence', $2, $3, now(), 'fk probe cancel')`,
+          VALUES ($1, $2, DATE '2026-03-01', DATE '2026-03-02', TIMESTAMPTZ '2026-03-01 00:00Z', TIMESTAMPTZ '2026-03-03 00:00Z',
+                  'fk probe absence', $2, $3, now(), 'fk probe cancel')`,
     params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  // 0250 (docs/ADR-0025). Triggers are off for the probe, so each row is written whole.
+  rep_absence_delegate_stock_count_rep_profile_id_fkey: {
+    what: "an absence handing stock-count approvals to another tenant's rep",
+    sql: ABS("$2", "$3", "$2", "delegate_stock_count_rep_profile_id"),
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  rep_absence_delegate_marketing_rep_profile_id_fkey: {
+    what: "an absence handing marketing approvals to another tenant's rep",
+    sql: ABS("$2", "$3", "$2", "delegate_marketing_rep_profile_id"),
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  rep_absence_delegate_four_eyes_rep_profile_id_fkey: {
+    what: "an absence handing four-eyes approvals to another tenant's rep",
+    sql: ABS("$2", "$3", "$2", "delegate_four_eyes_rep_profile_id"),
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  marketing_request_manager_decided_for_fkey: {
+    what: "a marketing request's manager step signed on behalf of another tenant's rep",
+    sql: `INSERT INTO crm.marketing_request
+            (tenant_id, rep_profile_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id, request_type, planned_on,
+             estimated_cost, currency, justification, tov_category, required_steps, state,
+             manager_decided_by, manager_decided_at, manager_decided_for)
+          VALUES ($1, $2, 'acct-fk', 'contact-fk', 'Dr FK', 'item-fk', 'other', DATE '2026-03-01', 50.00, 'USD',
+                  'the composite-key probe needs a request', 'other', '{manager}', 'approved', $3, now(), $4)`,
+    params: [TENANT_FK_B, B.rep1, B.rep2, A.rep1],
+  },
+  marketing_request_marketing_decided_for_fkey: {
+    what: "a marketing request's marketing step signed on behalf of another tenant's rep",
+    sql: `INSERT INTO crm.marketing_request
+            (tenant_id, rep_profile_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id, request_type, planned_on,
+             estimated_cost, currency, justification, tov_category, required_steps, state,
+             marketing_decided_by, marketing_decided_at, marketing_decided_for)
+          VALUES ($1, $2, 'acct-fk', 'contact-fk', 'Dr FK', 'item-fk', 'other', DATE '2026-03-01', 50.00, 'USD',
+                  'the composite-key probe needs a request', 'other', '{marketing}', 'approved', $3, now(), $4)`,
+    params: [TENANT_FK_B, B.rep1, B.rep2, A.rep1],
+  },
+  marketing_request_refused_for_fkey: {
+    what: "a marketing request refused on behalf of another tenant's rep",
+    sql: `INSERT INTO crm.marketing_request
+            (tenant_id, rep_profile_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id, request_type, planned_on,
+             estimated_cost, currency, justification, tov_category, required_steps, state,
+             refused_by, refused_at, refused_step, refusal_reason, refused_for)
+          VALUES ($1, $2, 'acct-fk', 'contact-fk', 'Dr FK', 'item-fk', 'other', DATE '2026-03-01', 50.00, 'USD',
+                  'the composite-key probe needs a request', 'other', '{manager}', 'refused',
+                  $3, now(), 'manager', 'the composite-key probe refuses it', $4)`,
+    params: [TENANT_FK_B, B.rep1, B.rep2, A.rep1],
   },
 };
 

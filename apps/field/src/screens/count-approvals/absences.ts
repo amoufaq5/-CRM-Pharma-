@@ -9,12 +9,14 @@ import { t, th } from "./i18n.js";
 import { call } from "./screens.js";
 
 /**
- * The absence calendar (0230, docs/ADR-0023 §1).
+ * The absence calendar (0230, docs/ADR-0023 §1; 0250, docs/ADR-0025).
  *
- * While somebody is away their stock-count approvals go to the person they name, or straight to
- * the next level up. Recorded by the person, a manager over them or an administrator; never edited,
- * only cancelled with a reason. Read from the server and kept nowhere, like the queue: who may
- * record whose absence is decided there.
+ * While somebody is away, what waits for their approval — stock counts, marketing requests,
+ * changes that take two people — goes to the person they name for that kind, else their default
+ * delegate, else up a level. An absence is whole days or part of a day; part-day times are read in
+ * the company's time zone, which the screen names. Recorded by the person, a manager over them or
+ * an administrator; never edited, only cancelled with a reason. Read from the server and kept
+ * nowhere, like the queue: who may record whose absence is decided there.
  */
 
 export interface Absence {
@@ -23,8 +25,16 @@ export interface Absence {
   readonly rep_name: string;
   readonly starts_on: string;
   readonly ends_on: string;
+  /** Local wall-clock start and end (exclusive), `YYYY-MM-DDTHH:MM` in `time_zone` (0250). */
+  readonly starts_local?: string;
+  readonly ends_local?: string;
+  readonly all_day?: boolean;
+  readonly time_zone?: string;
   readonly delegate_rep_profile_id: string | null;
   readonly delegate_name: string | null;
+  readonly delegate_stock_count_name?: string | null;
+  readonly delegate_marketing_name?: string | null;
+  readonly delegate_four_eyes_name?: string | null;
   readonly reason: string;
   readonly recorded_by_name: string;
   readonly recorded_at: string;
@@ -45,7 +55,8 @@ const view: {
   subject: string | null;
   people: readonly AbsencePerson[];
   items: readonly Absence[];
-} = { failed: null, loaded: false, subject: null, people: [], items: [] };
+  timeZone: string | null;
+} = { failed: null, loaded: false, subject: null, people: [], items: [], timeZone: null };
 
 export function resetAbsencesForTest(): void {
   view.failed = null;
@@ -53,10 +64,11 @@ export function resetAbsencesForTest(): void {
   view.subject = null;
   view.people = [];
   view.items = [];
+  view.timeZone = null;
 }
 
 export async function loadAbsences(): Promise<void> {
-  const people = await call<{ data: AbsencePerson[] }>("GET", "/v1/absences/people");
+  const people = await call<{ data: AbsencePerson[]; timeZone?: string }>("GET", "/v1/absences/people");
   if (!people.ok) {
     view.failed = people.message;
     view.loaded = true;
@@ -64,6 +76,7 @@ export async function loadAbsences(): Promise<void> {
     return;
   }
   view.people = people.body.data;
+  view.timeZone = people.body.timeZone ?? null;
   const subject = view.subject ?? (state.me?.repProfileId ?? null);
   const path = subject === null || subject === (state.me?.repProfileId ?? null) ? "/v1/absences" : `/v1/absences?rep=${encodeURIComponent(subject)}`;
   const r = await call<{ data: Absence[] }>("GET", path);
@@ -82,12 +95,19 @@ function personOption(p: AbsencePerson, selected: string | null): string {
 function absenceLine(a: Absence): string {
   const meta = [
     a.delegate_name === null ? th("noDelegate") : th("delegateIs", { name: a.delegate_name }),
+    ...([
+      ["kindStockCount", a.delegate_stock_count_name],
+      ["kindMarketing", a.delegate_marketing_name],
+      ["kindFourEyes", a.delegate_four_eyes_name],
+    ] as const)
+      .filter(([, name]) => name !== null && name !== undefined)
+      .map(([kind, name]) => th("delegateForKind", { kind: t(kind), name: name ?? "" })),
     th("recordedBy", { name: a.recorded_by_name, reason: a.reason }),
   ];
   if (a.cancelled_at !== null) meta.push(th("cancelledBecause", { reason: a.cancel_reason ?? "" }));
   const status = a.cancelled_at !== null ? th("absenceCancelled") : a.current ? th("absenceCurrent") : "";
   return listItem({
-    name: `${th("absenceDates", { from: formatDate(a.starts_on), to: formatDate(a.ends_on) })}${status === "" ? "" : ` · ${status}`}`,
+    name: `${absenceWhen(a)}${status === "" ? "" : ` · ${status}`}`,
     meta,
     extra:
       a.cancelled_at === null
@@ -100,6 +120,26 @@ function absenceLine(a: Absence): string {
   });
 }
 
+/** Whole days as dates; part of a day as local times with the zone they were read in (0250). */
+function absenceWhen(a: Absence): string {
+  if (a.all_day !== false || a.starts_local === undefined || a.ends_local === undefined) {
+    return th("absenceDates", { from: formatDate(a.starts_on), to: formatDate(a.ends_on) });
+  }
+  const [fromDay, fromTime] = a.starts_local.split("T");
+  const [toDay, toTime] = a.ends_local.split("T");
+  return fromDay === toDay
+    ? th("absenceHoursSameDay", { day: formatDate(fromDay ?? ""), from: fromTime ?? "", to: toTime ?? "", zone: a.time_zone ?? "UTC" })
+    : th("absenceHours", {
+        from: `${formatDate(fromDay ?? "")} ${fromTime ?? ""}`,
+        to: `${formatDate(toDay ?? "")} ${toTime ?? ""}`,
+        zone: a.time_zone ?? "UTC",
+      });
+}
+
+function delegateSelect(name: string, none: string, others: readonly AbsencePerson[]): string {
+  return `<select name="${name}"><option value="">${escapeHtml(none)}</option>${others.map((p) => personOption(p, null)).join("")}</select>`;
+}
+
 export function renderAbsences(): string {
   if (view.failed !== null) return state.online ? errorState(escapeHtml(view.failed)) : offlineState();
   if (!view.loaded) return loadingState();
@@ -109,11 +149,17 @@ export function renderAbsences(): string {
   const form = `<form id="ab-form">
     ${field(th("whoseAbsence"), `<select name="ab-subject">${recordable.map((p) => personOption(p, subject)).join("")}</select>`)}
     ${field(th("fromDate"), `<input type="date" name="ab-from" dir="ltr" />`)}
+    ${field(th("fromTime"), `<input type="time" name="ab-from-time" dir="ltr" />`)}
     ${field(th("toDate"), `<input type="date" name="ab-to" dir="ltr" />`)}
-    ${field(
-      th("delegateLabel"),
-      `<select name="ab-delegate"><option value="">${escapeHtml(t("delegateNone"))}</option>${others.map((p) => personOption(p, null)).join("")}</select>`,
-    )}
+    ${field(th("toTime"), `<input type="time" name="ab-to-time" dir="ltr" />`)}
+    <p class="meta">${th("timesNote", { zone: view.timeZone ?? "UTC" })}</p>
+    ${field(th("delegateLabel"), delegateSelect("ab-delegate", t("delegateNone"), others))}
+    <details><summary>${th("perKindSummary")}</summary>
+      ${field(th("delegateStockCountLabel"), delegateSelect("ab-delegate-stock-count", t("delegateSameAsDefault"), others))}
+      ${field(th("delegateMarketingLabel"), delegateSelect("ab-delegate-marketing", t("delegateSameAsDefault"), others))}
+      ${field(th("delegateFourEyesLabel"), delegateSelect("ab-delegate-four-eyes", t("delegateSameAsDefault"), others))}
+      <p class="meta">${th("fourEyesDelegateNote")}</p>
+    </details>
     ${field(th("absenceReasonLabel"), `<input type="text" name="ab-reason" maxlength="500" placeholder="${escapeHtml(t("absenceReasonPlaceholder"))}" />`)}
     ${actions(button({ label: th("recordAbsence"), id: "ab-save", disabled: !state.online }))}
   </form>`;
@@ -125,27 +171,47 @@ export function renderAbsences(): string {
   });
 }
 
+/** What the absence form holds, as typed. */
+export interface AbsenceForm {
+  readonly subject: string;
+  readonly from: string;
+  readonly to: string;
+  /** Empty for a whole day; `HH:MM` in the company's zone for part of a day (0250). */
+  readonly fromTime?: string;
+  readonly toTime?: string;
+  readonly delegate: string;
+  readonly stockCountDelegate?: string;
+  readonly marketingDelegate?: string;
+  readonly fourEyesDelegate?: string;
+  readonly reason: string;
+  readonly self: string | null;
+}
+
 /** The body the form sends, or the reason it cannot be sent. */
-export function absenceBody(
-  subject: string,
-  from: string,
-  to: string,
-  delegate: string,
-  reason: string,
-  self: string | null,
-): { body: Record<string, unknown> } | { error: string } {
+export function absenceBody(f: AbsenceForm): { body: Record<string, unknown> } | { error: string } {
   const day = /^\d{4}-\d{2}-\d{2}$/;
-  if (!day.test(from) || !day.test(to)) return { error: t("absenceDatesNeeded") };
-  if (to < from) return { error: t("absenceDatesOrder") };
-  if (reason.length < 3) return { error: t("absenceSayWhy") };
-  if (delegate !== "" && delegate === subject) return { error: t("absenceOwnDelegate") };
+  const time = /^\d{2}:\d{2}$/;
+  const fromTime = f.fromTime ?? "";
+  const toTime = f.toTime ?? "";
+  if (!day.test(f.from) || !day.test(f.to)) return { error: t("absenceDatesNeeded") };
+  const partDay = fromTime !== "" || toTime !== "";
+  if (partDay && (!time.test(fromTime) || !time.test(toTime))) return { error: t("absenceTimesBoth") };
+  if (partDay ? `${f.to}T${toTime}` <= `${f.from}T${fromTime}` : f.to < f.from) {
+    return { error: partDay ? t("absenceTimesOrder") : t("absenceDatesOrder") };
+  }
+  if (f.reason.length < 3) return { error: t("absenceSayWhy") };
+  const delegates = [f.delegate, f.stockCountDelegate ?? "", f.marketingDelegate ?? "", f.fourEyesDelegate ?? ""];
+  if (delegates.some((d) => d !== "" && d === f.subject)) return { error: t("absenceOwnDelegate") };
+  const named = (key: string, v: string | undefined): Record<string, string> => (v === undefined || v === "" ? {} : { [key]: v });
   return {
     body: {
-      ...(subject !== "" && subject !== self ? { repProfileId: subject } : {}),
-      startsOn: from,
-      endsOn: to,
-      ...(delegate === "" ? {} : { delegateRepProfileId: delegate }),
-      reason,
+      ...(f.subject !== "" && f.subject !== f.self ? { repProfileId: f.subject } : {}),
+      ...(partDay ? { startsAt: `${f.from}T${fromTime}`, endsAt: `${f.to}T${toTime}` } : { startsOn: f.from, endsOn: f.to }),
+      ...named("delegateRepProfileId", f.delegate),
+      ...named("stockCountDelegateRepProfileId", f.stockCountDelegate),
+      ...named("marketingDelegateRepProfileId", f.marketingDelegate),
+      ...named("fourEyesDelegateRepProfileId", f.fourEyesDelegate),
+      reason: f.reason,
     },
   };
 }
@@ -180,14 +246,19 @@ export function wireAbsences(root: HTMLElement): void {
     void loadAbsences();
   });
   root.querySelector("#ab-save")?.addEventListener("click", () => {
-    const prepared = absenceBody(
-      value(root, "ab-subject"),
-      value(root, "ab-from"),
-      value(root, "ab-to"),
-      value(root, "ab-delegate"),
-      value(root, "ab-reason"),
-      (state.me?.repProfileId ?? null),
-    );
+    const prepared = absenceBody({
+      subject: value(root, "ab-subject"),
+      from: value(root, "ab-from"),
+      to: value(root, "ab-to"),
+      fromTime: value(root, "ab-from-time"),
+      toTime: value(root, "ab-to-time"),
+      delegate: value(root, "ab-delegate"),
+      stockCountDelegate: value(root, "ab-delegate-stock-count"),
+      marketingDelegate: value(root, "ab-delegate-marketing"),
+      fourEyesDelegate: value(root, "ab-delegate-four-eyes"),
+      reason: value(root, "ab-reason"),
+      self: state.me?.repProfileId ?? null,
+    });
     void (async () => {
       if ("error" in prepared) {
         captureFormDraft();

@@ -614,6 +614,10 @@ export const ConfigChangeList = z.object({ data: z.array(ConfigChange) });
  * one compliance officer cannot arm the unattended write-off job, and an officer staring at a
  * proposal that will never move deserves to be told why rather than left to infer it.
  */
+/** One figure on a proposal's row that moved after the proposal was made (0250). */
+export const ProposalDrift = z.object({ atProposal: z.unknown(), now: z.unknown(), proposed: z.unknown() }).passthrough();
+export type ProposalDrift = z.infer<typeof ProposalDrift>;
+
 export const ConfigProposal = z
   .object({
     id: Uuid,
@@ -643,6 +647,16 @@ export const ConfigProposal = z
      */
     decide_by: z.string(),
     overdue: z.boolean(),
+    /**
+     * What moved on the proposal's row since it was made and approving would overwrite (0250,
+     * docs/ADR-0025): column -> {atProposal, now, proposed}. Absent from an older server, `{}`
+     * when nothing moved, null once decided. Approving needs `confirmChangedSince` naming every
+     * `now` value shown.
+     */
+    drift: z.record(ProposalDrift).nullish(),
+    confirmed_drift: z.record(ProposalDrift).nullish(),
+    /** Everybody who could decide is recorded as away right now; they still may (0250). */
+    deciders_away: z.boolean().nullish(),
   })
   .passthrough();
 export type ConfigProposal = z.infer<typeof ConfigProposal>;
@@ -657,7 +671,11 @@ export const ConfigProposalList = z.object({ data: z.array(ConfigProposal) });
  * record keeps both. Ten characters is the column's own floor, as everywhere else in this
  * lineage; the actor comes from the token, never from the body.
  */
-export const DecisionBody = z.object({ reason: z.string().min(10).max(1000) });
+export const DecisionBody = z.object({
+  reason: z.string().min(10).max(1000),
+  /** On an approval only: the values in force now that the approver confirms overwriting (0250). */
+  confirmChangedSince: z.record(z.unknown()).optional(),
+});
 export type DecisionBody = z.infer<typeof DecisionBody>;
 
 /**

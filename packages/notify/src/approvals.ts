@@ -65,6 +65,14 @@ export interface PendingApprovalSweep {
    * in a column of zeroes.
    */
   readonly escalated: number;
+  /**
+   * Proposals whose every possible decider is recorded as away (0250, docs/ADR-0025).
+   *
+   * Not blocked — the absent holders stay deciders, so somebody can still act — but nobody is
+   * expected to until somebody is back, so the administrators are told at once rather than at the
+   * deadline. Counted from the same rows the notices came from.
+   */
+  readonly allAway: number;
 }
 
 interface NoticeRow {
@@ -75,7 +83,18 @@ interface NoticeRow {
   readonly proposed_by_name: string;
   readonly proposed_reason: string;
   readonly recipient: string;
-  readonly why: "can_decide" | "can_unblock" | "overdue";
+  readonly why: "can_decide" | "can_unblock" | "overdue" | "all_away";
+  /**
+   * How a decider stands (0250): in their own right (`holder`), or as an absent holder's
+   * four-eyes delegate who holds the grant themself (`delegate`). Null on the other arms.
+   */
+  readonly standing: "holder" | "delegate" | null;
+  /** For a delegate: the absent holder they stand in for. */
+  readonly on_behalf_of_name: string | null;
+  /** For a decider: they are away too, and are asked only because everybody who could decide is. */
+  readonly away: boolean;
+  /** When the absence of the person this notice is about ends, for the `all_away` sentence. */
+  readonly back_at: string | null;
   /** Past `decide_by`, as the SWEEP's clock sees it — see `asOf`. */
   readonly overdue: boolean;
   /** Whole days it has been waiting, for the sentence an escalation carries. */
@@ -110,18 +129,37 @@ const NOTICES_SQL = `
      WHERE p.tenant_id = $1 AND p.decision IS NULL
        AND ($2::uuid IS NULL OR p.id = $2::uuid)
   ),
+  -- 0250 (docs/ADR-0025): who may decide NOW, with the absence calendar. A holder away while
+  -- somebody else can decide is not asked; a present holder an absent one named as four-eyes
+  -- delegate is asked by name; and when every holder is away they are all still asked, marked away.
   deciders AS (
     SELECT p.id AS proposal_id, p.table_name, p.four_eyes_columns, p.role,
            p.proposed_by_name, p.proposed_reason, p.overdue, p.waiting_days,
-           h.rep_profile_id AS recipient, 'can_decide' AS why
+           d.rep_profile_id AS recipient, 'can_decide' AS why,
+           d.standing, ob.display_name AS on_behalf_of_name, d.away, NULL::timestamptz AS back_at
       FROM pending p
-      CROSS JOIN LATERAL crm.role_holders(p.role) h
+      CROSS JOIN LATERAL crm.config_proposal_deciders(p.id, $3::timestamptz) d
+      LEFT JOIN crm.rep_profile ob ON ob.id = d.on_behalf_of
+  ),
+  -- 0250. Everybody who could decide is away: the administrators hear it at once, because nobody
+  -- is expected to act until somebody is back, and they are the ones who can appoint another holder.
+  all_away AS (
+    SELECT p.id AS proposal_id, p.table_name, p.four_eyes_columns, p.role,
+           p.proposed_by_name, p.proposed_reason, p.overdue, p.waiting_days,
+           h.rep_profile_id AS recipient, 'all_away' AS why,
+           NULL::text AS standing, NULL::text AS on_behalf_of_name, false AS away,
+           (SELECT min(crm.absence_ends_at(d.recipient, $3::timestamptz)) FROM deciders d WHERE d.proposal_id = p.id) AS back_at
+      FROM pending p
+      CROSS JOIN LATERAL crm.role_holders('administrator') h
      WHERE h.rep_profile_id <> p.proposed_by
+       AND EXISTS (SELECT 1 FROM deciders d WHERE d.proposal_id = p.id)
+       AND NOT EXISTS (SELECT 1 FROM deciders d WHERE d.proposal_id = p.id AND NOT d.away)
   ),
   blocked AS (
     SELECT p.id AS proposal_id, p.table_name, p.four_eyes_columns, p.role,
            p.proposed_by_name, p.proposed_reason, p.overdue, p.waiting_days,
-           h.rep_profile_id AS recipient, 'can_unblock' AS why
+           h.rep_profile_id AS recipient, 'can_unblock' AS why,
+           NULL::text AS standing, NULL::text AS on_behalf_of_name, false AS away, NULL::timestamptz AS back_at
       FROM pending p
       CROSS JOIN LATERAL crm.role_holders('administrator') h
      WHERE h.rep_profile_id <> p.proposed_by
@@ -136,7 +174,8 @@ const NOTICES_SQL = `
   escalation AS (
     SELECT p.id AS proposal_id, p.table_name, p.four_eyes_columns, p.role,
            p.proposed_by_name, p.proposed_reason, p.overdue, p.waiting_days,
-           h.rep_profile_id AS recipient, 'overdue' AS why
+           h.rep_profile_id AS recipient, 'overdue' AS why,
+           NULL::text AS standing, NULL::text AS on_behalf_of_name, false AS away, NULL::timestamptz AS back_at
       FROM pending p
       CROSS JOIN LATERAL (
         SELECT rep_profile_id FROM crm.role_holders(p.role)
@@ -147,17 +186,22 @@ const NOTICES_SQL = `
   )
   SELECT proposal_id::text AS proposal_id, table_name, four_eyes_columns, role,
          proposed_by_name, proposed_reason, overdue, waiting_days,
-         recipient::text AS recipient, why
+         recipient::text AS recipient, why, standing, on_behalf_of_name, away, back_at::text AS back_at
     FROM deciders
    UNION ALL
   SELECT proposal_id::text AS proposal_id, table_name, four_eyes_columns, role,
          proposed_by_name, proposed_reason, overdue, waiting_days,
-         recipient::text AS recipient, why
+         recipient::text AS recipient, why, standing, on_behalf_of_name, away, back_at::text AS back_at
+    FROM all_away
+   UNION ALL
+  SELECT proposal_id::text AS proposal_id, table_name, four_eyes_columns, role,
+         proposed_by_name, proposed_reason, overdue, waiting_days,
+         recipient::text AS recipient, why, standing, on_behalf_of_name, away, back_at::text AS back_at
     FROM blocked
    UNION ALL
   SELECT proposal_id::text AS proposal_id, table_name, four_eyes_columns, role,
          proposed_by_name, proposed_reason, overdue, waiting_days,
-         recipient::text AS recipient, why
+         recipient::text AS recipient, why, standing, on_behalf_of_name, away, back_at::text AS back_at
     FROM escalation
    ORDER BY proposal_id, why, recipient`;
 
@@ -186,12 +230,6 @@ export async function notifyPendingApprovals(
   opts: { readonly onlyProposalId?: string; readonly asOf?: Date } = {},
 ): Promise<PendingApprovalSweep> {
   const asOf = opts.asOf ?? new Date();
-  const { rows } = await tx.query<NoticeRow>(NOTICES_SQL, [
-    tenantId,
-    opts.onlyProposalId ?? null,
-    asOf,
-  ]);
-
   // The pending ids, which is also the count. Two queries did this a moment ago — one
   // `count(*)` and one `SELECT id` over the same predicate — which is two chances for the
   // number in the log line and the set the arithmetic below uses to disagree.
@@ -201,6 +239,13 @@ export async function notifyPendingApprovals(
       WHERE tenant_id = $1 AND decision IS NULL AND ($2::uuid IS NULL OR id = $2::uuid)`,
     [tenantId, opts.onlyProposalId ?? null, asOf],
   );
+  // Nothing pending, nothing to tell — and the notice query is skipped, because planning it
+  // (the absence-aware decider function, 0250) costs more than the tick's other work for a
+  // tenant with an empty queue, which is most tenants on most ticks.
+  const { rows } =
+    pendingRows.length === 0
+      ? { rows: [] as NoticeRow[] }
+      : await tx.query<NoticeRow>(NOTICES_SQL, [tenantId, opts.onlyProposalId ?? null, asOf]);
 
   let notified = 0;
   let alreadyKnown = 0;
@@ -224,6 +269,13 @@ export async function notifyPendingApprovals(
     rows.filter((r) => r.why === "can_unblock").map((r) => r.proposal_id),
   );
   const blockedIds = pendingRows.map((r) => r.id).filter((id) => !decidable.has(id));
+  const allAway = new Set(rows.filter((r) => r.why === "all_away").map((r) => r.proposal_id));
+  // A proposal whose deciders are all away but which has no administrator to tell is still
+  // all-away; count it from the deciders themselves.
+  for (const id of decidable) {
+    const ds = rows.filter((r) => r.proposal_id === id && r.why === "can_decide");
+    if (ds.length > 0 && ds.every((r) => r.away)) allAway.add(id);
+  }
   return {
     pending: pendingRows.length,
     notified,
@@ -235,6 +287,7 @@ export async function notifyPendingApprovals(
     // operator needs is how many are late rather than how many letters went out about it.
     overdue: pendingRows.filter((r) => r.overdue).length,
     escalated,
+    allAway: allAway.size,
   };
 }
 
@@ -285,6 +338,42 @@ function buildNotice(n: NoticeRow): Parameters<typeof raiseNotification>[2] {
         `approve or reject it, and nothing happens until somebody does. This is the only ` +
         `reminder: nobody will be told again.`,
       dedupKey: `config_proposal:${n.proposal_id}:overdue`,
+    };
+  }
+  if (n.why === "all_away") {
+    return {
+      ...common,
+      subject: `A change to ${what} waits: everybody who can approve it is away`,
+      body:
+        `${n.proposed_by_name} asked to change ${what} on ${n.table_name} — ` +
+        `"${n.proposed_reason}". Every other holder of the ${n.role} grant is recorded as away` +
+        (n.back_at === null ? "" : ` (the first is back at ${n.back_at})`) +
+        `, so nobody is expected to decide it until then. They can still approve it if they choose. ` +
+        `Granting ${n.role} to somebody who is here, or a holder cancelling their absence, is what ` +
+        `moves it sooner.`,
+      dedupKey: `config_proposal:${n.proposal_id}:all_away`,
+    };
+  }
+  if (n.why === "can_decide" && n.standing === "delegate") {
+    return {
+      ...common,
+      subject: `${n.proposed_by_name} needs a second signature on ${what}`,
+      body:
+        `${n.proposed_by_name} asked to change ${what} on ${n.table_name} — ` +
+        `"${n.proposed_reason}". ${n.on_behalf_of_name ?? "A colleague"} is away and named you ` +
+        `for their four-eyes approvals; you hold the ${n.role} grant, so you can approve or reject it.`,
+      dedupKey: `config_proposal:${n.proposal_id}:awaiting`,
+    };
+  }
+  if (n.why === "can_decide" && n.away) {
+    return {
+      ...common,
+      subject: `${n.proposed_by_name} needs a second signature on ${what}`,
+      body:
+        `${n.proposed_by_name} asked to change ${what} on ${n.table_name} — ` +
+        `"${n.proposed_reason}". You are recorded as away, and so is every other holder of the ` +
+        `${n.role} grant, so it waits for one of you. You cannot approve your own.`,
+      dedupKey: `config_proposal:${n.proposal_id}:awaiting`,
     };
   }
   if (n.why === "can_decide") {

@@ -101,6 +101,8 @@ export const en = {
   step_manager: "the rep's manager",
   step_marketing: "marketing",
   decidedBy: "{step}: approved by {name} on {date}",
+  decidedByFor: "{step}: approved by {name}, for {forName} who was away, on {date}",
+  nameFor: "{name}, for {forName} who was away",
   decisionNote: "Note: {note}",
   refusedBy: "Refused at the {step} step by {name} on {date}: {reason}",
   cancelledOn: "Cancelled on {date}: {reason}",
@@ -133,6 +135,9 @@ export const en = {
   // ---- approvals ----
   queueHeading: "Waiting for my decision",
   queueEmpty: "Nothing is waiting for you.",
+  queueForAbsent: "{name} is away and named you to decide their marketing approvals: you decide this in their place.",
+  queueYouAway:
+    "You are recorded as away, and so is everybody else who can decide this, so it waits for one of you.",
 
   // ---- the doctor, carried from the doctor list or a visit (docs/ADR-0017) ----
   doctorCarried: "For {name} at {account}.",

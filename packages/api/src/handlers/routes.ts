@@ -3026,7 +3026,17 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
     pattern: "/v1/admin/four-eyes/:id/approve",
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       const id = parse(UUID, ctx.params["id"]);
-      const input = parse(z.object({ reason: z.string().min(10).max(1000) }), ctx.body);
+      const input = parse(
+        z
+          .object({
+            reason: z.string().min(10).max(1000),
+            // What the approver was shown had moved since the proposal was made, column -> value
+            // in force now (0250, docs/ADR-0025). Needed only when the proposal's `drift` is not
+            // empty; the database refuses an approval that does not confirm every moved figure.
+            confirmChangedSince: z.record(z.string().min(1).max(63), z.unknown()).optional(),
+          }),
+        ctx.body,
+      );
       const pending = await inTenant(deps, ctx.principal, (tx) =>
         configProposal(tx, ctx.principal.tenantId, id),
       );
@@ -3046,6 +3056,7 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
             "approved",
             ctx.principal.repProfileId,
             input.reason,
+            input.confirmChangedSince ?? null,
           );
           const applied = await applyProposal(tx, ctx.principal, proposal, input.reason);
           // Re-read, so `applied_at` on the way back is the stamped one rather than the null
