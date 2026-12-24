@@ -103,7 +103,7 @@ describe("the pure layer", () => {
 
   it("reads filters from the route and sends only the ones set, Arabic encoded", () => {
     const f = filtersFrom(new URLSearchParams("q=%D8%A3%D8%AD%D9%85%D8%AF&territory=t1&junk=x"));
-    expect(f).toEqual({ q: "أحمد", territory: "t1", account: "" });
+    expect(f).toEqual({ q: "أحمد", territory: "t1", account: "", specialty: "" });
     expect(doctorsPath(f)).toBe(`/v1/doctors?q=${encodeURIComponent("أحمد")}&territory=t1&limit=50`);
     expect(doctorsPath({ q: "", territory: "", account: "" }, 50)).toBe("/v1/doctors?limit=50&offset=50");
     expect(filtersQuery(f)).toEqual({ q: "أحمد", territory: "t1" });
@@ -181,7 +181,7 @@ describe("the doctor list", () => {
     await loadList(ctx("/doctors", `q=${encodeURIComponent("احمد")}`));
     html = renderList(ctx("/doctors", `q=${encodeURIComponent("احمد")}`));
     expect(html).toContain("أحمد الشامي");
-    expect(calls[1]).toBe(`GET /v1/doctors?q=${encodeURIComponent("احمد")}&limit=50`);
+    expect(calls).toContain(`GET /v1/doctors?q=${encodeURIComponent("احمد")}&limit=50`);
   });
 
   it("warns that a never-synced mirror cannot list anyone", async () => {

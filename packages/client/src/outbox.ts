@@ -362,6 +362,12 @@ export interface PlacePinEntry extends OutboxEntryBase {
 export interface PlaceLinkEntry extends OutboxEntryBase {
   readonly kind: "place_link";
   readonly body: PlaceLinkBody;
+  /**
+   * Set when this link was queued with a pharmacy the server refused as a duplicate, and the
+   * device re-pointed it at the pharmacy already in the register (docs/ADR-0022): the queued
+   * pharmacy's id, and the server's sentence about it, so the screen can say what happened.
+   */
+  readonly redirectedFrom?: { readonly pharmacyId: string; readonly reason: string };
 }
 
 export type OutboxEntry =
@@ -1033,6 +1039,43 @@ export function rejectOrphanedDependents(
     return { ...entry, state: parent.state, lastReason: reason };
   });
   return { entries: next, refused };
+}
+
+/**
+ * Re-points links queued with a pharmacy the server refused as a duplicate (docs/ADR-0022).
+ *
+ * `duplicates` maps a refused `place_pharmacy` entry's id to the pharmacy the server says it
+ * duplicates — sent only when that match is unambiguous and the rep may link the existing one. A
+ * pending `place_link` that waited on the refused pharmacy and names it is re-pointed at the
+ * existing pharmacy and stops waiting, so the cascade that would refuse it with its pharmacy finds
+ * nothing to refuse and the link goes in the same reconnection. Nothing else is moved: a pin of the
+ * refused pharmacy is a fact about the pharmacy the rep thought was new, and goes with it.
+ */
+export function redirectDuplicatePharmacyLinks(
+  entries: readonly OutboxEntry[],
+  duplicates: ReadonlyMap<string, string>,
+): { readonly entries: readonly OutboxEntry[]; readonly redirected: readonly string[] } {
+  if (duplicates.size === 0) return { entries, redirected: [] };
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  const redirected: string[] = [];
+  const next = entries.map((entry) => {
+    if (entry.kind !== "place_link" || entry.state !== "pending") return entry;
+    const from = entry.body.pharmacyId;
+    const to = duplicates.get(from);
+    if (to === undefined || to === from || !(entry.dependsOn ?? []).includes(from)) return entry;
+    const refused = byId.get(from);
+    if (refused === undefined || refused.kind !== "place_pharmacy" || refused.state !== "rejected") return entry;
+    redirected.push(entry.id);
+    const rest = (entry.dependsOn ?? []).filter((id) => id !== from);
+    const { dependsOn: _d, ...withoutDeps } = entry;
+    return {
+      ...withoutDeps,
+      ...(rest.length > 0 ? { dependsOn: rest } : {}),
+      body: { ...entry.body, pharmacyId: to },
+      redirectedFrom: { pharmacyId: from, reason: refused.lastReason ?? "" },
+    } satisfies PlaceLinkEntry;
+  });
+  return { entries: next, redirected };
 }
 
 /**

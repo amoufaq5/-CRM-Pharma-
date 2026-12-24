@@ -272,12 +272,19 @@ describe("a pharmacy's administration", () => {
       },
     });
     await loadPharmacyAdmin(PH);
-    expect(calls).toEqual([`GET /v1/pharmacies/${PH}`, `GET /v1/admin/pharmacies/${PH}/territory`]);
+    expect(calls).toEqual([
+      `GET /v1/pharmacies/${PH}`,
+      `GET /v1/admin/pharmacies/${PH}/territory`,
+      `GET /v1/admin/pharmacies/${PH}/corrections`,
+    ]);
     const html = renderPharmacyAdmin(PH);
     expect(html).toContain("Today: T1 — Heliopolis");
     expect(html).toContain("Reason: split of the Heliopolis brick");
     expect(html).toContain("places-padmin-assign");
     expect(html).toContain('value="LIC-7"');
+    // No corrections route answered here: the page says the history could not be read, and the
+    // forms are still offered.
+    expect(html).toContain("The history of corrections could not be read just now.");
   });
 
   it("does not offer a territory for a pharmacy that is an ERP customer, and is for administrators only", async () => {

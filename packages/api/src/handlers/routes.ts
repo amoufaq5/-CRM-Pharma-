@@ -202,6 +202,7 @@ import { registerPlaceRoutes } from "./places-routes.js";
 import { registerContentRoutes } from "./content-routes.js";
 import { registerMarketingRoutes } from "./marketing-routes.js";
 import { registerDoctorRoutes } from "./doctors.js";
+import { registerSpecialtyRoutes } from "./specialties.js";
 import { registerCountApprovalRoutes } from "./count-approval-routes.js";
 import { registerLicenceRoutes } from "./licence-routes.js";
 import { registerDisclosureRoutes } from "./disclosure-routes.js";
@@ -4423,6 +4424,8 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
   registerMarketingRoutes(router, helpers);
   // Doctors by name: the contact mirror as a list, a search and a lookup (0170); docs/ADR-0017.
   registerDoctorRoutes(router, helpers);
+  // A doctor's specialty, kept by the CRM (0226); docs/ADR-0022.
+  registerSpecialtyRoutes(router, helpers);
   registerCountApprovalRoutes(router, helpers);
   registerLicenceRoutes(router, helpers);
   registerDisclosureRoutes(router, helpers);

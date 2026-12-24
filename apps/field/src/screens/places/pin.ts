@@ -7,7 +7,7 @@ import { actions, button, list, listItem, notice, section } from "../../ui/compo
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
 import { t, th } from "./i18n.js";
-import { pinHistory, type Place } from "./model.js";
+import { moveTimes, pinHistory, type Place, type PlaceChange } from "./model.js";
 import { cachePin, queuePin, type PinTarget, type SeenPin } from "./offline.js";
 import { call, distanceText, failed, mapsLink, needsNetwork, pinBody, pinFields, seg } from "./shared.js";
 
@@ -47,6 +47,14 @@ function coordinates(p: { latitude: number; longitude: number; accuracyM: number
   }${p.address !== null ? `<br/><bdi>${escapeHtml(p.address)}</bdi>` : ""}</p>`;
 }
 
+/** When a proposed move was captured, and when it reached the server if it waited on a device (0226). */
+export function moveTimesLine(c: Pick<PlaceChange, "proposedAt" | "capturedAt">): string {
+  const times = moveTimes(c);
+  return `<p class="meta">${th("historyMoveCaptured", { when: formatDateTime(times.capturedAt) })}${
+    times.receivedLater !== null ? ` · ${th("historyMoveReceived", { when: formatDateTime(times.receivedLater) })}` : ""
+  }</p>`;
+}
+
 /** How the pin got where it is, oldest first: its first capture or import, then every move. */
 function renderHistory(place: Place): string {
   const lines = pinHistory(place).map((line) => {
@@ -69,6 +77,8 @@ function renderHistory(place: Place): string {
             when: formatDateTime(line.at),
           }),
           meta: [
+            th("historyMoveCaptured", { when: formatDateTime(line.capturedAt) }),
+            ...(line.receivedLater !== null ? [th("historyMoveReceived", { when: formatDateTime(line.receivedLater) })] : []),
             th("historyReason", { reason: line.reason }),
             ...(line.decidedBy !== null ? [th("historyDecidedBy", { name: line.decidedBy })] : []),
             ...(line.decisionReason !== null ? [`<bdi>${escapeHtml(line.decisionReason)}</bdi>`] : []),
@@ -99,7 +109,7 @@ export function renderPin(shown: PinShown, prefix: string, heading: string, now:
     pendingBlock =
       pending === null
         ? ""
-        : `${notice("warn", th("pendingMove", { distance: distanceText(pending.distanceMovedM), reason: pending.reason }))}${
+        : `${notice("warn", th("pendingMove", { distance: distanceText(pending.distanceMovedM), reason: pending.reason }))}${moveTimesLine(pending)}${
             pending.proposedBy.id === authorId()
               ? actions(button({ label: th("withdraw"), variant: "secondary", data: { placesWithdraw: pending.id }, disabled: !state.online }))
               : ""

@@ -154,6 +154,7 @@ export {
   normalizeStoredEntry,
   normalizeStoredOutbox,
   splitByAuthor,
+  redirectDuplicatePharmacyLinks,
   rejectOrphanedDependents,
   rejectUnreconcilable,
   reviveDue,

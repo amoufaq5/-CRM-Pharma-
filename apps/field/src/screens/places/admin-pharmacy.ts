@@ -1,6 +1,6 @@
 import { clearFormDraft } from "../../app/draft.js";
 import { state } from "../../app/state.js";
-import { formatDate } from "../../i18n/format.js";
+import { formatDate, formatDateTime } from "../../i18n/format.js";
 import { href } from "../../router.js";
 import { render } from "../../shell/render.js";
 import { actions, button, errorState, field, list, listItem, loadingState, notice, offlineState, section } from "../../ui/components.js";
@@ -15,7 +15,8 @@ import { call, checked, failed, needsNetwork, seg, value } from "./shared.js";
 /**
  * An administrator correcting one pharmacy (docs/ADR-0020): its facts (`PATCH
  * /v1/admin/pharmacies/:id`), closing it, and the territory it belongs to (`PUT
- * …/territory`, with a reason, 0061). Until this screen both were reachable only through the API
+ * …/territory`), each with a reason (0061; the facts since 0226, docs/ADR-0022), and every
+ * correction listed with who made it and why. Until this screen both were reachable only through the API
  * or an import.
  *
  * WHAT A FORM SENDS IS WHAT CHANGED. A field left as it was is not sent, so saving the details
@@ -28,6 +29,14 @@ export interface TerritoryChoice {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+}
+
+/** One correction of the pharmacy's facts, with who made it and why (0226, docs/ADR-0022). */
+export interface Correction {
+  readonly changedAt: string;
+  readonly changedBy: { readonly id: string; readonly name: string };
+  readonly reason: string;
+  readonly changes: readonly { readonly field: string; readonly from: string | null; readonly to: string | null }[];
 }
 
 export interface Assignment {
@@ -48,22 +57,28 @@ const screen: {
   pharmacy: Pharmacy | null;
   territories: readonly TerritoryChoice[];
   assignments: readonly Assignment[];
-} = { id: null, loaded: false, failed: null, pharmacy: null, territories: [], assignments: [] };
+  /** Null when the history could not be read; the rest of the page still works without it. */
+  corrections: readonly Correction[] | null;
+} = { id: null, loaded: false, failed: null, pharmacy: null, territories: [], assignments: [], corrections: [] };
 
 export async function loadPharmacyAdmin(id: string): Promise<void> {
   if (screen.id !== id) {
     screen.id = id;
     screen.loaded = false;
   }
-  const [ph, terr] = await Promise.all([
+  const [ph, terr, corr] = await Promise.all([
     call<{ pharmacy: Pharmacy }>("GET", `/v1/pharmacies/${seg(id)}`),
     call<{ territories: TerritoryChoice[]; assignments: Assignment[] }>("GET", `/v1/admin/pharmacies/${seg(id)}/territory`),
+    call<{ data: Correction[] }>("GET", `/v1/admin/pharmacies/${seg(id)}/corrections`),
   ]);
   if (!ph.ok || !terr.ok) {
-    screen.failed = (!ph.ok ? ph : terr.ok ? null : terr)?.text ?? t("loadFailed");
+    screen.failed = (!ph.ok ? ph : !terr.ok ? terr : null)?.text ?? t("loadFailed");
     render();
     return;
   }
+  // The history is a record to read, not something the corrections need: a server older than
+  // 0226 has no such route, and the page says so instead of refusing the form.
+  screen.corrections = corr.ok ? corr.body.data : null;
   screen.pharmacy = ph.body.pharmacy;
   screen.territories = terr.body.territories;
   screen.assignments = terr.body.assignments;
@@ -117,10 +132,16 @@ export function renderPharmacyAdmin(id: string): string {
         th(f.label),
         `<input type="text" name="${f.name}" maxlength="${String(f.max)}" dir="${f.dir}" value="${escapeHtml(currentOf(p, f.key))}" />`,
       ),
-    ).join("")}${actions(button({ id: "places-padmin-save", label: th("saveDetails"), disabled: !state.online || closed }))}</form>${
+    ).join("")}${field(
+      th("correctionReason"),
+      `<input type="text" name="admin-details-reason" maxlength="1000" placeholder="${escapeHtml(t("reasonPlaceholder"))}" />`,
+    )}${actions(button({ id: "places-padmin-save", label: th("saveDetails"), disabled: !state.online || closed }))}</form>${
       closed
         ? ""
-        : `<form id="places-padmin-close"><label><input type="checkbox" name="admin-close-confirm" /> ${th("closeConfirm")}</label>${actions(
+        : `<form id="places-padmin-close"><label><input type="checkbox" name="admin-close-confirm" /> ${th("closeConfirm")}</label>${field(
+            th("closeReason"),
+            `<input type="text" name="admin-close-reason" maxlength="1000" placeholder="${escapeHtml(t("reasonPlaceholder"))}" />`,
+          )}${actions(
             button({ id: "places-padmin-close-go", label: th("closePharmacy"), variant: "secondary", disabled: !state.online }),
           )}</form>`
     }`,
@@ -169,7 +190,45 @@ export function renderPharmacyAdmin(id: string): string {
       "assignmentsHeading",
     )}</h3>${assignmentList}`,
   });
-  return `<p><strong>${escapeHtml(p.name)}</strong></p>${back}${details}${territory}`;
+  return `<p><strong>${escapeHtml(p.name)}</strong></p>${back}${details}${renderCorrections(screen.corrections)}${territory}`;
+}
+
+/** The field's label in the screen's language, for a correction's line. */
+const FIELD_LABEL: Readonly<Record<string, Parameters<typeof t>[0]>> = {
+  name: "name",
+  licenceNumber: "licence",
+  chain: "chain",
+  phone: "phone",
+  address: "address",
+  city: "city",
+  erpAccountId: "erpCustomer",
+  status: "statusField",
+};
+
+/** Every correction of the pharmacy's facts, newest first, with who made it and why. Exported for the tests. */
+export function renderCorrections(corrections: readonly Correction[] | null): string {
+  if (corrections === null) {
+    return section({ heading: th("correctionsHeading"), body: notice("warn", th("correctionsUnavailable")) });
+  }
+  const items = corrections.map((c) =>
+    listItem({
+      name: th("correctionLine", { name: c.changedBy.name, when: formatDateTime(c.changedAt) }),
+      meta: [
+        th("historyReason", { reason: c.reason }),
+        ...c.changes.map((ch) =>
+          th("correctionChange", {
+            field: t(FIELD_LABEL[ch.field] ?? "name"),
+            from: ch.from ?? t("correctionNone"),
+            to: ch.to ?? t("correctionNone"),
+          }),
+        ),
+      ],
+    }),
+  );
+  return section({
+    heading: th("correctionsHeading"),
+    body: `${notice("note", th("correctionsNote"))}${items.length === 0 ? notice("note", th("noCorrections")) : list(items)}`,
+  });
 }
 
 async function saveDetails(id: string): Promise<void> {
@@ -185,7 +244,12 @@ async function saveDetails(id: string): Promise<void> {
     failed({ text: t("fillName"), status: 0 });
     return;
   }
-  const answer = await call("PATCH", `/v1/admin/pharmacies/${seg(id)}`, changes);
+  const reason = value("admin-details-reason");
+  if (reason.length < 10) {
+    failed({ text: t("needReason"), status: 0 });
+    return;
+  }
+  const answer = await call("PATCH", `/v1/admin/pharmacies/${seg(id)}`, { ...changes, reason });
   if (!answer.ok) {
     failed(answer);
     return;
@@ -201,7 +265,12 @@ async function closePharmacy(id: string): Promise<void> {
     failed({ text: t("closeNeedsConfirm"), status: 0 });
     return;
   }
-  const answer = await call("PATCH", `/v1/admin/pharmacies/${seg(id)}`, { status: "closed" });
+  const reason = value("admin-close-reason");
+  if (reason.length < 10) {
+    failed({ text: t("needReason"), status: 0 });
+    return;
+  }
+  const answer = await call("PATCH", `/v1/admin/pharmacies/${seg(id)}`, { status: "closed", reason });
   if (!answer.ok) {
     failed(answer);
     return;
@@ -247,4 +316,5 @@ export function resetPharmacyAdminForTest(): void {
   screen.loaded = false;
   screen.failed = null;
   screen.pharmacy = null;
+  screen.corrections = [];
 }

@@ -135,6 +135,12 @@ export const SyncRowResult = z.object({
   /** The problem KIND, not the full type URL — the server sends `problem.kind` here. */
   type: z.string().optional(),
   error: z.string().optional(),
+  /**
+   * `/v1/sync/places` only: a queued pharmacy refused as a duplicate of one already in the
+   * register, when that match is unambiguous and the rep may link it (docs/ADR-0022). The device
+   * re-points the links it queued with the refused pharmacy at this one.
+   */
+  duplicateOf: z.string().uuid().optional(),
 });
 export type SyncRowResult = z.infer<typeof SyncRowResult>;
 

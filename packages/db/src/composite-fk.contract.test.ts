@@ -328,6 +328,10 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   tov_disclosure_supersedes_id_fkey: { table: "tov_disclosure", column: "supersedes_id", parent: "tov_disclosure", onDelete: "RESTRICT" },
   tov_disclosure_event_disclosure_id_fkey: { table: "tov_disclosure_event", column: "disclosure_id", parent: "tov_disclosure", onDelete: "RESTRICT" },
   tov_disclosure_event_actor_fkey: { table: "tov_disclosure_event", column: "actor", parent: "rep_profile", onDelete: "RESTRICT" },
+
+  // 0226: a doctor's specialty names an entry of the company's own list. RESTRICT: an entry is
+  // retired, not deleted, while a doctor is filed under it.
+  contact_specialty_specialty_id_fkey: { table: "contact_specialty", column: "specialty_id", parent: "doctor_specialty", onDelete: "RESTRICT" },
 };
 
 /**
@@ -426,6 +430,8 @@ interface Fixture {
   readonly lic: string;
   /** 0210's draft disclosure export, the parent its history and a correction reference. */
   readonly tovd: string;
+  /** 0226's specialty-list entry, the parent a doctor's filing references. */
+  readonly dsp: string;
 }
 
 const fixture = (p: "a" | "b"): Fixture => ({
@@ -467,6 +473,7 @@ const fixture = (p: "a" | "b"): Fixture => ({
   limp: `${p}0000000-0000-4000-8000-000000000181`,
   lic: `${p}0000000-0000-4000-8000-000000001181`,
   tovd: `${p}0000000-0000-4000-8000-000000000210`,
+  dsp: `${p}0000000-0000-4000-8000-000000000226`,
 });
 
 const A = fixture("a");
@@ -540,6 +547,11 @@ interface Probe {
 }
 
 const PROBES: Readonly<Record<string, Probe>> = {
+  contact_specialty_specialty_id_fkey: {
+    what: "a doctor filed under another tenant's specialty",
+    sql: `INSERT INTO crm.contact_specialty (tenant_id, erp_contact_id, specialty_id) VALUES ($1, 'contact-fk', $2)`,
+    params: [TENANT_FK_B, A.dsp],
+  },
   rep_stock_location_rep_profile_id_fkey: {
     what: "another tenant's rep given a stock location",
     sql: `INSERT INTO crm.rep_stock_location (tenant_id, rep_profile_id, erp_warehouse_id) VALUES ($1, $2, 'loc-probe')`,
@@ -1661,6 +1673,17 @@ describe("a cross-tenant reference is refused by the database", () => {
          VALUES ($1, $2, 2025, 'AE', 'AED', $3, '{}'::jsonb, 'x', repeat('d', 64), 0)`,
         [f.tovd, tenant, f.rep1],
       );
+      // 0226: an entry of the specialty list. Attributed configuration, so the fixture names its
+      // author for this one statement and then clears it again.
+      await tx.query(
+        "SELECT set_config('app.change_actor', $1, true), set_config('app.change_reason', 'the composite-key fixture needs a specialty', true)",
+        [f.rep1],
+      );
+      await tx.query(
+        `INSERT INTO crm.doctor_specialty (id, tenant_id, code, name_en, name_ar) VALUES ($1, $2, 'FK', 'FK specialty', 'تخصص')`,
+        [f.dsp, tenant],
+      );
+      await tx.query("SELECT set_config('app.change_actor', '', true), set_config('app.change_reason', '', true)");
       await tx.query(
         `INSERT INTO crm.sample_issue (id, tenant_id, erp_movement_id, rep_profile_id, erp_location_id, erp_item_id,
                                        quantity, issued_at, lot_id, status)
@@ -1888,6 +1911,8 @@ describe("a cross-tenant reference is refused by the database", () => {
         "account_assignment", "territory_assignment", "territory_move", "sales_line_product",
         "tenant_tombstone_attestation", "tenant_tombstone",
         "product_classification", "therapeutic_class", "therapeutic_area",
+        // 0226: a doctor's filing before the list entry it names.
+        "contact_specialty", "doctor_specialty",
       ]) {
         await tx.query(`DELETE FROM crm.${t} WHERE tenant_id = $1`, [tenant]);
       }

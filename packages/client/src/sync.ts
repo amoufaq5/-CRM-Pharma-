@@ -21,6 +21,7 @@ import {
   applyBatchFailure,
   applySyncResults,
   dueEntries,
+  redirectDuplicatePharmacyLinks,
   rejectOrphanedDependents,
   rejectUnreconcilable,
   reviveDue,
@@ -433,6 +434,19 @@ function rowsFromSingle(entry: OutboxEntry, result: TransportResult):
   };
 }
 
+/** The refused pharmacies the server named a duplicate for, among the rows of this batch. */
+function duplicatesOf(
+  results: readonly { readonly id: string; readonly ok: boolean; readonly duplicateOf?: string | undefined }[],
+  batch: readonly OutboxEntry[],
+): ReadonlyMap<string, string> {
+  const pharmacies = new Set(batch.filter((e) => e.kind === "place_pharmacy").map((e) => e.id));
+  const out = new Map<string, string>();
+  for (const r of results) {
+    if (!r.ok && r.duplicateOf !== undefined && pharmacies.has(r.id)) out.set(r.id, r.duplicateOf);
+  }
+  return out;
+}
+
 export async function syncOnce(deps: SyncDeps): Promise<SyncReport> {
   const random = deps.random ?? Math.random;
   const policy = deps.backoff ?? DEFAULT_BACKOFF;
@@ -484,6 +498,7 @@ export async function syncOnce(deps: SyncDeps): Promise<SyncReport> {
       batches += 1;
 
       let applied: ApplyResult;
+      let duplicates: ReadonlyMap<string, string> = new Map();
       if (plan.reply === "single") {
         const normalised = rowsFromSingle(firstOf(batch), result);
         applied =
@@ -492,6 +507,7 @@ export async function syncOnce(deps: SyncDeps): Promise<SyncReport> {
             : applySyncResults(entries, batch, normalised.rows, now, policy, random);
       } else if (result.kind === "ok") {
         const parsed = SyncResponse.safeParse(result.body);
+        if (parsed.success) duplicates = duplicatesOf(parsed.data.results, batch);
         applied = parsed.success
           ? applySyncResults(entries, batch, parsed.data.results, now, policy, random)
           : // A 200 whose body is not the contract is not success. Treating it as one
@@ -516,6 +532,17 @@ export async function syncOnce(deps: SyncDeps): Promise<SyncReport> {
       rejected.push(...applied.rejected);
       retrying.push(...applied.retrying);
       reauthenticate = reauthenticate || applied.reauthenticate;
+
+      // A pharmacy refused as a duplicate of one already in the register takes its queued links
+      // to that one instead of down with it (docs/ADR-0022) — before the cascade below, which
+      // would otherwise refuse them for waiting on a refused pharmacy.
+      if (duplicates.size > 0) {
+        const moved = redirectDuplicatePharmacyLinks(entries, duplicates);
+        if (moved.redirected.length > 0) {
+          entries = moved.entries;
+          await deps.store.replaceOutbox(entries);
+        }
+      }
 
       // A refusal that condemns a prerequisite condemns what waits on it, in the same
       // pass: otherwise a signature whose disbursement was just refused stays pending

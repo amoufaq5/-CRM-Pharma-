@@ -3,9 +3,10 @@ import { state } from "../../app/state.js";
 import { here, registerRoute } from "../../router.js";
 import { render } from "../../shell/render.js";
 import { registerWire } from "../../shell/slots.js";
+import { ensureDoctorNames } from "../doctors/directory.js";
 import { renderAccountMap, wireAccountMap } from "./accounts.js";
 import { renderClaimDetail, wireClaimDetail } from "./detail.js";
-import { renderClaimForm, wireClaimForm } from "./form.js";
+import { prepareClaimForm, renderClaimForm, resetContactPicker, wireClaimForm } from "./form.js";
 import { renderHcpSpend, wireHcpSpend } from "./hcp-spend.js";
 import { t } from "./i18n.js";
 import { renderMinePage } from "./mine.js";
@@ -42,8 +43,12 @@ registerRoute({
   wire: (_ctx, root) => wireClaimForm(root),
   load: (ctx) => {
     const corrects = ctx.query.get("corrects");
+    resetContactPicker();
     return andRender(
-      Promise.all([loadCategories(), ...(corrects !== null ? [loadDetail(corrects)] : [])]).then(() => undefined),
+      Promise.all([loadCategories(), ...(corrects !== null ? [loadDetail(corrects)] : [])]).then(() =>
+        // The doctor a correction carries, named after the claim it corrects is known.
+        prepareClaimForm(ctx.query),
+      ),
     );
   },
 });
@@ -85,7 +90,13 @@ registerRoute({
     const id = ctx.params["id"] ?? "";
     // A claim still on the phone needs no read: the queue is its record until it lands.
     if (state.outbox.some((e) => e.kind === "expense" && e.id === id)) return Promise.resolve();
-    return andRender(loadDetail(id));
+    return andRender(
+      loadDetail(id).then(() => {
+        // The contact's current name, beside the one typed (docs/ADR-0022). Quiet when it fails.
+        const d = expenses.detail[id];
+        if (d?.status === "ready") void ensureDoctorNames([d.value.claim.erp_contact_id]);
+      }),
+    );
   },
 });
 

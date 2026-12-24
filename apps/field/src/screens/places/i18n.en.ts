@@ -230,4 +230,20 @@ export const en = {
   assignmentClosed: "{code} — {name}, {from} to {to}",
   assignmentNoReason: "No reason recorded",
   assignmentBy: "by {name}",
+
+  // ---- doctors and places follow-ups (docs/ADR-0022)
+  historyMoveCaptured: "point captured {when}",
+  historyMoveReceived: "captured offline; reached the server {when}",
+  pharmacyFromDevice: "Saved on this device {when}, when you last opened it online. The register may have changed since; confirming it and correcting it need a connection.",
+  deviceRedirected: "The pharmacy it was recorded with is already in the register, so it was linked to that one instead: {reason}",
+  correctionReason: "Why you are correcting it",
+  closeReason: "Why it is closed",
+  correctionsHeading: "Corrections",
+  correctionsNote: "Every correction of this pharmacy's details since they began to be recorded, newest first.",
+  correctionsUnavailable: "The history of corrections could not be read just now.",
+  noCorrections: "No correction has been recorded.",
+  correctionLine: "Corrected by {name}, {when}",
+  correctionChange: "{field}: {from} → {to}",
+  correctionNone: "none",
+  statusField: "Status",
 } satisfies Catalog;

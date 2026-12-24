@@ -13,6 +13,7 @@ import {
   countOutcomes,
   daysBefore,
   IMPORT_OUTCOMES_TO_SHOW,
+  moveTimes,
   type ChangeToDecide,
   type CheckSummaryRow,
   type ImportRow,
@@ -76,7 +77,14 @@ export function renderApprovals(): string {
               meta: [
                 th("moveLine", { name: c.proposedBy.name, distance: distanceText(c.distanceMovedM) }),
                 `<bdi>${escapeHtml(c.reason)}</bdi>`,
-                escapeHtml(formatDateTime(c.proposedAt)),
+                // When the point was captured, and when it arrived if it waited on a device (0226).
+                ...(() => {
+                  const times = moveTimes(c);
+                  return [
+                    th("historyMoveCaptured", { when: formatDateTime(times.capturedAt) }),
+                    ...(times.receivedLater !== null ? [th("historyMoveReceived", { when: formatDateTime(times.receivedLater) })] : []),
+                  ];
+                })(),
               ],
               actions: actions(
                 mapsLink(c.place.latitude, c.place.longitude),

@@ -38,6 +38,11 @@ export function knownDoctor(contactId: string | null | undefined): Doctor | null
   return cache.get(contactId) ?? null;
 }
 
+/** True when the server answered that this id is not among the doctors the caller can see. */
+export function doctorMissing(contactId: string): boolean {
+  return missing.has(contactId);
+}
+
 export function contactFreshness(): Freshness | null {
   return freshness;
 }
@@ -133,6 +138,29 @@ export async function ensureDoctorsAt(accountId: string): Promise<void> {
   if (!parsed.success) return;
   rememberDoctors(parsed.data.data, parsed.data.freshness);
   render();
+}
+
+/** What a name search answered: the doctors found, or why there are none to show. */
+export type DoctorSearch =
+  | { readonly kind: "found"; readonly doctors: readonly Doctor[]; readonly more: boolean }
+  | { readonly kind: "offline" }
+  | { readonly kind: "failed"; readonly detail: string };
+
+/**
+ * The doctor list's own search (`GET /v1/doctors?q=`), for a form that needs one doctor
+ * (docs/ADR-0022). What it finds joins the session's names, so the form can label the choice
+ * after a re-render. Nothing is written to the device.
+ */
+export async function searchDoctors(q: string, limit = 25): Promise<DoctorSearch> {
+  const transport = runtime.transport;
+  if (transport === null) return { kind: "offline" };
+  const result = await transport.request("GET", doctorsPath({ q: q.trim(), territory: "", account: "" }, 0, limit));
+  if (result.kind === "network") return { kind: "offline" };
+  if (result.kind !== "ok") return { kind: "failed", detail: result.detail ?? String(result.status) };
+  const parsed = DoctorPage.safeParse(result.body);
+  if (!parsed.success) return { kind: "failed", detail: "unreadable answer" };
+  rememberDoctors(parsed.data.data, parsed.data.freshness);
+  return { kind: "found", doctors: parsed.data.data, more: parsed.data.nextOffset !== null };
 }
 
 /** For tests: forget everything. */

@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { Principal } from "../principal.js";
 import { notFound, validationFailed } from "../problems.js";
 import type { HandlerResult, RequestContext, Router } from "../router.js";
+import { doctorSpecialty, SPECIALTY_KEEPERS, type DoctorSpecialty } from "./specialties.js";
 
 /**
  * Doctors by name (0170, docs/ADR-0017): the contact mirror read as a list a rep searches, one
@@ -38,6 +39,8 @@ export interface Doctor {
   readonly title: string | null;
   readonly isPrimary: boolean | null;
   readonly syncedFrom: string | null;
+  /** The CRM's specialty for this doctor (0226, docs/ADR-0022), or null when none is filed. */
+  readonly specialty: { readonly id: string; readonly code: string; readonly nameEn: string; readonly nameAr: string; readonly active: boolean } | null;
 }
 
 export interface ContactFreshness {
@@ -74,10 +77,17 @@ const SELECT_DOCTOR = `
          c.title,
          c.is_primary           AS "isPrimary",
          -- ISO 8601 in UTC, as every other instant the API answers, not the session's text form.
-         to_char(c.erp_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "syncedFrom"
+         to_char(c.erp_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "syncedFrom",
+         CASE WHEN s.id IS NULL THEN NULL
+              ELSE json_build_object('id', s.id, 'code', s.code, 'nameEn', s.name_en, 'nameAr', s.name_ar, 'active', s.active)
+         END AS specialty
     FROM crm.contact_snapshot c
     LEFT JOIN crm.account_snapshot a
-      ON a.tenant_id = c.tenant_id AND a.erp_account_id = c.erp_account_id`;
+      ON a.tenant_id = c.tenant_id AND a.erp_account_id = c.erp_account_id
+    LEFT JOIN crm.contact_specialty cs
+      ON cs.tenant_id = c.tenant_id AND cs.erp_contact_id = c.erp_contact_id
+    LEFT JOIN crm.doctor_specialty s
+      ON s.tenant_id = cs.tenant_id AND s.id = cs.specialty_id`;
 
 const ORDER = `ORDER BY c.family_name NULLS LAST, c.given_name NULLS LAST, c.erp_contact_id`;
 
@@ -110,6 +120,8 @@ export interface DoctorSearch {
   readonly q?: string | undefined;
   readonly accountId?: string | undefined;
   readonly territoryId?: string | undefined;
+  /** A specialty's id, or `none` for doctors with no specialty filed (0226). */
+  readonly specialty?: string | undefined;
   readonly limit?: number | undefined;
   readonly offset?: number | undefined;
 }
@@ -155,12 +167,16 @@ export async function searchDoctors(
                   AND aa.valid_from <= CURRENT_DATE AND (aa.valid_to IS NULL OR aa.valid_to > CURRENT_DATE))`,
     );
   }
+  if (search.specialty === "none") where.push("s.id IS NULL");
+  else if (search.specialty !== undefined) where.push(`s.id = $${params.push(search.specialty)}`);
   for (const word of searchWords(search.q)) {
     const n = params.push(word);
     const pattern = `'%' || replace(replace(replace(crm.fold_name($${n}), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'`;
     where.push(
       `(c.search_name LIKE ${pattern} ESCAPE '\\'
         OR crm.fold_name(c.title) LIKE ${pattern} ESCAPE '\\'
+        OR crm.fold_name(s.name_en) LIKE ${pattern} ESCAPE '\\'
+        OR crm.fold_name(s.name_ar) LIKE ${pattern} ESCAPE '\\'
         OR lower(c.erp_contact_id::text) = lower($${n}))`,
     );
   }
@@ -217,7 +233,15 @@ export async function getDoctor(
   tx: PoolClient,
   principal: Principal,
   contactId: string,
-): Promise<{ readonly doctor: Doctor; readonly territories: readonly DoctorTerritory[]; readonly visits: readonly DoctorVisit[] } | null> {
+): Promise<{
+  readonly doctor: Doctor;
+  readonly territories: readonly DoctorTerritory[];
+  readonly visits: readonly DoctorVisit[];
+  /** The filing with who made it and why (0061), or null when none is filed. */
+  readonly specialty: DoctorSpecialty | null;
+  /** Whether the caller may file this doctor under a specialty (compliance, administrator). */
+  readonly canSetSpecialty: boolean;
+} | null> {
   const { data } = await lookupDoctors(tx, principal, [contactId]);
   const doctor = data[0];
   if (doctor === undefined) return null;
@@ -242,7 +266,13 @@ export async function getDoctor(
       LIMIT 10`,
     [principal.tenantId, principal.repProfileId, contactId],
   );
-  return { doctor, territories, visits };
+  return {
+    doctor,
+    territories,
+    visits,
+    specialty: await doctorSpecialty(tx, contactId),
+    canSetSpecialty: SPECIALTY_KEEPERS.some((r) => principal.roles.includes(r)),
+  };
 }
 
 function intParam(ctx: Ctx, name: string, h: DoctorRouteHelpers): number | undefined {
@@ -278,7 +308,9 @@ export function registerDoctorRoutes(router: Router<Principal>, h: DoctorRouteHe
       if (q !== undefined && q.length > 200) throw validationFailed("a search is at most 200 characters");
       const account = ctx.query.get("account");
       const territory = ctx.query.get("territory");
+      const specialty = ctx.query.get("specialty");
       const search: DoctorSearch = {
+        specialty: specialty === null || specialty === "" ? undefined : specialty === "none" ? "none" : h.parse(UUID, specialty),
         q,
         accountId: account === null || account === "" ? undefined : h.parse(ERP_ID, account),
         territoryId: territory === null || territory === "" ? undefined : h.parse(UUID, territory),
@@ -289,6 +321,10 @@ export function registerDoctorRoutes(router: Router<Principal>, h: DoctorRouteHe
         const territories = await visibleTerritories(tx, ctx.principal.repProfileId);
         if (search.territoryId !== undefined && !territories.some((t) => t.id === search.territoryId)) {
           throw notFound("that territory is not one you can see");
+        }
+        if (search.specialty !== undefined && search.specialty !== "none") {
+          const known = await tx.query("SELECT 1 FROM crm.doctor_specialty WHERE id = $1", [search.specialty]);
+          if (known.rows.length === 0) throw notFound("that specialty is not in this company's list");
         }
         const page = await searchDoctors(tx, ctx.principal, search);
         return { ...page, territories, freshness: await contactFreshness(tx, ctx.principal.tenantId) };
