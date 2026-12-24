@@ -23,7 +23,10 @@ export interface PlaceChange {
   readonly distanceMovedM: number;
   readonly reason: string;
   readonly proposedBy: Person;
+  /** When the server received the proposal. */
   readonly proposedAt: string;
+  /** When the proposer captured the new point (0226); earlier than `proposedAt` for a move queued offline. */
+  readonly capturedAt?: string;
   readonly status: "pending" | "approved" | "rejected" | "withdrawn";
   readonly decidedBy?: Person | null;
   readonly decidedAt?: string | null;
@@ -70,7 +73,21 @@ export type PinHistoryLine =
       readonly at: string;
       readonly decidedBy: string | null;
       readonly decisionReason: string | null;
+      /** When the proposer captured the point, and when it reached the server if over a minute later. */
+      readonly capturedAt: string;
+      readonly receivedLater: string | null;
     };
+
+/**
+ * When a proposed move was captured, and — when it reached the server more than a minute later,
+ * so it was queued with no signal — when it arrived (0226). A server older than 0226 sends no
+ * capture time; the proposal then reads as captured when it arrived, which is all it recorded.
+ */
+export function moveTimes(c: Pick<PlaceChange, "proposedAt" | "capturedAt">): { readonly capturedAt: string; readonly receivedLater: string | null } {
+  const captured = c.capturedAt ?? c.proposedAt;
+  const lag = Date.parse(c.proposedAt) - Date.parse(captured);
+  return { capturedAt: captured, receivedLater: Number.isFinite(lag) && lag > 60_000 ? c.proposedAt : null };
+}
 
 export function pinHistory(place: Place): readonly PinHistoryLine[] {
   const received = place.receivedAt ?? place.capturedAt;
@@ -91,6 +108,7 @@ export function pinHistory(place: Place): readonly PinHistoryLine[] {
         at: c.decidedAt ?? c.proposedAt,
         decidedBy: c.decidedBy?.name ?? null,
         decisionReason: c.decisionReason ?? null,
+        ...moveTimes(c),
       }),
     );
   return [first, ...changes];

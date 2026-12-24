@@ -1,5 +1,7 @@
 import { state } from "../../app/state.js";
-import { ago, formatDate } from "../../i18n/format.js";
+import { ago, formatDate, formatDateTime } from "../../i18n/format.js";
+import { locale } from "../../i18n/index.js";
+import { say } from "../../ui/toast.js";
 import { href, type RouteContext } from "../../router.js";
 import { render } from "../../shell/render.js";
 import { actions, button, errorState, field, list, listItem, loadingState, notice, offlineState, section } from "../../ui/components.js";
@@ -17,9 +19,12 @@ import {
   filtersFrom,
   filtersQuery,
   freshnessLine,
+  SpecialtyList,
+  specialtyName,
   type Doctor,
   type DoctorFilters,
   type Freshness,
+  type Specialty,
 } from "./model.js";
 
 /**
@@ -39,6 +44,19 @@ const listView: {
   page: DoctorPage | null;
   rows: Doctor[];
 } = { key: "", loading: false, failure: null, page: null, rows: [] };
+
+/** The company's specialty list (0226), read once per session for the filter and the form. */
+const specialties: { loaded: boolean; data: readonly Specialty[] } = { loaded: false, data: [] };
+
+async function ensureSpecialties(): Promise<void> {
+  if (specialties.loaded) return;
+  const r = await get("/v1/specialties?includeRetired=true");
+  if (!r.ok) return;
+  const parsed = SpecialtyList.safeParse(r.body);
+  if (!parsed.success) return;
+  specialties.data = parsed.data.data;
+  specialties.loaded = true;
+}
 
 const detailView: {
   id: string;
@@ -60,6 +78,8 @@ export function resetDoctorScreensForTest(): void {
   detailView.failure = null;
   detailView.notFound = false;
   detailView.data = null;
+  specialties.loaded = false;
+  specialties.data = [];
 }
 
 async function get(path: string): Promise<{ ok: true; body: unknown } | { ok: false; status: number | null; failure: Failure }> {
@@ -84,10 +104,20 @@ function doctorNameHtml(d: Doctor): string {
   return name !== null ? `<bdi>${escapeHtml(name)}</bdi>` : `${th("nameWithheld")} · <bdi dir="ltr">${escapeHtml(d.contactId)}</bdi>`;
 }
 
-/** One row of the list: name, then title, account and primary flag. Exported for the tests. */
+/**
+ * What a row says the doctor does: the CRM's specialty when one is filed (0226), otherwise the
+ * ERP's title, which in practice often holds it.
+ */
+function specialtyOrTitle(d: Doctor): string | null {
+  if (d.specialty !== null && d.specialty !== undefined) return `<bdi>${escapeHtml(specialtyName(d.specialty, locale()))}</bdi>`;
+  return d.title !== null ? `<bdi>${escapeHtml(d.title)}</bdi>` : null;
+}
+
+/** One row of the list: name, then specialty (or title), account and primary flag. Exported for the tests. */
 export function doctorRow(d: Doctor): string {
+  const what = specialtyOrTitle(d);
   const meta = [
-    ...(d.title !== null ? [`<bdi>${escapeHtml(d.title)}</bdi>`] : []),
+    ...(what !== null ? [what] : []),
     `<bdi>${escapeHtml(text(d.accountName, d.accountId))}</bdi>`,
     ...(d.isPrimary === true ? [th("primaryContact")] : []),
   ].join(" · ");
@@ -108,7 +138,7 @@ export async function loadList(ctx: RouteContext): Promise<void> {
   listView.rows = [];
   listView.page = null;
   render();
-  const r = await get(doctorsPath(filters));
+  const [r] = await Promise.all([get(doctorsPath(filters)), ensureSpecialties()]);
   if (listView.key !== key) return;
   listView.loading = false;
   if (!r.ok) {
@@ -177,10 +207,27 @@ export function renderList(ctx: RouteContext): string {
           : ""
       }
       ${field(th("accountLabel"), `<select name="account">${selectOptions(accounts, filters.account, th("allAccounts"))}</select>`)}
+      ${
+        specialties.data.length > 0 || (filters.specialty ?? "") !== ""
+          ? field(
+              th("specialtyLabel"),
+              `<select name="specialty">${selectOptions(
+                [
+                  { value: "none", label: t("specialtyNoneFiled") },
+                  ...specialties.data
+                    .filter((x) => x.active || x.id === filters.specialty)
+                    .map((x) => ({ value: x.id, label: specialtyName(x, locale()) })),
+                ],
+                filters.specialty ?? "",
+                th("allSpecialties"),
+              )}</select>`,
+            )
+          : ""
+      }
     </div>
     ${actions(
       button({ id: "doctor-search-go", type: "submit", label: th("search") }),
-      filters.q !== "" || filters.territory !== "" || filters.account !== ""
+      filters.q !== "" || filters.territory !== "" || filters.account !== "" || (filters.specialty ?? "") !== ""
         ? `<a class="button secondary" href="${escapeHtml(href("/doctors"))}">${th("clear")}</a>`
         : "",
     )}
@@ -217,6 +264,7 @@ export function wireList(ctx: RouteContext, root: HTMLElement): void {
       q: String(data.get("q") ?? "").trim(),
       territory: String(data.get("territory") ?? ""),
       account: String(data.get("account") ?? ""),
+      specialty: String(data.get("specialty") ?? ""),
     };
     globalThis.location.hash = href("/doctors", {}, filtersQuery(next));
   });
@@ -233,7 +281,7 @@ export async function loadDetail(contactId: string): Promise<void> {
   detailView.notFound = false;
   detailView.data = null;
   render();
-  const r = await get(`/v1/doctors/${encodeURIComponent(contactId)}`);
+  const [r] = await Promise.all([get(`/v1/doctors/${encodeURIComponent(contactId)}`), ensureSpecialties()]);
   if (detailView.id !== contactId) return;
   detailView.loading = false;
   if (r.ok) {
@@ -286,8 +334,22 @@ export function renderDetail(contactId: string, now: number): string {
   }
   const { doctor: d, territories, visits, freshness } = detailView.data;
   const links = doctorLinks(d);
+  const filed = detailView.data.specialty ?? null;
   const facts = list([
     listItem({ name: th("account"), meta: `<bdi>${escapeHtml(text(d.accountName, d.accountId))}</bdi>` }),
+    listItem({
+      name: th("specialty"),
+      meta:
+        filed === null
+          ? th("specialtyNone")
+          : [
+              `<bdi>${escapeHtml(specialtyName(filed, locale()))}</bdi>${filed.active ? "" : ` · ${th("specialtyRetired")}`}`,
+              ...(filed.setBy !== null && filed.setAt !== null
+                ? [th("specialtySetBy", { name: filed.setBy, when: formatDateTime(filed.setAt) })]
+                : []),
+              ...(filed.reason !== null ? [th("specialtyReason", { reason: filed.reason })] : []),
+            ],
+    }),
     listItem({ name: th("title"), meta: d.title !== null ? `<bdi>${escapeHtml(d.title)}</bdi>` : th("titleNone") }),
     ...(d.isPrimary === true ? [listItem({ name: th("primaryContact") })] : []),
     listItem({
@@ -328,9 +390,67 @@ export function renderDetail(contactId: string, now: number): string {
             ),
           ),
   });
-  return `${back}${head}${act}${history}`;
+  return `${back}${head}${renderSpecialtyForm(detailView.data.canSetSpecialty === true, filed)}${act}${history}`;
+}
+
+/**
+ * Filing the doctor under a specialty, for the people who keep the doctor register (compliance and
+ * administrators, 0226). Every filing states why, and the reason is shown with it.
+ */
+function renderSpecialtyForm(canSet: boolean, filed: { readonly id: string } | null): string {
+  if (!canSet) return "";
+  const options = specialties.data.filter((x) => x.active || x.id === filed?.id);
+  if (options.length === 0) return section({ heading: th("specialtyHeading"), body: notice("note", th("specialtyListEmpty")) });
+  return section({
+    heading: th("specialtyHeading"),
+    body: `<form id="doctor-specialty-form">
+      ${field(
+        th("specialty"),
+        `<select name="specialtyId"><option value="">${th("specialtyClear")}</option>${options
+          .map(
+            (x) =>
+              `<option value="${escapeHtml(x.id)}"${x.id === filed?.id ? " selected" : ""}${x.active ? "" : " disabled"}>${escapeHtml(specialtyName(x, locale()))}</option>`,
+          )
+          .join("")}</select>`,
+      )}
+      ${field(th("specialtyReasonLabel"), `<input type="text" name="reason" maxlength="1000" dir="auto" placeholder="${escapeHtml(t("specialtyReasonPlaceholder"))}" />`)}
+      ${actions(button({ id: "doctor-specialty-save", type: "submit", label: th("specialtySave"), disabled: !state.online }))}
+    </form>`,
+  });
+}
+
+async function saveSpecialty(contactId: string, form: HTMLFormElement): Promise<void> {
+  const data = new FormData(form);
+  const specialtyId = String(data.get("specialtyId") ?? "");
+  const reason = String(data.get("reason") ?? "").trim();
+  if (reason.length < 10) {
+    say("error", t("specialtyNeedsReason"));
+    render();
+    return;
+  }
+  const transport = runtime.transport;
+  if (transport === null || !state.online) {
+    say("warn", t("noNetwork"));
+    render();
+    return;
+  }
+  const r = await transport.request("PUT", `/v1/doctors/${encodeURIComponent(contactId)}/specialty`, {
+    specialtyId: specialtyId === "" ? null : specialtyId,
+    reason,
+  });
+  if (r.kind !== "ok") {
+    say("error", r.kind === "network" ? t("noNetwork") : t("serverSaid", { detail: r.detail ?? String(r.status) }));
+    render();
+    return;
+  }
+  say("good", t("specialtySaved"));
+  await loadDetail(contactId);
 }
 
 export function wireDetail(contactId: string, root: HTMLElement): void {
   root.querySelector("#doctor-detail-retry")?.addEventListener("click", () => void loadDetail(contactId));
+  root.querySelector("#doctor-specialty-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveSpecialty(contactId, event.target as HTMLFormElement);
+  });
 }

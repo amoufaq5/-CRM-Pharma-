@@ -231,4 +231,20 @@ export const ar: TranslationOf<typeof en> = {
   assignmentClosed: "{code} — {name}، من {from} إلى {to}",
   assignmentNoReason: "لا سبب مسجّل",
   assignmentBy: "بواسطة {name}",
+
+  // ---- متابعات الأطباء والأماكن (docs/ADR-0022)
+  historyMoveCaptured: "سُجّلت النقطة {when}",
+  historyMoveReceived: "سُجّل دون اتصال؛ وصل إلى الخادم {when}",
+  pharmacyFromDevice: "محفوظة على هذا الجهاز {when}، آخر مرة فتحتها وأنت متصل. ربما تغيّر السجل منذ ذلك الحين؛ تأكيدها وتصحيحها يحتاجان إلى اتصال.",
+  deviceRedirected: "الصيدلية التي سُجّل معها موجودة في السجل من قبل، لذلك رُبط بتلك الصيدلية بدلًا منها: {reason}",
+  correctionReason: "سبب التصحيح",
+  closeReason: "سبب الإغلاق",
+  correctionsHeading: "التصحيحات",
+  correctionsNote: "كل تصحيح لبيانات هذه الصيدلية منذ بدأ تسجيلها، الأحدث أولًا.",
+  correctionsUnavailable: "تعذّرت قراءة سجل التصحيحات الآن.",
+  noCorrections: "لم يُسجَّل أي تصحيح.",
+  correctionLine: "صحّحه {name}، {when}",
+  correctionChange: "{field}: {from} ← {to}",
+  correctionNone: "لا شيء",
+  statusField: "الحالة",
 };

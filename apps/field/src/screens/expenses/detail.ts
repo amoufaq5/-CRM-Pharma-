@@ -19,6 +19,8 @@ import { render } from "../../shell/render.js";
 import { actions, button, list, listItem, notice, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
+import { doctorLabelHtml, doctorMissing, knownDoctor } from "../doctors/directory.js";
+import { doctorName } from "../doctors/model.js";
 import { receiptFromFile } from "./capture.js";
 import { t, th } from "./i18n.js";
 import {
@@ -115,6 +117,7 @@ function renderHeld(d: ClaimDetail): string {
       ...(c.description ? [row("descriptionRow", escapeHtml(c.description))] : []),
       ...(c.erp_account_id !== null ? [row("accountRow", escapeHtml(accountName(c.erp_account_id)))] : []),
       ...(c.hcp_name !== null ? [row("hcpRow", `${escapeHtml(c.hcp_name)} <bdi><code>${escapeHtml(c.erp_contact_id ?? "")}</code></bdi>`)] : []),
+      ...currentNameRow(c.erp_contact_id, c.hcp_name),
       ...(c.erp_ledger_account_code !== null ? [row("ledgerRow", `<bdi><code>${escapeHtml(c.erp_ledger_account_code)}</code></bdi>`)] : []),
       ...(c.corrects_claim_id !== null ? [row("correctsRow", claimLink(c.corrects_claim_id))] : []),
       ...(c.correctedBy ? [row("correctedByRow", claimLink(c.correctedBy))] : []),
@@ -239,6 +242,23 @@ function renderManagerActions(c: ExpenseClaim, acts: readonly ManagerAction[], d
 }
 
 // ---- shared bits ----------------------------------------------------------------------------
+
+/**
+ * The contact's CURRENT name in the ERP mirror, beside the name the claimant typed (docs/ADR-0022),
+ * so an approver sees at once when the two disagree. Fetched from the server for this screen and
+ * never kept on the phone, so it is unavailable with no signal — said, rather than left blank.
+ */
+function currentNameRow(contactId: string | null, typed: string | null): string[] {
+  if (contactId === null || contactId === "") return [];
+  const d = knownDoctor(contactId);
+  if (d === null) {
+    return [row("hcpCurrentRow", doctorMissing(contactId) ? doctorLabelHtml(contactId) : `<span class="meta">${th("hcpCurrentUnavailable")}</span>`)];
+  }
+  const name = doctorName(d);
+  if (name === null) return [row("hcpCurrentRow", th("hcpNameWithheld"))];
+  const same = typed !== null && name.trim().toLocaleLowerCase() === typed.trim().toLocaleLowerCase();
+  return [row("hcpCurrentRow", `<bdi>${escapeHtml(name)}</bdi>${same ? ` · <span class="meta">${th("hcpCurrentSame")}</span>` : ` · <span class="meta">${th("hcpCurrentDiffers")}</span>`}`)];
+}
 
 function row(labelKey: Parameters<typeof th>[0], valueHtml: string): string {
   return listItem({ name: valueHtml, meta: th(labelKey) });

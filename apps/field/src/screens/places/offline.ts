@@ -23,6 +23,7 @@ import { actions, button, list, listItem, notice, section } from "../../ui/compo
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
 import { t, th } from "./i18n.js";
+import type { Pharmacy } from "./model.js";
 
 /**
  * Places captured with no signal (docs/ADR-0020): pins, pharmacies found in the field, and links,
@@ -95,6 +96,67 @@ export function cachedPin(target: PinTarget): { readonly at: number; readonly pi
   } catch {
     return undefined;
   }
+}
+
+// ---- a pharmacy's page, for offline (docs/ADR-0022) -----------------------------------------
+
+const PHARMACY_CACHE_PREFIX = "crm.places.pharmacy.";
+
+/** What the device keeps of a pharmacy's page: the register's facts and the doctors linked to it. */
+export interface CachedPharmacyPage {
+  readonly at: number;
+  readonly pharmacy: Pharmacy;
+  readonly doctors: readonly { readonly id: string; readonly erpAccountId: string; readonly accountName: string | null; readonly sharePct: number | null }[];
+}
+
+/**
+ * Remember a pharmacy's page as the server answered it, so it opens with no signal.
+ *
+ * WHAT IT KEEPS is the pharmacy's own facts — a business, not a person — and the institutions its
+ * linked doctors practise at, which the device already holds as its accounts. It drops the name of
+ * the colleague who added the pharmacy (the pin cache's rule), and what only the server can decide:
+ * whether the caller may confirm it. Doctors' names are never on this page and so never kept.
+ */
+export function cachePharmacyPage(page: Omit<CachedPharmacyPage, "at">): void {
+  const pharmacy: Pharmacy = { ...page.pharmacy, createdBy: { id: page.pharmacy.createdBy.id, name: "" }, canDecide: false };
+  try {
+    storage()?.setItem(
+      `${PHARMACY_CACHE_PREFIX}${page.pharmacy.id}`,
+      JSON.stringify({
+        at: Date.now(),
+        pharmacy,
+        doctors: page.doctors.map((d) => ({ id: d.id, erpAccountId: d.erpAccountId, accountName: d.accountName, sharePct: d.sharePct })),
+      }),
+    );
+  } catch {
+    // A full or refused storage costs only the offline copy.
+  }
+}
+
+/** What the device last saw of a pharmacy's page, or `undefined` when it never opened it online. */
+export function cachedPharmacyPage(id: string): CachedPharmacyPage | undefined {
+  const raw = storage()?.getItem(`${PHARMACY_CACHE_PREFIX}${id}`) ?? null;
+  if (raw === null) return undefined;
+  try {
+    const v = JSON.parse(raw) as { at?: unknown; pharmacy?: unknown; doctors?: unknown };
+    const ph = v.pharmacy as Partial<Pharmacy> | undefined;
+    if (typeof v.at !== "number" || ph === undefined || ph === null || ph.id !== id || typeof ph.name !== "string" || !Array.isArray(v.doctors)) {
+      return undefined;
+    }
+    return { at: v.at, pharmacy: ph as Pharmacy, doctors: v.doctors as CachedPharmacyPage["doctors"] };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Place items about one pharmacy: its pin and the links to it this device holds. */
+export function entriesForPharmacy(pharmacyId: string): readonly OutboxEntry[] {
+  return placeEntries(
+    (e) =>
+      (e.kind === "place_pin" && e.body.target.kind === "pharmacy" && e.body.target.pharmacyId === pharmacyId) ||
+      (e.kind === "place_link" && e.body.pharmacyId === pharmacyId) ||
+      (e.kind === "place_pharmacy" && e.id === pharmacyId),
+  );
 }
 
 /** Today on the device's calendar, `YYYY-MM-DD` — the day a link recorded now holds from. */
@@ -271,12 +333,18 @@ export function renderDeviceSection(entries: readonly OutboxEntry[], now: number
   const items = entries.map((e) =>
     listItem({
       name: escapeHtml(describeEntry(e)),
-      meta:
+      meta: [
         e.state === "rejected"
           ? th("deviceRefused", { reason: e.lastReason ?? t("noReason") })
           : e.state === "blocked"
             ? th("deviceBlocked", { reason: e.lastReason ?? t("noReason") })
             : th("deviceWaiting", { ago: ago(e.queuedAt, now) }),
+        // A link whose pharmacy turned out to be one already in the register, re-pointed at it
+        // rather than refused with it (docs/ADR-0022).
+        ...(e.kind === "place_link" && e.redirectedFrom !== undefined
+          ? [th("deviceRedirected", { reason: e.redirectedFrom.reason === "" ? t("noReason") : e.redirectedFrom.reason })]
+          : []),
+      ],
       ...(e.state === "rejected" ? { metaTone: "error" as const } : {}),
       ...(overrulableNamesake(e)
         ? { actions: actions(button({ label: th("resendDistinct"), variant: "secondary", data: { placesResend: e.id } })) }

@@ -2,6 +2,7 @@ import { clearFormDraft } from "../../app/draft.js";
 import { mintId } from "../../app/names.js";
 import { state } from "../../app/state.js";
 import { href } from "../../router.js";
+import { ago } from "../../i18n/format.js";
 import { render } from "../../shell/render.js";
 import { actions, button, errorState, field, list, listItem, loadingState, notice, offlineState, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
@@ -9,8 +10,17 @@ import { say } from "../../ui/toast.js";
 import { link } from "./doctor.js";
 import { t, th } from "./i18n.js";
 import type { Pharmacy, Place } from "./model.js";
-import { placeEntries, queuePharmacy, renderDeviceSection, wireDevice } from "./offline.js";
-import { decideChange, rememberPin, renderPin, savePin } from "./pin.js";
+import {
+  cachedPharmacyPage,
+  cachedPin,
+  cachePharmacyPage,
+  entriesForPharmacy,
+  placeEntries,
+  queuePharmacy,
+  renderDeviceSection,
+  wireDevice,
+} from "./offline.js";
+import { decideChange, rememberPin, renderPin, savePin, type PinShown } from "./pin.js";
 import { call, checked, failed, needsNetwork, pinBody, pinFields, seg, value, wireFill } from "./shared.js";
 
 /**
@@ -210,16 +220,32 @@ const one: {
   pharmacy: Pharmacy | null;
   place: Place | null;
   doctors: readonly DoctorAtPharmacy[];
-} = { id: null, loaded: false, failed: null, pharmacy: null, place: null, doctors: [] };
+  /** When the page shown is the device's copy (docs/ADR-0022): when it was saved; null when live. */
+  offlineAt: number | null;
+} = { id: null, loaded: false, failed: null, pharmacy: null, place: null, doctors: [], offlineAt: null };
 
 export async function loadPharmacy(id: string): Promise<void> {
   if (one.id !== id) {
     one.id = id;
     one.loaded = false;
+    one.offlineAt = null;
   }
   const answer = await call<{ pharmacy: Pharmacy; place: Place | null; doctors: DoctorAtPharmacy[] }>("GET", `/v1/pharmacies/${seg(id)}`);
   if (!answer.ok) {
-    one.failed = answer.text;
+    // No signal (the request never reached the server): open the page this device saved the last
+    // time it was opened online, if there is one (docs/ADR-0022). A refusal from the server is
+    // shown as it is — a copy must not stand in for "you may not see this".
+    const saved = answer.status === null ? cachedPharmacyPage(id) : undefined;
+    if (saved !== undefined) {
+      one.pharmacy = saved.pharmacy;
+      one.place = null;
+      one.doctors = saved.doctors;
+      one.offlineAt = saved.at;
+      one.failed = null;
+      one.loaded = true;
+    } else {
+      one.failed = answer.text;
+    }
     render();
     return;
   }
@@ -227,12 +253,21 @@ export async function loadPharmacy(id: string): Promise<void> {
   one.place = answer.body.place;
   rememberPin({ kind: "pharmacy", pharmacyId: id }, one.place);
   one.doctors = answer.body.doctors;
+  cachePharmacyPage({ pharmacy: one.pharmacy, doctors: one.doctors });
+  one.offlineAt = null;
   one.failed = null;
   one.loaded = true;
   render();
 }
 
-export function renderPharmacy(id: string): string {
+/** What the pin card shows: the server's pin, or — offline — the device's copy of it. */
+function pharmacyPin(id: string): PinShown {
+  if (one.offlineAt === null) return { from: "server", place: one.place };
+  const cached = cachedPin({ kind: "pharmacy", pharmacyId: id });
+  return cached === undefined ? { from: "unknown" } : { from: "device", pin: cached.pin, at: cached.at };
+}
+
+export function renderPharmacy(id: string, now: number = Date.now()): string {
   if (one.id !== id || (!one.loaded && one.failed === null)) return loadingState();
   if (one.failed !== null || one.pharmacy === null) {
     return state.online ? errorState(escapeHtml(one.failed ?? t("loadFailed")), "places-pharmacy-retry") : offlineState();
@@ -249,7 +284,8 @@ export function renderPharmacy(id: string): string {
   ].filter((f): f is [string, string] => f[1] !== null);
   const factList = `<dl class="facts">${facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd><bdi>${escapeHtml(v)}</bdi></dd>`).join("")}</dl>`;
   const status = p.status === "active" ? "" : notice(p.status === "pending" ? "warn" : "note", `${escapeHtml(p.name)}${statusTag(p)}${p.decisionReason !== null ? ` — <bdi>${escapeHtml(p.decisionReason)}</bdi>` : ""}`);
-  const decide = p.canDecide
+  const offline = one.offlineAt !== null;
+  const decide = p.canDecide && !offline
     ? `<form id="places-pharmacy-decide">${field(th("decisionReason"), `<input type="text" name="pharmacy-decision-reason" maxlength="1000" />`)}${actions(
         button({ label: th("confirm"), data: { placesPharmacyDecide: "approve" }, disabled: !state.online }),
         button({ label: th("reject"), variant: "secondary", data: { placesPharmacyDecide: "reject" }, disabled: !state.online }),
@@ -280,22 +316,25 @@ export function renderPharmacy(id: string): string {
         )}${field(th("shareLabel"), `<input type="number" name="places-link-share" min="0" max="100" step="1" inputmode="numeric" />`)}${field(
           th("noteLabel"),
           `<input type="text" name="places-link-note" maxlength="1000" dir="auto" />`,
-        )}${actions(button({ id: "places-pharmacy-link", label: th("link"), disabled: !state.online }))}</form>`;
-  const admin = isAdministrator()
+        )}${actions(button({ id: "places-pharmacy-link", label: th("link") }))}</form>`;
+  const admin = isAdministrator() && !offline
     ? actions(`<a class="button secondary" href="${escapeHtml(href("/places/pharmacies/:id/admin", { id: p.id }))}">${th("adminPharmacyLink")}</a>`)
     : "";
-  return `<p><strong>${escapeHtml(p.name)}</strong></p>${status}${decide}${admin}${section({ body: factList })}${renderPin(
-    { from: "server", place: one.place },
+  const savedNote = offline ? notice("warn", th("pharmacyFromDevice", { when: ago(one.offlineAt, now) })) : "";
+  return `<p><strong>${escapeHtml(p.name)}</strong></p>${savedNote}${status}${decide}${admin}${section({ body: factList })}${renderPin(
+    pharmacyPin(id),
     "pharmacy-place",
     th("pharmacyTitle"),
-  )}${section({ heading: th("doctorsHeading"), body: `${doctors}${linkForm}` })}`;
+    now,
+  )}${renderDeviceSection(entriesForPharmacy(id), now)}${section({ heading: th("doctorsHeading"), body: `${doctors}${linkForm}` })}`;
 }
 
 export function wirePharmacy(id: string, root: HTMLElement): void {
   wireFill(root);
+  wireDevice(root);
   root.querySelector("#places-pharmacy-retry")?.addEventListener("click", () => void loadPharmacy(id));
   root.querySelector("#pharmacy-place-save")?.addEventListener("click", () => {
-    void savePin("pharmacy-place", `/v1/pharmacies/${seg(id)}/location`, { from: "server", place: one.place }, { kind: "pharmacy", pharmacyId: id }, () =>
+    void savePin("pharmacy-place", `/v1/pharmacies/${seg(id)}/location`, pharmacyPin(id), { kind: "pharmacy", pharmacyId: id }, () =>
       loadPharmacy(id),
     );
   });
@@ -331,4 +370,5 @@ export function resetRegisterForTest(): void {
   register.offerDistinct = false;
   one.id = null;
   one.loaded = false;
+  one.offlineAt = null;
 }

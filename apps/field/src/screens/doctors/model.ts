@@ -6,6 +6,31 @@ import { z } from "zod";
  * to the screens that act on one. No DOM, no transport, no clock — tested without a browser.
  */
 
+/** One entry of the company's specialty list (0226, docs/ADR-0022), in both languages. */
+export const Specialty = z.object({
+  id: z.string(),
+  code: z.string(),
+  nameEn: z.string(),
+  nameAr: z.string(),
+  active: z.boolean(),
+});
+export type Specialty = z.infer<typeof Specialty>;
+
+export const SpecialtyList = z.object({ data: z.array(Specialty) });
+
+/** A doctor's filing with who made it and why. */
+export const DoctorSpecialty = Specialty.extend({
+  setAt: z.string().nullable(),
+  setBy: z.string().nullable(),
+  reason: z.string().nullable(),
+});
+export type DoctorSpecialty = z.infer<typeof DoctorSpecialty>;
+
+/** A specialty's name in the screen's language. */
+export function specialtyName(s: Pick<Specialty, "nameEn" | "nameAr">, locale: "en" | "ar"): string {
+  return locale === "ar" ? s.nameAr : s.nameEn;
+}
+
 export const Doctor = z.object({
   contactId: z.string(),
   accountId: z.string(),
@@ -16,6 +41,8 @@ export const Doctor = z.object({
   title: z.string().nullable(),
   isPrimary: z.boolean().nullable(),
   syncedFrom: z.string().nullable(),
+  /** Absent from a server older than 0226, which kept no specialty. */
+  specialty: Specialty.nullable().optional(),
 });
 export type Doctor = z.infer<typeof Doctor>;
 
@@ -63,6 +90,8 @@ export const DoctorDetail = z.object({
   territories: z.array(Territory),
   visits: z.array(DoctorVisit),
   freshness: Freshness,
+  specialty: DoctorSpecialty.nullable().optional(),
+  canSetSpecialty: z.boolean().optional(),
 });
 export type DoctorDetail = z.infer<typeof DoctorDetail>;
 
@@ -114,11 +143,13 @@ export interface DoctorFilters {
   readonly q: string;
   readonly territory: string;
   readonly account: string;
+  /** A specialty's id, `none` for doctors with none filed, or empty for all (0226). */
+  readonly specialty?: string;
 }
 
 export function filtersFrom(query: URLSearchParams): DoctorFilters {
   const read = (name: string, max: number): string => (query.get(name) ?? "").trim().slice(0, max);
-  return { q: read("q", 200), territory: read("territory", 64), account: read("account", 200) };
+  return { q: read("q", 200), territory: read("territory", 64), account: read("account", 200), specialty: read("specialty", 64) };
 }
 
 /** The API path for a page of the list. Empty filters are not sent. */
@@ -127,6 +158,7 @@ export function doctorsPath(filters: DoctorFilters, offset = 0, limit = 50): str
   if (filters.q !== "") q.set("q", filters.q);
   if (filters.territory !== "") q.set("territory", filters.territory);
   if (filters.account !== "") q.set("account", filters.account);
+  if ((filters.specialty ?? "") !== "") q.set("specialty", filters.specialty ?? "");
   q.set("limit", String(limit));
   if (offset > 0) q.set("offset", String(offset));
   return `/v1/doctors?${q.toString()}`;
@@ -138,6 +170,7 @@ export function filtersQuery(filters: DoctorFilters): Record<string, string> {
   if (filters.q !== "") out["q"] = filters.q;
   if (filters.territory !== "") out["territory"] = filters.territory;
   if (filters.account !== "") out["account"] = filters.account;
+  if ((filters.specialty ?? "") !== "") out["specialty"] = filters.specialty ?? "";
   return out;
 }
 

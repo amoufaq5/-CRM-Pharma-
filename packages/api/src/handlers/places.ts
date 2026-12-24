@@ -81,7 +81,10 @@ export interface PlaceChangeView {
   readonly distanceMovedM: number;
   readonly reason: string;
   readonly proposedBy: { readonly id: string; readonly name: string };
+  /** When the server received the proposal. */
   readonly proposedAt: string;
+  /** When the proposer captured the new point (0226); earlier than `proposedAt` for a move queued offline. */
+  readonly capturedAt: string;
   readonly status: "pending" | "approved" | "rejected" | "withdrawn";
   readonly decidedBy: { readonly id: string; readonly name: string } | null;
   readonly decidedAt: string | null;
@@ -126,6 +129,7 @@ interface ChangeRow {
   proposed_by: string;
   proposed_by_name: string;
   proposed_at: Date;
+  captured_at: Date;
   status: PlaceChangeView["status"];
   decided_by: string | null;
   decided_by_name: string | null;
@@ -135,7 +139,7 @@ interface ChangeRow {
 
 const CHANGE_SELECT = `
   SELECT c.id, c.place_location_id, c.latitude, c.longitude, c.accuracy_m, c.address, c.distance_moved_m,
-         c.reason, c.proposed_by, pp.display_name AS proposed_by_name, c.proposed_at, c.status,
+         c.reason, c.proposed_by, pp.display_name AS proposed_by_name, c.proposed_at, c.captured_at, c.status,
          c.decided_by, dp.display_name AS decided_by_name, c.decided_at, c.decision_reason
     FROM crm.place_location_change c
     JOIN crm.rep_profile pp ON pp.tenant_id = c.tenant_id AND pp.id = c.proposed_by
@@ -152,6 +156,7 @@ const changeOf = (r: ChangeRow): PlaceChangeView => ({
   reason: r.reason,
   proposedBy: { id: r.proposed_by, name: r.proposed_by_name },
   proposedAt: iso(r.proposed_at) ?? "",
+  capturedAt: iso(r.captured_at) ?? "",
   status: r.status,
   decidedBy: r.decided_by === null ? null : { id: r.decided_by, name: r.decided_by_name ?? "" },
   decidedAt: iso(r.decided_at),
@@ -396,6 +401,47 @@ export interface PharmacyInput {
   readonly capturedAt?: string | undefined;
 }
 
+/**
+ * A pharmacy found again: refused, and naming the one already in the register (0135). `duplicateOf`
+ * is that pharmacy when the match is unambiguous and it is one the caller may link, so a device can
+ * re-point what it queued with the refused one (0226, docs/ADR-0022); null otherwise, and then the
+ * sentence says why.
+ */
+export class DuplicatePharmacyError extends ApiError {
+  constructor(
+    detail: string,
+    readonly duplicateOf: string | null,
+  ) {
+    super("conflict", detail);
+  }
+}
+
+/** Whether the caller may link a doctor to this pharmacy: an active one, or a pending one they added. */
+function linkableBy(p: Principal, ph: { readonly status: PharmacyRow["status"]; readonly created_by: string }): boolean {
+  return ph.status === "active" || (ph.status === "pending" && ph.created_by === p.repProfileId);
+}
+
+/** Every pharmacy of that name within the duplicate radius, nearest first (at most a handful). */
+async function nearNamesakes(
+  tx: PoolClient,
+  name: string,
+  at: LocationInput,
+  excluding: string | null,
+): Promise<ReadonlyArray<{ id: string; name: string; distance_m: string; status: PharmacyRow["status"]; created_by: string }>> {
+  const { rows } = await tx.query<{ id: string; name: string; distance_m: string; status: PharmacyRow["status"]; created_by: string }>(
+    `SELECT ph.id, ph.name, crm.distance_m($1, $2, pl.latitude, pl.longitude) AS distance_m, ph.status, ph.created_by
+       FROM crm.pharmacy ph
+       JOIN crm.place_location pl ON pl.tenant_id = ph.tenant_id AND pl.place_kind = 'pharmacy' AND pl.pharmacy_id = ph.id
+      WHERE ph.name_key = lower(regexp_replace($3, '[^[:alnum:]]+', '', 'g'))
+        AND ph.status IN ('active', 'pending') AND ($4::uuid IS NULL OR ph.id <> $4)
+        AND pl.latitude BETWEEN $1 - 0.01 AND $1 + 0.01
+        AND crm.distance_m($1, $2, pl.latitude, pl.longitude) <= $5
+      ORDER BY 3, ph.id LIMIT 5`,
+    [at.latitude, at.longitude, name, excluding, DUPLICATE_RADIUS_M],
+  );
+  return rows;
+}
+
 async function nearNamesake(
   tx: PoolClient,
   name: string,
@@ -437,23 +483,39 @@ export async function addPharmacy(
     throw conflict("that id is already used for a different pharmacy");
   }
   if (input.licenceNumber !== undefined) {
-    const same = await tx.query<{ id: string; name: string }>(
-      "SELECT id, name FROM crm.pharmacy WHERE licence_number = $1",
+    const same = await tx.query<{ id: string; name: string; status: PharmacyRow["status"]; created_by: string }>(
+      "SELECT id, name, status, created_by FROM crm.pharmacy WHERE licence_number = $1",
       [input.licenceNumber],
     );
-    if (same.rows[0] !== undefined) {
-      throw new ApiError(
-        "conflict",
-        `licence ${input.licenceNumber} is already in the register as "${same.rows[0].name}" (${same.rows[0].id}) — link that one instead`,
+    const twin = same.rows[0];
+    if (twin !== undefined) {
+      // A licence names one pharmacy, so the match is unambiguous; it is a link target only if this
+      // rep may link it (0226).
+      const target = linkableBy(p, twin) ? twin.id : null;
+      throw new DuplicatePharmacyError(
+        `licence ${input.licenceNumber} is already in the register as "${twin.name}" (${twin.id}) — link that one instead${
+          target === null ? `; it is ${twin.status}${twin.status === "pending" ? " and not yours" : ""}, so nothing queued with this one was moved to it` : ""
+        }`,
+        target,
       );
     }
   }
   if (input.location !== undefined && input.confirmDistinct !== true) {
-    const twin = await nearNamesake(tx, input.name, input.location, null);
-    if (twin !== null) {
-      throw new ApiError(
-        "conflict",
-        `"${twin.name}" (${twin.id}) is ${Number(twin.distance_m).toFixed(0)} m from here — link that one, or send confirmDistinct if this is a different pharmacy`,
+    const twins = await nearNamesakes(tx, input.name, input.location, null);
+    const twin = twins[0];
+    if (twin !== undefined) {
+      // Unambiguous only when ONE pharmacy of that name is that close, and it is one this rep may
+      // link; otherwise the refusal says why nothing queued with it was moved (0226).
+      const target = twins.length === 1 && linkableBy(p, twin) ? twin.id : null;
+      const why =
+        target !== null
+          ? ""
+          : twins.length > 1
+            ? `; ${String(twins.length)} pharmacies of that name are within ${String(DUPLICATE_RADIUS_M)} m, so nothing queued with this one was moved to either`
+            : `; it is ${twin.status}${twin.status === "pending" ? " and not yours" : ""}, so nothing queued with this one was moved to it`;
+      throw new DuplicatePharmacyError(
+        `"${twin.name}" (${twin.id}) is ${Number(twin.distance_m).toFixed(0)} m from here — link that one, or send confirmDistinct if this is a different pharmacy${why}`,
+        target,
       );
     }
   }
@@ -1637,9 +1699,13 @@ async function replayPin(tx: PoolClient, p: Principal, item: Extract<PlaceSyncIt
   }
   await translated(() =>
     tx.query(
+      // The device's capture time, clamped to the server's now as a pin's is (0200): a fast device
+      // clock dates the move to its arrival, never to tomorrow (0226).
       `INSERT INTO crm.place_location_change
-         (id, tenant_id, place_location_id, latitude, longitude, accuracy_m, address, distance_moved_m, reason, proposed_by)
-       VALUES ($11, $1, $2, $3, $4, $5, $6, crm.distance_m($7::numeric, $8::numeric, $3::numeric, $4::numeric), $9, $10)`,
+         (id, tenant_id, place_location_id, latitude, longitude, accuracy_m, address, distance_moved_m, reason, proposed_by,
+          captured_at)
+       VALUES ($11, $1, $2, $3, $4, $5, $6, crm.distance_m($7::numeric, $8::numeric, $3::numeric, $4::numeric), $9, $10,
+               LEAST($12::timestamptz, now()))`,
       [
         p.tenantId,
         current.id,
@@ -1652,6 +1718,7 @@ async function replayPin(tx: PoolClient, p: Principal, item: Extract<PlaceSyncIt
         item.reason,
         p.repProfileId,
         item.id,
+        item.capturedAt,
       ],
     ),
   );
@@ -1757,4 +1824,62 @@ export async function pharmacyTerritory(tx: PoolClient, p: Principal, id: string
       changedBy: r.changed_by,
     })),
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Who corrected a pharmacy's facts, and why (0226, docs/ADR-0022)
+// ---------------------------------------------------------------------------------------------
+
+/** The register's facts a correction can move, as the API names them. */
+const CORRECTABLE: Readonly<Record<string, string>> = {
+  name: "name",
+  licence_number: "licenceNumber",
+  chain: "chain",
+  phone: "phone",
+  address: "address",
+  city: "city",
+  erp_account_id: "erpAccountId",
+  status: "status",
+};
+
+export interface PharmacyCorrection {
+  readonly changedAt: string;
+  readonly changedBy: { readonly id: string; readonly name: string };
+  readonly reason: string;
+  /** Each fact that moved, as the API names it, with what it held before and after. */
+  readonly changes: ReadonlyArray<{ readonly field: string; readonly from: string | null; readonly to: string | null }>;
+}
+
+/**
+ * Every correction of a pharmacy's facts, newest first, from 0061's record of the change: who made
+ * it, the reason they gave, and each fact before and after. Corrections made before 0226 recorded
+ * nothing and so are not here; the pharmacy's `updated_at` is all that says they happened.
+ */
+export async function pharmacyCorrections(tx: PoolClient, p: Principal, id: string): Promise<readonly PharmacyCorrection[]> {
+  await getPharmacy(tx, p, id);
+  const { rows } = await tx.query<{
+    changed_at: Date;
+    changed_by: string;
+    changed_by_name: string;
+    reason: string;
+    changed_columns: string[];
+    before: Record<string, unknown> | null;
+    after: Record<string, unknown>;
+  }>(
+    `SELECT c.changed_at, c.changed_by, rp.display_name AS changed_by_name, c.reason, c.changed_columns, c.before, c.after
+       FROM crm.config_change c
+       JOIN crm.rep_profile rp ON rp.tenant_id = c.tenant_id AND rp.id = c.changed_by
+      WHERE c.table_name = 'pharmacy' AND c.row_key ->> 'id' = $1
+      ORDER BY c.changed_at DESC, c.id`,
+    [id],
+  );
+  const text = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+  return rows.map((r) => ({
+    changedAt: iso(r.changed_at) ?? "",
+    changedBy: { id: r.changed_by, name: r.changed_by_name },
+    reason: r.reason,
+    changes: r.changed_columns
+      .filter((c) => CORRECTABLE[c] !== undefined)
+      .map((c) => ({ field: CORRECTABLE[c] ?? c, from: text(r.before?.[c]), to: text(r.after[c]) })),
+  }));
 }

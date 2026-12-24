@@ -81,7 +81,7 @@ describe("places captured offline, through the API", () => {
       for (const table of [...MY_TABLES, "account_assignment", "territory_assignment", "account_snapshot"]) {
         await tx.query(`DELETE FROM crm.${table} WHERE tenant_id = $1`, [TENANT]);
       }
-      await tx.query("DELETE FROM crm.config_change WHERE tenant_id = $1 AND table_name = 'pharmacy_assignment'", [TENANT]);
+      await tx.query("DELETE FROM crm.config_change WHERE tenant_id = $1 AND table_name IN ('pharmacy_assignment', 'pharmacy')", [TENANT]);
       await tx.query("DELETE FROM crm.territory WHERE tenant_id = $1 AND parent_id IS NOT NULL", [TENANT]);
       await tx.query("DELETE FROM crm.territory WHERE tenant_id = $1", [TENANT]);
       for (const table of [...MY_TABLES, "config_change"]) await tx.query(`ALTER TABLE crm.${table} ENABLE TRIGGER USER`);
@@ -211,6 +211,11 @@ describe("places captured offline, through the API", () => {
     });
     expect(proposed.body.results[0]).toMatchObject({ ok: true, outcome: "proposed" });
     expect(await sql("SELECT 1 FROM crm.place_location_change WHERE id = $1", [move])).toHaveLength(1);
+    // The proposal keeps when the rep captured it, not only when it arrived (0226, docs/ADR-0022).
+    const pending = (await call("GET", "/v1/places/accounts/acct_ofp_c")).body.place.pendingChange;
+    expect(pending.id).toBe(move);
+    expect(new Date(pending.capturedAt).getTime()).toBeLessThan(Date.now() - 0.9 * 3_600_000);
+    expect(new Date(pending.proposedAt).getTime()).toBeGreaterThan(Date.now() - 60_000);
     // A second proposal for a pin the rep saw somewhere it no longer is: refused with why.
     const stale = await call("POST", "/v1/sync/places", {
       body: {
@@ -224,6 +229,84 @@ describe("places captured offline, through the API", () => {
     });
     expect(stale.body.results[0]).toMatchObject({ ok: false, type: "conflict" });
     expect(stale.body.results[0].error).toContain("the pin was moved after you proposed this");
+  });
+
+  it("dates a move captured on a fast clock to its arrival, and refuses a direct write from the future", async () => {
+    // Clinic B's pin is the manager's; a move proposal from the rep, captured "tomorrow".
+    const fast = randomUUID();
+    const res = await call("POST", "/v1/sync/places", {
+      body: {
+        items: [
+          {
+            kind: "pin", id: fast, target: { kind: "account", accountId: "acct_ofp_b" }, location: north(1400),
+            capturedAt: new Date(Date.now() + 86_400_000).toISOString(), seen: north(1000),
+            reason: "the clinic is at the far end of the block, not the near one",
+          },
+        ],
+      },
+    });
+    expect(res.body.results[0], JSON.stringify(res.body)).toMatchObject({ ok: true, outcome: "proposed" });
+    const [row] = await sql<{ late: boolean }>(
+      "SELECT captured_at <= now() AS late FROM crm.place_location_change WHERE id = $1",
+      [fast],
+    );
+    expect(row!.late).toBe(true);
+    // A writer that bypasses the API cannot date a proposal more than five minutes ahead.
+    // Clinic A's pin, which has no proposal waiting.
+    const [pin] = await sql<{ id: string }>("SELECT id FROM crm.place_location WHERE erp_account_id = 'acct_ofp_a'");
+    await expect(
+      sql(
+        `INSERT INTO crm.place_location_change
+           (tenant_id, place_location_id, latitude, longitude, distance_moved_m, reason, proposed_by, captured_at)
+         VALUES ($1, $2, 30.05, 31.24, 10, 'written straight to the table', $3, now() + interval '1 hour')`,
+        [TENANT, pin!.id, ids.rep],
+      ),
+    ).rejects.toThrow(/place-change-captured-future/);
+    // The refusal is about the future, not about the column: a time two minutes ahead is within the
+    // allowance a phone clock gets.
+    await withTenantContext(fx, TENANT, async (tx) => {
+      await tx.query("SAVEPOINT near");
+      await tx.query(
+        `INSERT INTO crm.place_location_change
+           (tenant_id, place_location_id, latitude, longitude, distance_moved_m, reason, proposed_by, captured_at)
+         VALUES ($1, $2, 30.05, 31.24, 10, 'two minutes ahead is a clock, not a lie', $3, now() + interval '2 minutes')`,
+        [TENANT, pin!.id, ids.rep],
+      );
+      await tx.query("ROLLBACK TO SAVEPOINT near");
+    });
+  });
+
+  it("says which pharmacy a duplicate is when there is exactly one, and why not when there is none to name", async () => {
+    // The pharmacy from the first batch is the rep's own pending one: an add of the same name
+    // within 75 m names it, so the queued link can move to it.
+    const twin = randomUUID();
+    const one = await call("POST", "/v1/sync/places", {
+      body: { items: [{ kind: "pharmacy", id: twin, name: "Offline Corner Pharmacy", location: north(160), capturedAt: hoursAgo(1) }] },
+    });
+    expect(one.body.results[0], JSON.stringify(one.body)).toMatchObject({ ok: false, type: "conflict", duplicateOf: pharmacyId });
+    // A second, distinct pharmacy of that name nearby makes the match ambiguous: no target, and
+    // the sentence says so.
+    const second = await call("POST", "/v1/sync/places", {
+      body: {
+        items: [
+          { kind: "pharmacy", id: randomUUID(), name: "Offline Corner Pharmacy", location: north(140), capturedAt: hoursAgo(1), confirmDistinct: true },
+        ],
+      },
+    });
+    expect(second.body.results[0], JSON.stringify(second.body)).toMatchObject({ ok: true, outcome: "added" });
+    const ambiguous = await call("POST", "/v1/sync/places", {
+      body: { items: [{ kind: "pharmacy", id: randomUUID(), name: "Offline Corner Pharmacy", location: north(150), capturedAt: hoursAgo(1) }] },
+    });
+    expect(ambiguous.body.results[0]).toMatchObject({ ok: false, type: "conflict" });
+    expect(ambiguous.body.results[0].duplicateOf).toBeUndefined();
+    expect(ambiguous.body.results[0].error).toContain("2 pharmacies of that name are within 75 m");
+    // Another rep's pending pharmacy is not one this rep may link to: refused, and not named.
+    const others = await call("POST", "/v1/sync/places", {
+      body: { items: [{ kind: "pharmacy", id: randomUUID(), name: "Offline Corner Pharmacy", location: north(150), capturedAt: hoursAgo(1) }] },
+      sub: MANAGER,
+    });
+    expect(others.body.results[0]).toMatchObject({ ok: false, type: "conflict" });
+    expect(others.body.results[0].duplicateOf).toBeUndefined();
   });
 
   it("accepts a link somebody else recorded meanwhile, and a pin already at the point", async () => {
@@ -285,12 +368,29 @@ describe("places captured offline, through the API", () => {
     expect(before.body.territories.map((t: any) => t.code)).toEqual(["OFP-P1", "OFP-P2", "OFP-REG"]);
     expect(before.body.assignments).toEqual([]);
 
+    // A correction says why (0226, docs/ADR-0022): without a reason it is refused and nothing moves.
+    const unexplained = await call("PATCH", `/v1/admin/pharmacies/${pharmacyId}`, {
+      body: { name: "Offline Corner Pharmacy (Korba)" },
+      sub: ADMIN,
+    });
+    expect(unexplained.status, JSON.stringify(unexplained.body)).toBe(422);
+    expect(unexplained.body.errors).toMatchObject({ reason: "Required" });
     const patched = await call("PATCH", `/v1/admin/pharmacies/${pharmacyId}`, {
-      body: { name: "Offline Corner Pharmacy (Korba)", phone: "+20 2 2418 0000" },
+      body: { name: "Offline Corner Pharmacy (Korba)", phone: "+20 2 2418 0000", reason: "the owner renamed the shop after the Korba move" },
       sub: ADMIN,
     });
     expect(patched.status, JSON.stringify(patched.body)).toBe(200);
     expect(patched.body.pharmacy).toMatchObject({ name: "Offline Corner Pharmacy (Korba)", phone: "+20 2 2418 0000" });
+    const corrections = await call("GET", `/v1/admin/pharmacies/${pharmacyId}/corrections`, { sub: ADMIN });
+    expect(corrections.status, JSON.stringify(corrections.body)).toBe(200);
+    expect(corrections.body.data).toHaveLength(1);
+    expect(corrections.body.data[0]).toMatchObject({ reason: "the owner renamed the shop after the Korba move" });
+    expect(corrections.body.data[0].changes.map((c: any) => c.field).sort()).toEqual(["name", "phone"]);
+    expect(corrections.body.data[0].changes.find((c: any) => c.field === "name")).toMatchObject({
+      from: "Offline Corner Pharmacy",
+      to: "Offline Corner Pharmacy (Korba)",
+    });
+    expect((await call("GET", `/v1/admin/pharmacies/${pharmacyId}/corrections`)).status).toBe(403);
 
     const put = await call("PUT", `/v1/admin/pharmacies/${pharmacyId}/territory`, {
       body: { territoryId: ids.other, validFrom: today(), reason: "Korba moved to the second patch this quarter" },

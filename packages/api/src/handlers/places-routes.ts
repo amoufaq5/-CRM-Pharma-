@@ -7,6 +7,7 @@ import type { HandlerResult, RequestContext, Router } from "../router.js";
 import {
   addLink,
   addPharmacy,
+  DuplicatePharmacyError,
   assignPharmacy,
   changesToDecide,
   checkSummary,
@@ -24,6 +25,7 @@ import {
   listPharmacies,
   nearbyPharmacies,
   parseCsv,
+  pharmacyCorrections,
   pharmacyTerritory,
   placePolicy,
   replayPlaceItem,
@@ -203,14 +205,22 @@ export function registerPlaceRoutes(router: Router<Principal>, h: PlaceRouteHelp
     pattern: "/v1/sync/places",
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       const { items } = h.parse(z.object({ items: z.array(SyncItem).max(200) }).strict(), ctx.body);
-      const results: Array<{ id: string; ok: boolean; outcome?: string; type?: string; error?: string }> = [];
+      const results: Array<{ id: string; ok: boolean; outcome?: string; type?: string; error?: string; duplicateOf?: string }> = [];
       for (const item of items) {
         try {
           const outcome = await h.inTenant(ctx.principal, (tx) => replayPlaceItem(tx, ctx.principal, syncItem(item)));
           results.push({ id: item.id, ok: true, outcome });
         } catch (err) {
           const problem = toProblem(err);
-          results.push({ id: item.id, ok: false, type: problem.kind, error: problem.detail ?? problem.message });
+          results.push({
+            id: item.id,
+            ok: false,
+            type: problem.kind,
+            error: problem.detail ?? problem.message,
+            // The pharmacy already in the register, when a queued one was refused as a duplicate of
+            // it unambiguously: the device re-points what it queued with the refused one (0226).
+            ...(err instanceof DuplicatePharmacyError && err.duplicateOf !== null ? { duplicateOf: err.duplicateOf } : {}),
+          });
         }
       }
       const accepted = results.filter((r) => r.ok).length;
@@ -407,12 +417,28 @@ export function registerPlaceRoutes(router: Router<Principal>, h: PlaceRouteHelp
             city: nullable(120),
             erpAccountId: ERP_ID.nullable().optional(),
             status: z.literal("closed").optional(),
+            // Who corrected the register and why is a record (0226, docs/ADR-0022), like a
+            // territory change (0061): the database refuses the correction without both.
+            reason: REASON,
           })
           .strict(),
         ctx.body,
       );
-      const pharmacy = await h.inTenant(ctx.principal, (tx) => updatePharmacy(tx, ctx.principal, id, input));
+      const { reason, ...changes } = input;
+      const pharmacy = await h.asChange(ctx.principal, reason, (tx) => updatePharmacy(tx, ctx.principal, id, changes));
       return { status: 200, body: { pharmacy } };
+    },
+  });
+
+  /** Every correction of a pharmacy's facts, with who made it and why (**administrator**, 0226). */
+  router.add({
+    method: "GET",
+    pattern: "/v1/admin/pharmacies/:id/corrections",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      requireRole(ctx.principal, "administrator");
+      const id = h.parse(UUID, ctx.params["id"]);
+      const data = await h.inTenant(ctx.principal, (tx) => pharmacyCorrections(tx, ctx.principal, id));
+      return { status: 200, body: { data } };
     },
   });
 

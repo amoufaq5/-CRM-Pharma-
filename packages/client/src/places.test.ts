@@ -6,6 +6,7 @@ import {
   enqueuePlacePin,
   enqueueVisit,
   placeTargetKey,
+  redirectDuplicatePharmacyLinks,
   rejectOrphanedDependents,
   type OutboxEntry,
 } from "./outbox.js";
@@ -91,6 +92,34 @@ describe("queuing places", () => {
   });
 });
 
+describe("a pharmacy refused as a duplicate (docs/ADR-0022)", () => {
+  const refusedAsDuplicate = (q: readonly OutboxEntry[]): readonly OutboxEntry[] =>
+    q.map((e) => (e.id === PH ? { ...e, state: "rejected" as const, lastReason: "Seif Pharmacy is already in the register 20 m from here" } : e));
+
+  it("moves a queued link to the existing pharmacy, and leaves the pin and other links alone", () => {
+    let q = enqueuePlacePharmacy([], pharmacy(), 1000, MINE);
+    q = enqueuePlacePin(q, pin(ID(1), { kind: "pharmacy", pharmacyId: PH }), 1001, MINE);
+    q = enqueuePlaceLink(q, link(ID(2)), 1002, MINE);
+    q = enqueuePlaceLink(q, link(ID(3), PH2), 1003, MINE);
+    const out = redirectDuplicatePharmacyLinks(refusedAsDuplicate(q), new Map([[PH, PH2]]));
+    expect(out.redirected).toEqual([ID(2)]);
+    const moved = out.entries.find((e) => e.id === ID(2));
+    expect(moved?.kind === "place_link" && moved.body.pharmacyId).toBe(PH2);
+    expect(moved?.dependsOn).toBeUndefined();
+    expect(moved?.kind === "place_link" && moved.redirectedFrom).toEqual({ pharmacyId: PH, reason: "Seif Pharmacy is already in the register 20 m from here" });
+    // The pin was a fact about the pharmacy the rep thought was new: it goes with it.
+    expect(out.entries.find((e) => e.id === ID(1))?.dependsOn).toEqual([PH]);
+    expect(rejectOrphanedDependents(out.entries).refused.map((r) => r.id)).toEqual([ID(1)]);
+  });
+
+  it("moves nothing with no named pharmacy, or while the pharmacy is still waiting", () => {
+    let q = enqueuePlacePharmacy([], pharmacy(), 1000, MINE);
+    q = enqueuePlaceLink(q, link(ID(2)), 1001, MINE);
+    expect(redirectDuplicatePharmacyLinks(refusedAsDuplicate(q), new Map()).redirected).toEqual([]);
+    expect(redirectDuplicatePharmacyLinks(q, new Map([[PH, PH2]])).redirected).toEqual([]);
+  });
+});
+
 describe("sending places", () => {
   it("has a per-row plan for each place kind", () => {
     expect(SEND_PLANS.place_pharmacy.reply).toBe("per_row");
@@ -128,5 +157,33 @@ describe("sending places", () => {
     expect(report.accepted).toEqual([ID(9), PH, ID(2)]);
     expect(store.entries.map((e) => [e.id, e.state])).toEqual([[ID(3), "rejected"]]);
     expect(store.entries[0]?.lastReason).toMatch(/Ali pinned it on 2026-12-22, 640 m/);
+  });
+
+  it("sends a link to the existing pharmacy in the same reconnection when its own was a duplicate", async () => {
+    let q: readonly OutboxEntry[] = enqueuePlacePharmacy([], pharmacy(), 1000, MINE);
+    q = enqueuePlacePin(q, pin(ID(3), { kind: "pharmacy", pharmacyId: PH }), 1001, MINE);
+    q = enqueuePlaceLink(q, link(ID(2)), 1002, MINE);
+    const store = memoryStore(q);
+    const sent: string[] = [];
+    const transport = {
+      postPlaces: async (items: readonly { kind: string; id: string; pharmacyId?: string }[]) => {
+        sent.push(items.map((i) => `${i.kind}:${i.id}${i.pharmacyId !== undefined ? `>${i.pharmacyId}` : ""}`).join(","));
+        const results = items.map((i) =>
+          i.kind === "pharmacy"
+            ? { id: i.id, ok: false, type: "conflict", error: "Seif Pharmacy is already in the register 20 m from here", duplicateOf: PH2 }
+            : { id: i.id, ok: true },
+        );
+        return {
+          kind: "ok",
+          status: 200,
+          body: { accepted: results.filter((r) => r.ok).length, rejected: results.filter((r) => !r.ok).length, results },
+        } satisfies TransportResult;
+      },
+    } as unknown as SyncTransport;
+    const report = await syncOnce({ store, transport, now: () => 5000, repProfileId: REP });
+    // The pin never left: it waited on a pharmacy that was refused, and was refused with it.
+    expect(sent).toEqual([`pharmacy:${PH}`, `link:${ID(2)}>${PH2}`]);
+    expect(report.accepted).toEqual([ID(2)]);
+    expect(store.entries.map((e) => [e.id, e.state]).sort()).toEqual([[PH, "rejected"], [ID(3), "rejected"]].sort());
   });
 });

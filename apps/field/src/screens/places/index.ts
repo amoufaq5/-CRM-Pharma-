@@ -37,7 +37,7 @@ registerRoute({
   path: "/places/pharmacies/:id",
   area: "places",
   title: () => t("pharmacyTitle"),
-  render: (ctx) => renderPharmacy(ctx.params["id"] ?? ""),
+  render: (ctx) => renderPharmacy(ctx.params["id"] ?? "", ctx.now),
   load: (ctx) => loadPharmacy(ctx.params["id"] ?? ""),
   wire: (ctx, root) => wirePharmacy(ctx.params["id"] ?? "", root),
 });
