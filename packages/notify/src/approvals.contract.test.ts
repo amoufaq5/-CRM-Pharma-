@@ -222,6 +222,7 @@ describe("telling whoever can approve (0063)", () => {
         unreportable: 0,
         overdue: 0,
         escalated: 0,
+        allAway: 0,
       });
     });
 

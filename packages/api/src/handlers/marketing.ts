@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { raiseNotification } from "@crm/notify";
+import { notifyPendingMarketingApprovals, raiseNotification } from "@crm/notify";
 
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
 import type { Principal } from "../principal.js";
@@ -95,6 +95,7 @@ const PREFIXES: ReadonlyArray<readonly [string, ApiError["kind"]]> = [
   ["marketing-request-claim", "validation_failed"],
   ["marketing-request-actual-future", "validation_failed"],
   ["marketing-request-born-decided", "validation_failed"],
+  ["marketing-request-delegate", "forbidden"],
   ["adoption-stage-unknown", "validation_failed"],
   ["adoption-stage-future", "validation_failed"],
   ["adoption-stage-too-old", "validation_failed"],
@@ -113,6 +114,7 @@ const FOUR_EYES = new Set([
   "marketing_request_four_eyes_manager",
   "marketing_request_four_eyes_marketing",
   "marketing_request_four_eyes_refusal",
+  "marketing_request_four_eyes_by_delegation",
 ]);
 
 export function translate(err: unknown): unknown {
@@ -689,7 +691,16 @@ export interface MarketingRequest {
   readonly pendingStep: "manager" | "marketing" | null;
   readonly manager: Decision | null;
   readonly marketing: Decision | null;
-  readonly refusal: { readonly by: string; readonly byName: string; readonly at: string; readonly step: string; readonly reason: string } | null;
+  readonly refusal: {
+    readonly by: string;
+    readonly byName: string;
+    readonly at: string;
+    readonly step: string;
+    readonly reason: string;
+    /** The absent approver a marketing delegate refused it for (0250), or null. */
+    readonly for: string | null;
+    readonly forName: string | null;
+  } | null;
   readonly cancellation: { readonly at: string; readonly reason: string } | null;
   readonly actual: {
     readonly cost: string;
@@ -726,6 +737,12 @@ export interface Decision {
   readonly byName: string;
   readonly at: string;
   readonly note: string | null;
+  /**
+   * Whom it was decided for, when a marketing delegate decided in an absent approver's place (0250,
+   * docs/ADR-0025). Null when the decider decided as themself.
+   */
+  readonly for: string | null;
+  readonly forName: string | null;
 }
 
 const REQUEST_SELECT = `
@@ -735,8 +752,11 @@ const REQUEST_SELECT = `
          r.justification, r.tov_category, r.paid_to, r.hcp_country::text, r.required_steps, r.state,
          r.pending_step,
          r.manager_decided_by, md.display_name AS manager_name, r.manager_decided_at, r.manager_note,
+         r.manager_decided_for, mf.display_name AS manager_for_name,
          r.marketing_decided_by, kd.display_name AS marketing_name, r.marketing_decided_at, r.marketing_note,
+         r.marketing_decided_for, kf.display_name AS marketing_for_name,
          r.refused_by, rd.display_name AS refused_name, r.refused_at, r.refused_step, r.refusal_reason,
+         r.refused_for, rf.display_name AS refused_for_name,
          r.cancelled_at, r.cancellation_reason,
          r.actual_cost::text, r.actual_currency::text, r.actual_on::text, r.actual_recorded_by,
          r.actual_recorded_at, r.expense_claim_id, r.actual_reference, r.created_at,
@@ -748,6 +768,9 @@ const REQUEST_SELECT = `
     LEFT JOIN crm.rep_profile md ON md.tenant_id = r.tenant_id AND md.id = r.manager_decided_by
     LEFT JOIN crm.rep_profile kd ON kd.tenant_id = r.tenant_id AND kd.id = r.marketing_decided_by
     LEFT JOIN crm.rep_profile rd ON rd.tenant_id = r.tenant_id AND rd.id = r.refused_by
+    LEFT JOIN crm.rep_profile mf ON mf.tenant_id = r.tenant_id AND mf.id = r.manager_decided_for
+    LEFT JOIN crm.rep_profile kf ON kf.tenant_id = r.tenant_id AND kf.id = r.marketing_decided_for
+    LEFT JOIN crm.rep_profile rf ON rf.tenant_id = r.tenant_id AND rf.id = r.refused_for
     LEFT JOIN crm.account_snapshot acc ON acc.tenant_id = r.tenant_id AND acc.erp_account_id = r.erp_account_id
     LEFT JOIN crm.product_snapshot ps ON ps.tenant_id = r.tenant_id AND ps.erp_item_id = r.erp_item_id`;
 
@@ -763,8 +786,8 @@ const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : Strin
 const s = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 
 function toRequest(r: RequestRow): MarketingRequest {
-  const decision = (by: unknown, name: unknown, at: unknown, note: unknown): Decision | null =>
-    by === null ? null : { by: String(by), byName: String(name), at: iso(at), note: s(note) };
+  const decision = (by: unknown, name: unknown, at: unknown, note: unknown, forId: unknown, forName: unknown): Decision | null =>
+    by === null ? null : { by: String(by), byName: String(name), at: iso(at), note: s(note), for: s(forId), forName: s(forName) };
   return {
     id: r.id,
     repProfileId: r.rep_profile_id,
@@ -800,8 +823,22 @@ function toRequest(r: RequestRow): MarketingRequest {
           },
     state: r.state,
     pendingStep: r.pending_step,
-    manager: decision(r["manager_decided_by"], r["manager_name"], r["manager_decided_at"], r["manager_note"]),
-    marketing: decision(r["marketing_decided_by"], r["marketing_name"], r["marketing_decided_at"], r["marketing_note"]),
+    manager: decision(
+      r["manager_decided_by"],
+      r["manager_name"],
+      r["manager_decided_at"],
+      r["manager_note"],
+      r["manager_decided_for"],
+      r["manager_for_name"],
+    ),
+    marketing: decision(
+      r["marketing_decided_by"],
+      r["marketing_name"],
+      r["marketing_decided_at"],
+      r["marketing_note"],
+      r["marketing_decided_for"],
+      r["marketing_for_name"],
+    ),
     refusal:
       r["refused_by"] === null
         ? null
@@ -811,6 +848,8 @@ function toRequest(r: RequestRow): MarketingRequest {
             at: iso(r["refused_at"]),
             step: String(r["refused_step"]),
             reason: String(r["refusal_reason"]),
+            for: s(r["refused_for"]),
+            forName: s(r["refused_for_name"]),
           },
     cancellation: r["cancelled_at"] === null ? null : { at: iso(r["cancelled_at"]), reason: String(r["cancellation_reason"]) },
     actual:
@@ -846,7 +885,42 @@ export async function getRequest(tx: PoolClient, p: Principal, id: string): Prom
   if (r.repProfileId === p.repProfileId) return r;
   if (await canSupervise(tx, p.repProfileId, r.repProfileId)) return r;
   if (await hasTenantScope(tx, p)) return r;
+  // A marketing delegate deciding for an absent approver reads what they were asked to decide, and
+  // keeps reading what they decided (0250).
+  if ((await decidersOf(tx, id)).some((d) => d.repProfileId === p.repProfileId)) return r;
+  if ([r.manager?.by, r.marketing?.by, r.refusal?.by].includes(p.repProfileId)) return r;
   throw notFound(`no marketing request ${id}`);
+}
+
+/** One person who may decide a request's pending step now (`crm.marketing_request_deciders`). */
+interface Decider {
+  readonly repProfileId: string;
+  readonly standing: "supervisor" | "marketing_approver" | "delegate";
+  readonly onBehalfOf: string | null;
+  readonly onBehalfOfName: string | null;
+  readonly away: boolean;
+}
+
+async function decidersOf(tx: PoolClient, id: string): Promise<readonly Decider[]> {
+  const { rows } = await tx.query<{
+    rep_profile_id: string;
+    standing: Decider["standing"];
+    on_behalf_of: string | null;
+    on_behalf_of_name: string | null;
+    away: boolean;
+  }>(
+    `SELECT d.rep_profile_id, d.standing, d.on_behalf_of, ob.display_name AS on_behalf_of_name, d.away
+       FROM crm.marketing_request_deciders($1) d
+       LEFT JOIN crm.rep_profile ob ON ob.id = d.on_behalf_of`,
+    [id],
+  );
+  return rows.map((d) => ({
+    repProfileId: d.rep_profile_id,
+    standing: d.standing,
+    onBehalfOf: d.on_behalf_of,
+    onBehalfOfName: d.on_behalf_of_name,
+    away: d.away,
+  }));
 }
 
 export interface FileRequestInput {
@@ -1182,40 +1256,16 @@ const toCents = (v: string): bigint => {
 /**
  * Tells whoever can decide the request's pending step that it is waiting for them.
  *
- * The manager step goes to the requester's supervisors today; the marketing step to the active
- * marketing approvers, minus the requester and whoever signed the manager step — they could not
- * sign it anyway. A request nobody can decide is not an error at filing: it waits, and the admin
- * screen shows the approver list is empty.
+ * Who that is reads the absence calendar (0250, docs/ADR-0025): `notifyPendingMarketingApprovals`
+ * asks `crm.marketing_request_deciders`, the same answer `decideRequest` enforces, so the people
+ * told and the people allowed cannot drift. A request nobody can decide is not an error at filing:
+ * it waits, and the admin screen shows the approver list is empty.
  */
 async function tellApprovers(tx: PoolClient, r: MarketingRequest): Promise<number> {
   if (r.pendingStep === null) return 0;
-  const { rows } =
-    r.pendingStep === "manager"
-      ? await tx.query<{ id: string }>(
-          "SELECT rep_profile_id AS id FROM crm.supervisors_of($1, CURRENT_DATE) WHERE rep_profile_id <> $1",
-          [r.repProfileId],
-        )
-      : await tx.query<{ id: string }>(
-          `SELECT a.rep_profile_id AS id FROM crm.marketing_approver a
-             JOIN crm.rep_profile rp ON rp.tenant_id = a.tenant_id AND rp.id = a.rep_profile_id
-            WHERE a.active AND rp.status = 'active' AND a.rep_profile_id <> $1
-              AND a.rep_profile_id IS DISTINCT FROM $2`,
-          [r.repProfileId, r.manager?.by ?? null],
-        );
   const tenantId = (await tx.query<{ t: string }>("SELECT tenant_id::text AS t FROM crm.marketing_request WHERE id = $1", [r.id]))
     .rows[0]!.t;
-  for (const { id } of rows) {
-    await raiseNotification(tx, tenantId, {
-      recipientRepProfileId: id,
-      kind: "marketing_request_awaiting_decision",
-      severity: "info",
-      subject: `Marketing request waiting for your ${r.pendingStep} approval`,
-      body: `${r.repName} asks for ${r.estimatedCost} ${r.currency} (${r.requestType.replaceAll("_", " ")}) for ${r.hcpName}, planned ${r.plannedOn}.`,
-      dedupKey: `marketing_request:${r.id}:${r.pendingStep}`,
-      payload: { marketingRequestId: r.id, step: r.pendingStep },
-    });
-  }
-  return rows.length;
+  return (await notifyPendingMarketingApprovals(tx, tenantId, { onlyRequestId: r.id })).told;
 }
 
 async function tellRequester(tx: PoolClient, r: MarketingRequest, event: "approved" | "refused"): Promise<void> {
@@ -1259,19 +1309,37 @@ export async function decideRequest(
   if (r.repProfileId === p.repProfileId) {
     throw forbidden("a marketing request may not be approved or refused by the rep who filed it");
   }
-  if (step === "manager") {
-    if (!(await canSupervise(tx, p.repProfileId, r.repProfileId))) {
-      // Not 404: the caller may well be a marketing approver who can read it and is simply early.
-      throw forbidden(`request ${id} is waiting for the requester's manager, and you do not supervise ${r.repName}`);
-    }
-  } else {
-    if (!(await isMarketingApprover(tx, p.repProfileId))) {
-      throw forbidden(`request ${id} is waiting for a marketing approver, and you are not one`);
-    }
-    if (r.manager?.by === p.repProfileId) {
+  // Who may decide now reads the absence calendar (0250): an approver away while somebody else can
+  // decide is passed over, and their marketing delegate decides in their place.
+  const deciders = await decidersOf(tx, id);
+  const me = deciders.find((d) => d.repProfileId === p.repProfileId);
+  if (me === undefined) {
+    if (step === "marketing" && (r.manager?.by === p.repProfileId || r.manager?.for === p.repProfileId)) {
       throw forbidden("the marketing step may not be signed by whoever signed the manager step — that would be one signature twice");
     }
+    const standing =
+      step === "manager" ? await canSupervise(tx, p.repProfileId, r.repProfileId) : await isMarketingApprover(tx, p.repProfileId);
+    if (standing) {
+      const { rows: away } = await tx.query<{ until: string | null }>(
+        `SELECT to_char(crm.absence_ends_at($1, now()) AT TIME ZONE crm.company_time_zone(rp.tenant_id), 'YYYY-MM-DD HH24:MI')
+                || ' (' || crm.company_time_zone(rp.tenant_id) || ')' AS until
+           FROM crm.rep_profile rp WHERE rp.id = $1`,
+        [p.repProfileId],
+      );
+      const until = away[0]?.until ?? null;
+      throw forbidden(
+        `you are recorded as away${until === null ? "" : ` until ${until}`} and somebody else can decide request ${id}; ` +
+          "cancel or shorten the absence to decide it yourself",
+      );
+    }
+    // Not 404: the caller may well be a marketing approver who can read it and is simply early.
+    throw forbidden(
+      step === "manager"
+        ? `request ${id} is waiting for the requester's manager, and you do not supervise ${r.repName}`
+        : `request ${id} is waiting for a marketing approver, and you are not one`,
+    );
   }
+  const decidedFor = me.standing === "delegate" ? me.onBehalfOf : null;
 
   if (input.decision === "refuse") {
     const reason = (input.reason ?? "").trim();
@@ -1279,9 +1347,10 @@ export async function decideRequest(
     await db(() =>
       tx.query(
         `UPDATE crm.marketing_request
-            SET state = 'refused', refused_by = $2, refused_at = now(), refused_step = $3, refusal_reason = $4
+            SET state = 'refused', refused_by = $2, refused_at = now(), refused_step = $3, refusal_reason = $4,
+                refused_for = $5
           WHERE id = $1`,
-        [id, p.repProfileId, step, reason],
+        [id, p.repProfileId, step, reason, decidedFor],
       ),
     );
     const out = (await loadRequest(tx, id))!;
@@ -1296,13 +1365,15 @@ export async function decideRequest(
       step === "manager"
         ? `UPDATE crm.marketing_request
               SET manager_decided_by = $2, manager_decided_at = now(), manager_note = $3,
+                  manager_decided_for = $5,
                   state = CASE WHEN $4::boolean THEN 'approved' ELSE state END
             WHERE id = $1`
         : `UPDATE crm.marketing_request
               SET marketing_decided_by = $2, marketing_decided_at = now(), marketing_note = $3,
+                  marketing_decided_for = $5,
                   state = CASE WHEN $4::boolean THEN 'approved' ELSE state END
             WHERE id = $1`,
-      [id, p.repProfileId, note, last],
+      [id, p.repProfileId, note, last, decidedFor],
     ),
   );
   if (last) {
@@ -1398,23 +1469,44 @@ export async function listMyRequests(
 }
 
 /**
- * The approval queue: the manager steps of requests filed by reps the caller supervises, and — when
- * the caller is a marketing approver — every marketing step they may sign. Never the caller's own
- * requests. Oldest planned date first: an approval needed for next week's congress comes first.
+ * The approval queue: every request whose pending step the caller may decide now, by
+ * `crm.marketing_request_deciders` (0250) — a supervisor's manager steps and a marketing approver's
+ * marketing steps, minus those they are away for while somebody else can decide, plus those an
+ * absent approver passed to them as marketing delegate. Never the caller's own requests. Oldest
+ * planned date first: an approval needed for next week's congress comes first.
+ *
+ * Each row says how the caller stands: `queueStanding` is `delegate` (with `queueOnBehalfOfName`)
+ * when they decide for somebody away, and `queueAway` is true when they are away themself and
+ * only asked because everybody else is too.
  */
-export async function approvalQueue(tx: PoolClient, p: Principal): Promise<readonly MarketingRequest[]> {
-  const approver = await isMarketingApprover(tx, p.repProfileId);
-  const { rows } = await tx.query<RequestRow>(
-    `${REQUEST_SELECT}
-      WHERE r.pending_step IS NOT NULL AND r.rep_profile_id <> $1
-        AND ((r.pending_step = 'manager'
-              AND r.rep_profile_id IN (SELECT rep_profile_id FROM crm.managed_rep_ids($1, CURRENT_DATE)))
-          OR (r.pending_step = 'marketing' AND $2::boolean AND r.manager_decided_by IS DISTINCT FROM $1))
-      ORDER BY r.planned_on, r.created_at
+export async function approvalQueue(tx: PoolClient, p: Principal): Promise<readonly QueuedRequest[]> {
+  const { rows } = await tx.query<RequestRow & { q_standing: string; q_on_behalf_name: string | null; q_away: boolean }>(
+    `SELECT x.*, q.q_standing, q.q_on_behalf_name, q.q_away
+       FROM (${REQUEST_SELECT} WHERE r.pending_step IS NOT NULL AND r.rep_profile_id <> $1) x
+       CROSS JOIN LATERAL (
+         SELECT d.standing AS q_standing, ob.display_name AS q_on_behalf_name, d.away AS q_away
+           FROM crm.marketing_request_deciders(x.id) d
+           LEFT JOIN crm.rep_profile ob ON ob.id = d.on_behalf_of
+          WHERE d.rep_profile_id = $1
+          LIMIT 1
+       ) q
+      ORDER BY x.planned_on, x.created_at
       LIMIT 500`,
-    [p.repProfileId, approver],
+    [p.repProfileId],
   );
-  return rows.map(toRequest);
+  return rows.map((row) => ({
+    ...toRequest(row),
+    queueStanding: row.q_standing as Decider["standing"],
+    queueOnBehalfOfName: row.q_on_behalf_name,
+    queueAway: row.q_away,
+  }));
+}
+
+/** A request in the caller's approval queue, with how they stand on it (0250). */
+export interface QueuedRequest extends MarketingRequest {
+  readonly queueStanding: "supervisor" | "marketing_approver" | "delegate";
+  readonly queueOnBehalfOfName: string | null;
+  readonly queueAway: boolean;
 }
 
 /** Requests about one doctor the caller may read, for the doctor's page. */

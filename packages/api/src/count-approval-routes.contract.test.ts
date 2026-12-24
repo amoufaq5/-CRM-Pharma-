@@ -34,15 +34,15 @@ const SIG = "c".repeat(64);
 const WHY = "recorded from the licence copy on file";
 
 const OWN_TABLES = [
-  "hcp_licence_event", "hcp_licence", "hcp_licence_import", "hcp_licence_policy",
+  "rep_absence", "hcp_licence_event", "hcp_licence", "hcp_licence_import", "hcp_licence_policy",
   "count_approval_policy", "sample_count_adjustment", "sample_count_line", "outbox",
   "notification_delivery", "notification", "sample_transaction", "sample_count", "sample_holding", "sample_lot",
-  "rep_stock_location", "account_assignment", "territory_assignment", "contact_snapshot",
+  "rep_stock_location", "account_assignment", "territory_assignment", "contact_snapshot", "company_calendar",
 ];
 const SILENCED = [
-  "hcp_licence_event", "hcp_licence", "hcp_licence_import", "hcp_licence_policy", "count_approval_policy",
+  "rep_absence", "hcp_licence_event", "hcp_licence", "hcp_licence_import", "hcp_licence_policy", "count_approval_policy",
   "sample_count_adjustment", "sample_count", "sample_count_line", "sample_transaction", "sample_holding",
-  "sample_lot", "rep_stock_location",
+  "sample_lot", "rep_stock_location", "company_calendar",
 ];
 
 describe("count approval and the licence register, through the API", () => {
@@ -275,6 +275,69 @@ describe("count approval and the licence register, through the API", () => {
     expect(
       (await call("POST", `/v1/admin/four-eyes/${off.body.id}/withdraw`, { body: { reason: "not needed after all" } })).status,
     ).toBe(200);
+  });
+
+  it("approving a proposal the policy has moved under asks the approver to confirm what is in force now (docs/ADR-0025)", async () => {
+    // From the policy the test above left: 1 unit, controlled always, 12 hours.
+    const raise = await call("PUT", "/v1/admin/samples/count-approval-policy", {
+      body: { autoApproveUnits: 3, controlledAlways: true, escalateAfterHours: 12, reason: "three units is a miscount" },
+    });
+    expect(raise.status).toBe(202);
+    expect(raise.body.drift).toEqual({});
+    // Meanwhile the escalation period is shortened, which takes one signature.
+    const shorter = await call("PUT", "/v1/admin/samples/count-approval-policy", {
+      body: { autoApproveUnits: 1, controlledAlways: true, escalateAfterHours: 6, reason: "escalate within half a day" },
+    });
+    expect(shorter.status).toBe(200);
+
+    const listed = await call("GET", "/v1/admin/four-eyes", { sub: "fixture-four-eyes-administrator-approver" });
+    const mine = listed.body.data.find((x: { id: string }) => x.id === raise.body.id);
+    expect(mine.drift).toEqual({ escalate_after_hours: { atProposal: 12, now: 6, proposed: 12 } });
+
+    const blind = await call("POST", `/v1/admin/four-eyes/${raise.body.id}/approve`, {
+      sub: "fixture-four-eyes-administrator-approver",
+      body: { reason: "agreed: three units is a miscount" },
+    });
+    expect(blind.status).toBe(409);
+    expect(blind.body.detail).toMatch(/changed since it was made: escalate_after_hours \(12 when proposed, 6 now, 12 proposed\)/);
+    expect((await call("GET", "/v1/admin/samples/count-approval-policy")).body).toMatchObject({ escalate_after_hours: 6 });
+
+    const confirmed = await call("POST", `/v1/admin/four-eyes/${raise.body.id}/approve`, {
+      sub: "fixture-four-eyes-administrator-approver",
+      body: { reason: "agreed, and twelve hours is what we settled on", confirmChangedSince: { escalate_after_hours: 6 } },
+    });
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.proposal.confirmed_drift).toEqual({ escalate_after_hours: { atProposal: 12, now: 6, proposed: 12 } });
+    expect((await call("GET", "/v1/admin/samples/count-approval-policy")).body).toMatchObject({
+      auto_approve_units: "3.000",
+      escalate_after_hours: 12,
+    });
+  });
+
+  it("an administrator sets the company's time zone, and the absence form is told it (docs/ADR-0025)", async () => {
+    expect((await call("GET", "/v1/admin/company-calendar", { sub: REP })).status).toBe(403);
+    expect((await call("GET", "/v1/admin/company-calendar")).body).toEqual({ time_zone: "UTC", configured: false });
+    expect((await call("PUT", "/v1/admin/company-calendar", { sub: REP, body: { timeZone: "Asia/Riyadh", reason: WHY } })).status).toBe(403);
+    const bad = await call("PUT", "/v1/admin/company-calendar", { body: { timeZone: "Mars/Olympus", reason: WHY } });
+    expect(bad.status).toBe(422);
+    expect(bad.body.detail).toMatch(/not a time zone/);
+    const set = await call("PUT", "/v1/admin/company-calendar", { body: { timeZone: "Asia/Riyadh", reason: WHY } });
+    expect(set.status).toBe(200);
+    expect(set.body).toEqual({ time_zone: "Asia/Riyadh", configured: true });
+    expect((await call("GET", "/v1/absences/people", { sub: REP })).body.timeZone).toBe("Asia/Riyadh");
+    // A form giving days and times at once is refused before the database is asked.
+    const mixed = await call("POST", "/v1/absences", {
+      sub: REP,
+      body: { startsOn: "2027-03-01", endsOn: "2027-03-01", startsAt: "2027-03-01T09:00", endsAt: "2027-03-01T10:00", reason: "both" },
+    });
+    expect(mixed.status).toBe(422);
+    const part = await call("POST", "/v1/absences", {
+      sub: REP,
+      body: { startsAt: "2027-03-01T09:00", endsAt: "2027-03-01T12:30", reason: "a training morning" },
+    });
+    expect(part.status).toBe(201);
+    expect(part.body).toMatchObject({ starts_at: "2027-03-01T06:00:00Z", ends_at: "2027-03-01T09:30:00Z", time_zone: "Asia/Riyadh", all_day: false });
+    expect((await call("POST", `/v1/absences/${part.body.id}/cancel`, { sub: REP, body: { reason: "done with the test" } })).status).toBe(200);
   });
 
   it("a disbursement is refused for an expired licence and allowed for a valid one", async () => {

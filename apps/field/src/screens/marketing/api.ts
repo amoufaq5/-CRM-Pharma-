@@ -119,6 +119,9 @@ export interface Decision {
   readonly byName: string;
   readonly at: string;
   readonly note: string | null;
+  /** The absent approver a marketing delegate decided for (docs/ADR-0025); absent from older servers. */
+  readonly for?: string | null;
+  readonly forName?: string | null;
 }
 
 export interface MarketingRequest {
@@ -146,7 +149,13 @@ export interface MarketingRequest {
   readonly pendingStep: "manager" | "marketing" | null;
   readonly manager: Decision | null;
   readonly marketing: Decision | null;
-  readonly refusal: { readonly byName: string; readonly at: string; readonly step: string; readonly reason: string } | null;
+  readonly refusal: {
+    readonly byName: string;
+    readonly at: string;
+    readonly step: string;
+    readonly reason: string;
+    readonly forName?: string | null;
+  } | null;
   readonly cancellation: { readonly at: string; readonly reason: string } | null;
   readonly actual: {
     readonly cost: string;
@@ -155,6 +164,13 @@ export interface MarketingRequest {
     readonly expenseClaimId: string | null;
     readonly reference: string | null;
   } | null;
+}
+
+/** A request in the approval queue, with how the caller stands on it (docs/ADR-0025). */
+export interface QueuedRequest extends MarketingRequest {
+  readonly queueStanding?: "supervisor" | "marketing_approver" | "delegate";
+  readonly queueOnBehalfOfName?: string | null;
+  readonly queueAway?: boolean;
 }
 
 export interface StageEvent {

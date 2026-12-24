@@ -49,7 +49,7 @@ const ITEM_UNCOSTED = "item_mkt_b";
 
 /** Tables this suite writes, in the order a delete must take them, and the ones whose triggers refuse it. */
 const OWN_TABLES = [
-  "hcp_adoption_event", "adoption_stage", "marketing_request", "marketing_budget", "marketing_fx_rate",
+  "rep_absence", "hcp_adoption_event", "adoption_stage", "marketing_request", "marketing_budget", "marketing_fx_rate",
   "marketing_approver", "marketing_policy", "notification_delivery", "notification",
   "sample_transaction", "sample_lot", "expense_claim",
   "call_plan_product", "call_plan_target", "call_plan", "cycle",
@@ -57,7 +57,7 @@ const OWN_TABLES = [
   "exchange_rate_snapshot", "currency_snapshot",
 ];
 const SILENCED = [
-  "hcp_adoption_event", "adoption_stage", "marketing_request", "marketing_budget", "marketing_fx_rate",
+  "rep_absence", "hcp_adoption_event", "adoption_stage", "marketing_request", "marketing_budget", "marketing_fx_rate",
   "marketing_approver", "marketing_policy", "sample_transaction", "sample_lot", "expense_claim", "call_plan",
   "call_plan_target", "call_plan_product",
   "config_change",
@@ -860,6 +860,88 @@ describe("marketing requests, adoption stages and cost per doctor, through the A
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({ custom: true });
     expect(ok.body.stages.map((s: { code: string }) => s.code)).toEqual(["unaware", "prescriber", "champion"]);
+  });
+
+  it("passes a request to an absent manager's marketing delegate, and back to the manager when everybody is away (docs/ADR-0025)", async () => {
+    // UTC: the company has set no time zone, so the times below are read as UTC.
+    const hhmm = (offsetMinutes: number): string => new Date(Date.now() + offsetMinutes * 60_000).toISOString().slice(0, 16);
+    const filed = await call("POST", "/v1/marketing/requests", {
+      sub: REP,
+      body: fileBody({ erpContactId: DOCTOR_3, hcpName: "Dr Three", erpItemId: ITEM_UNCOSTED, estimatedCost: "50.00", plannedOn: "2026-12-10", requestType: "materials" }),
+    });
+    expect(filed.status).toBe(201);
+    expect(filed.body.requiredSteps).toEqual(["manager"]);
+    const id = filed.body.id as string;
+
+    // The manager is away for this afternoon, naming the marketer as default delegate and the
+    // outsider for marketing approvals: the marketing kind wins.
+    const away = await call("POST", "/v1/absences", {
+      sub: MANAGER,
+      body: {
+        startsAt: hhmm(-60),
+        endsAt: hhmm(120),
+        delegateRepProfileId: ids.marketer,
+        marketingDelegateRepProfileId: ids.outsider,
+        reason: "dentist this afternoon",
+      },
+    });
+    expect(away.status).toBe(201);
+    expect(away.body.absence ?? away.body).toMatchObject({ all_day: false, time_zone: "UTC" });
+
+    const refusedAway = await call("POST", `/v1/marketing/requests/${id}/approve`, { sub: MANAGER, body: {} });
+    expect(refusedAway.status).toBe(403);
+    expect(refusedAway.body.detail).toMatch(/recorded as away until/);
+    expect((await call("GET", "/v1/marketing/queue", { sub: MANAGER })).body.data).toEqual([]);
+    // The default delegate is not the marketing one, so the marketer is not asked.
+    expect((await call("GET", "/v1/marketing/queue", { sub: MARKETER })).body.data.map((r: { id: string }) => r.id)).not.toContain(id);
+
+    // Every request waiting on the manager passes to the delegate, this one among them.
+    const queue = await call("GET", "/v1/marketing/queue", { sub: OUTSIDER });
+    expect(queue.body.data.find((r: { id: string }) => r.id === id)).toMatchObject({
+      id,
+      queueStanding: "delegate",
+      queueOnBehalfOfName: "Marketing Manager",
+      queueAway: false,
+    });
+    const told = await sql<{ body: string }>(
+      `SELECT body FROM crm.notification
+        WHERE kind = 'marketing_request_awaiting_decision' AND recipient_rep_profile_id = $1 AND payload->>'marketingRequestId' = $2`,
+      [ids.outsider, id],
+    );
+    expect(told).toHaveLength(1);
+    expect(told[0]!.body).toMatch(/Marketing Manager is away and named you/);
+    expect((await call("GET", `/v1/marketing/requests/${id}`, { sub: OUTSIDER })).status).toBe(200);
+
+    const decided = await call("POST", `/v1/marketing/requests/${id}/approve`, { sub: OUTSIDER, body: { note: "for the manager" } });
+    expect(decided.status).toBe(200);
+    expect(decided.body).toMatchObject({
+      state: "approved",
+      manager: { by: ids.outsider, for: ids.manager, forName: "Marketing Manager", note: "for the manager" },
+    });
+    // Still readable by whoever decided it.
+    expect((await call("GET", `/v1/marketing/requests/${id}`, { sub: OUTSIDER })).status).toBe(200);
+    // The row says on whose behalf, and the database holds that it was a real delegation.
+    await expect(
+      sql("UPDATE crm.marketing_request SET manager_decided_for = NULL WHERE id = $1", [id]),
+    ).rejects.toThrow(/marketing-request/);
+
+    // Everybody who could decide is away (the outsider too): the manager is asked after all.
+    const second = await call("POST", "/v1/marketing/requests", {
+      sub: REP,
+      body: fileBody({ erpContactId: DOCTOR_3, hcpName: "Dr Three", erpItemId: ITEM_UNCOSTED, estimatedCost: "40.00", plannedOn: "2026-12-11", requestType: "materials" }),
+    });
+    expect(second.status).toBe(201);
+    expect(
+      (await call("POST", "/v1/absences", { sub: OUTSIDER, body: { startsAt: hhmm(-30), endsAt: hhmm(90), reason: "training course" } })).status,
+    ).toBe(201);
+    const floor = await call("GET", "/v1/marketing/queue", { sub: MANAGER });
+    expect(floor.body.data.find((r: { id: string }) => r.id === second.body.id)).toMatchObject({
+      queueStanding: "supervisor",
+      queueAway: true,
+    });
+    const byManager = await call("POST", `/v1/marketing/requests/${second.body.id}/approve`, { sub: MANAGER, body: {} });
+    expect(byManager.status).toBe(200);
+    expect(byManager.body.manager).toMatchObject({ by: ids.manager, for: null });
   });
 
   it("keeps one company's marketing out of another's", async () => {

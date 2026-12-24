@@ -102,6 +102,8 @@ export const ar: TranslationOf<typeof en> = {
   step_manager: "مدير المندوب",
   step_marketing: "التسويق",
   decidedBy: "{step}: وافق عليه {name} في {date}",
+  decidedByFor: "{step}: وافق عليه {name} نيابةً عن {forName} الذي كان غائبًا، في {date}",
+  nameFor: "{name} نيابةً عن {forName} الذي كان غائبًا",
   decisionNote: "ملاحظة: {note}",
   refusedBy: "رُفض في خطوة {step} من {name} في {date}: {reason}",
   cancelledOn: "أُلغي في {date}: {reason}",
@@ -134,6 +136,8 @@ export const ar: TranslationOf<typeof en> = {
   // ---- approvals ----
   queueHeading: "بانتظار قراري",
   queueEmpty: "لا شيء بانتظارك.",
+  queueForAbsent: "{name} غائب وسمّاك لتقرّر موافقاته التسويقية: تقرّر في هذا نيابةً عنه.",
+  queueYouAway: "أنت مسجّل غائبًا، وكذلك كل من يستطيع البتّ في هذا، فهو ينتظر أحدكم.",
 
   // ---- الطبيب المنقول من قائمة الأطباء أو من زيارة (docs/ADR-0017) ----
   doctorCarried: "لـ {name} في {account}.",

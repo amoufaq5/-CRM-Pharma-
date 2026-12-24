@@ -245,14 +245,13 @@ the upgrade needs a second administrator. Existing marketing requests keep their
 
 ## Open
 
-- **An absence is a date range, not hours.** A manager away for an afternoon still holds a request
-  until the escalation period passes.
-- **A delegate is named per absence, not per kind of approval.** The same person takes over every
-  stock-count request. Nothing else in the CRM reads the absence calendar yet. Marketing approvals
-  and four-eyes proposals still wait for whoever is named.
-- **A proposal applies the policy as asked.** If one administrator changes the escalation period while
-  a raise waits, approving the raise writes the period the proposal carried. The approver sees all
-  three figures, but nothing warns that the period has changed since.
+- ~~**An absence is a date range, not hours.**~~ Closed by ADR-0025 §1: an absence may cover part of
+  a day, read in the company's time zone.
+- ~~**A delegate is named per absence, not per kind of approval.**~~ Closed by ADR-0025 §2 and §3: a
+  delegate per kind with one default, and marketing requests and four-eyes proposals read the
+  calendar too.
+- ~~**A proposal applies the policy as asked.**~~ Closed by ADR-0025 §4: approving a proposal whose
+  row moved since it was made requires confirming each moved figure.
 - **Aggregates show no basis.** A total that includes triangulated amounts (the doctor's annual cap
   check, the pending estimate on the cost card, report totals) shows the total, not each conversion's
   legs. Each line and each request's stamp do.

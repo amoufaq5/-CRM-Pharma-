@@ -7,6 +7,7 @@ import {
   absencePeople,
   absencesFor,
   cancelAbsence,
+  companyCalendar,
   getAbsence,
   mayRecordAbsenceFor,
   recordAbsence,
@@ -19,6 +20,7 @@ import {
   getCount,
   getCountAdjustment,
   setCountApprovalPolicy,
+  setCompanyTimeZone,
 } from "@crm/sample";
 import { canSupervise } from "@crm/territory";
 
@@ -55,17 +57,34 @@ const PolicyBody = z
 const STATUSES = ["pending", "approved", "rejected", "withdrawn"] as const;
 
 const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "a date is YYYY-MM-DD");
+/** A wall-clock time in the company's zone (0250): no offset, because the zone is the company's. */
+const LOCAL_TIME = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, "a time is YYYY-MM-DDTHH:MM, in the company's time zone");
 const ABSENCE_REASON = z.string().trim().min(3).max(500);
 const AbsenceBody = z
   .object({
     /** Whose absence. Omitted: the caller's own. */
     repProfileId: UUID.optional(),
-    startsOn: DAY,
-    endsOn: DAY,
+    /** Whole days, both inclusive. */
+    startsOn: DAY.optional(),
+    endsOn: DAY.optional(),
+    /** Part of a day (0250, docs/ADR-0025): from `startsAt` up to `endsAt`, in the company's zone. */
+    startsAt: LOCAL_TIME.optional(),
+    endsAt: LOCAL_TIME.optional(),
+    /** The default delegate: takes every kind not named below. */
     delegateRepProfileId: UUID.nullable().optional(),
+    stockCountDelegateRepProfileId: UUID.nullable().optional(),
+    marketingDelegateRepProfileId: UUID.nullable().optional(),
+    fourEyesDelegateRepProfileId: UUID.nullable().optional(),
     reason: ABSENCE_REASON,
   })
-  .strict();
+  .strict()
+  .refine(
+    (b) =>
+      (b.startsOn !== undefined && b.endsOn !== undefined && b.startsAt === undefined && b.endsAt === undefined) ||
+      (b.startsAt !== undefined && b.endsAt !== undefined && b.startsOn === undefined && b.endsOn === undefined),
+    { message: "an absence gives either startsOn and endsOn (whole days) or startsAt and endsAt (part of a day)", path: ["startsOn"] },
+  );
+const CalendarBody = z.object({ timeZone: z.string().trim().min(1).max(64), reason: REASON }).strict();
 const CancelAbsenceBody = z.object({ reason: ABSENCE_REASON }).strict();
 
 export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteHelpers): void {
@@ -234,8 +253,12 @@ export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteH
     pattern: "/v1/absences/people",
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       const p = ctx.principal;
-      const data = await h.inTenant(p, (tx) => absencePeople(tx, p.repProfileId));
-      return { status: 200, body: { data } };
+      const body = await h.inTenant(p, async (tx) => ({
+        data: await absencePeople(tx, p.repProfileId),
+        // The zone the form's times are read in (0250), so the screen can say so.
+        timeZone: (await companyCalendar(tx)).time_zone,
+      }));
+      return { status: 200, body };
     },
   });
 
@@ -249,9 +272,14 @@ export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteH
       const result = await h.inTenant(p, (tx) =>
         recordAbsence(tx, p.tenantId, {
           repProfileId: input.repProfileId ?? p.repProfileId,
-          startsOn: input.startsOn,
-          endsOn: input.endsOn,
+          ...(input.startsOn !== undefined ? { startsOn: input.startsOn } : {}),
+          ...(input.endsOn !== undefined ? { endsOn: input.endsOn } : {}),
+          ...(input.startsAt !== undefined ? { startsAt: input.startsAt } : {}),
+          ...(input.endsAt !== undefined ? { endsAt: input.endsAt } : {}),
           delegateRepProfileId: input.delegateRepProfileId ?? null,
+          stockCountDelegateRepProfileId: input.stockCountDelegateRepProfileId ?? null,
+          marketingDelegateRepProfileId: input.marketingDelegateRepProfileId ?? null,
+          fourEyesDelegateRepProfileId: input.fourEyesDelegateRepProfileId ?? null,
           reason: input.reason,
           recordedBy: p.repProfileId,
         }),
@@ -282,6 +310,38 @@ export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteH
         return cancelAbsence(tx, p.tenantId, id, p.repProfileId, input.reason);
       });
       return { status: 200, body: { ...result.absence, approversTold: result.told } };
+    },
+  });
+
+  // ---- the company's time zone (0250, docs/ADR-0025) -----------------------------------------
+
+  /**
+   * The zone a part-day absence's times are read in, for the administrators' setting. Everybody
+   * else reads it beside the people list (`/v1/absences/people`), which is where the form needs it.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/admin/company-calendar",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      requireRole(ctx.principal, "administrator");
+      const body = await h.inTenant(ctx.principal, (tx) => companyCalendar(tx));
+      return { status: 200, body };
+    },
+  });
+
+  /**
+   * Sets the company's zone. One signature: it changes how the next part-day absence's times are
+   * read, and moves no absence already recorded — each keeps the zone it was read in.
+   */
+  router.add({
+    method: "PUT",
+    pattern: "/v1/admin/company-calendar",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      requireRole(ctx.principal, "administrator");
+      const input = h.parse(CalendarBody, ctx.body);
+      const p = ctx.principal;
+      const body = await h.asChange(p, input.reason, (tx) => setCompanyTimeZone(tx, p.tenantId, input.timeZone));
+      return { status: 200, body };
     },
   });
 

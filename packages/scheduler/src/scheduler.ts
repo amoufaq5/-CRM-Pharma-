@@ -3,6 +3,7 @@ import { withTenantContext } from "@crm/db";
 import type { OutboxRelay } from "@crm/relay";
 import {
   notifyPendingApprovals,
+  notifyPendingMarketingApprovals,
   pruneNotifications,
   type EndpointProbeRunner,
   type NotificationDispatcher,
@@ -627,7 +628,17 @@ export class Scheduler {
         // 0180 (docs/ADR-0018): stock counts waiting for a manager. Re-asking the approver chain
         // on every pass is what makes escalation reach people: when a level's time is up the
         // next one up is told, once. Its own transaction, like the licence warnings.
-        const c = await withTenantContext(client, tenantId, (tx) => notifyPendingCountApprovals(tx, tenantId));
+        //
+        // 0250 (docs/ADR-0025): marketing requests read the absence calendar too, and an absence
+        // can begin or end between ticks — at 13:00, not at midnight — so who may decide a step
+        // is asked again on every pass. A newcomer (a delegate as an absence starts) is told once.
+        // In the stock counts' transaction rather than a third one: a transaction per tenant per
+        // tick is most of this job's cost when nothing is waiting, and both sweeps are re-asked
+        // in full on the next tick, so neither loses anything if the other rolls them back.
+        const { c, m } = await withTenantContext(client, tenantId, async (tx) => ({
+          c: await notifyPendingCountApprovals(tx, tenantId),
+          m: await notifyPendingMarketingApprovals(tx, tenantId, { asOf: this.now() }),
+        }));
         return (
           // 0064. An escalation is the loudest thing this job can report and the rarest:
           // it means a proposal passed its deadline undecided and everybody who could have
@@ -638,9 +649,15 @@ export class Scheduler {
           // administrator is the person waiting. Named separately because it is the one
           // case where a non-zero `blocked` produced no notification and never will.
           `${r.unreportable > 0 ? `UNREPORTABLE=${r.unreportable} ` : ""}` +
+          // 0250: every holder who could decide is away. Not blocked — they may still decide —
+          // but an administrator has been told, so it is named.
+          `${r.allAway > 0 ? `ALL-AWAY=${r.allAway} ` : ""}` +
           `pending=${r.pending} overdue=${r.overdue} ` +
           `notified=${r.notified} alreadyKnown=${r.alreadyKnown} ` +
-          `countsPending=${c.pending} countApprovers=${c.told}`
+          `countsPending=${c.pending} countApprovers=${c.told}` +
+          // Only when there is something: a tenant with no marketing requests keeps its line.
+          (m.pending > 0 || m.told > 0 ? ` marketingPending=${m.pending} marketingApprovers=${m.told}` : "") +
+          (m.allAway > 0 ? ` MARKETING-ALL-AWAY=${m.allAway}` : "")
         );
       }
       case "referential_check": {

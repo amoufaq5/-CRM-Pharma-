@@ -55,7 +55,12 @@ interface Policy {
 }
 
 const queue: { failed: string | null; loaded: boolean; items: readonly QueuedAdjustment[] } = { failed: null, loaded: false, items: [] };
-const policyView: { failed: string | null; loaded: boolean; policy: Policy | null } = { failed: null, loaded: false, policy: null };
+const policyView: { failed: string | null; loaded: boolean; policy: Policy | null; timeZone: string | null } = {
+  failed: null,
+  loaded: false,
+  policy: null,
+  timeZone: null,
+};
 
 export function resetCountApprovalsForTest(): void {
   queue.failed = null;
@@ -64,6 +69,7 @@ export function resetCountApprovalsForTest(): void {
   policyView.failed = null;
   policyView.loaded = false;
   policyView.policy = null;
+  policyView.timeZone = null;
 }
 
 // ---- the queue --------------------------------------------------------------------------------
@@ -175,11 +181,16 @@ export async function loadPolicy(): Promise<void> {
     render();
     return;
   }
-  const r = await call<Policy>("GET", "/v1/admin/samples/count-approval-policy");
+  const [r, zone] = await Promise.all([
+    call<Policy>("GET", "/v1/admin/samples/count-approval-policy"),
+    call<{ time_zone: string }>("GET", "/v1/admin/company-calendar"),
+  ]);
   if (r.ok) {
     policyView.policy = r.body;
     policyView.failed = null;
   } else policyView.failed = r.message;
+  // An older server has no calendar: the zone section is left out rather than failing the screen.
+  policyView.timeZone = zone.ok ? zone.body.time_zone : null;
   policyView.loaded = true;
   render();
 }
@@ -198,8 +209,29 @@ export function renderPolicy(): string {
       ${field(th("escalateHours"), `<input type="text" inputmode="numeric" name="ca-p-hours" dir="ltr" value="${escapeHtml(String(p.escalate_after_hours))}" />`)}
       ${field(th("yourReason"), `<input type="text" name="ca-p-reason" maxlength="1000" placeholder="${escapeHtml(t("reasonPlaceholder"))}" />`)}
       ${actions(button({ label: th("savePolicy"), id: "ca-p-save", disabled: !state.online }))}
-    </form>`,
+    </form>${renderTimeZone()}`,
   });
+}
+
+/**
+ * The company's time zone (docs/ADR-0025): the zone a part-day absence's times are read in.
+ * Changing it moves no absence already recorded — each keeps the zone it was read in.
+ */
+function renderTimeZone(): string {
+  if (policyView.timeZone === null) return "";
+  return `<h3>${th("timeZoneHeading")}</h3>${notice("note", th("timeZoneIntro"))}
+    <form id="ca-tz-form">
+      ${field(th("timeZoneLabel"), `<input type="text" name="ca-tz" dir="ltr" maxlength="64" value="${escapeHtml(policyView.timeZone)}" />`)}
+      ${field(th("yourReason"), `<input type="text" name="ca-tz-reason" maxlength="1000" placeholder="${escapeHtml(t("reasonPlaceholder"))}" />`)}
+      ${actions(button({ label: th("saveTimeZone"), id: "ca-tz-save", disabled: !state.online }))}
+    </form>`;
+}
+
+/** The body the time-zone form sends, or the reason it cannot be sent. */
+export function timeZoneBody(zone: string, reason: string): { body: Record<string, unknown> } | { error: string } {
+  if (!/^[A-Za-z][A-Za-z0-9_+\-]*(\/[A-Za-z0-9_+\-]+)*$/.test(zone)) return { error: t("badTimeZone") };
+  if (reason.length < 10) return { error: t("sayWhy") };
+  return { body: { timeZone: zone, reason } };
 }
 
 /** The body the policy form sends, or null with the reason when it cannot be sent. */
@@ -232,6 +264,27 @@ export function wirePolicy(root: HTMLElement): void {
       clearFormDraft();
       // 202: the change lets more through, so it waits for a second administrator (docs/ADR-0023).
       say("good", r.status === 202 ? t("proposed") : t("saved"));
+      await loadPolicy();
+    })();
+  });
+  root.querySelector("#ca-tz-save")?.addEventListener("click", () => {
+    const prepared = timeZoneBody(value(root, "ca-tz"), value(root, "ca-tz-reason"));
+    void (async () => {
+      if ("error" in prepared) {
+        captureFormDraft();
+        say("error", prepared.error);
+        render();
+        return;
+      }
+      const r = await call<unknown>("PUT", "/v1/admin/company-calendar", prepared.body);
+      if (!r.ok) {
+        captureFormDraft();
+        say("error", r.message);
+        render();
+        return;
+      }
+      clearFormDraft();
+      say("good", t("timeZoneSaved"));
       await loadPolicy();
     })();
   });

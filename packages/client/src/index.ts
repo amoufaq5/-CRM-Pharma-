@@ -62,6 +62,7 @@ export {
   ConfigChange,
   ConfigChangeList,
   ConfigProposal,
+  ProposalDrift,
   ConfigProposalList,
   MyNotifyAddress,
   NotifyAddressCoverage,

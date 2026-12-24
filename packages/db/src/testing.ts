@@ -489,6 +489,13 @@ export const TENANT_LICENCE = "fa181000-0000-4000-8000-000000000181";
 export const TENANT_API_COUNT_APPROVAL = "fa180002-0000-4000-8000-000000000180";
 
 /**
+ * Absences by the hour, a delegate per kind, and four-eyes proposals that read the absence calendar
+ * and re-confirm a moved policy (migration 0250, packages/sample — four-eyes-absence.contract;
+ * docs/ADR-0025). Id derived from the migration number.
+ */
+export const TENANT_ABSENCE = "fa250000-0000-4000-8000-000000000250";
+
+/**
  * The transfers-of-value disclosure (migration 0210, packages/api — disclosure.contract;
  * docs/ADR-0021). Ids derived from the migration number. One company, and one bystander the RLS
  * assertion must not reach.

@@ -456,6 +456,60 @@ describe("count approval", () => {
     });
   });
 
+  it("an approver away for an afternoon is passed over only during it (docs/ADR-0025)", async () => {
+    await inTenant(async (tx) => {
+      const { countId } = await countWith(tx, 7);
+      const { adjustmentId } = await submitCount(tx, TENANT, countId, REP);
+      // The company has set no time zone, so local times are UTC.
+      const hhmm = (min: number): string => new Date(Date.now() + min * 60_000).toISOString().slice(0, 16);
+      // Later today: nothing changes now.
+      const later = await recordAbsence(tx, TENANT, {
+        repProfileId: SUP,
+        startsAt: hhmm(120),
+        endsAt: hhmm(240),
+        reason: "the dentist",
+        recordedBy: SUP,
+      });
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: SUP, level: 0, standing: "supervisor" }]);
+      const at = async (sql: string): Promise<unknown[]> =>
+        (await tx.query(`SELECT rep_profile_id FROM crm.count_adjustment_approvers($1, ${sql})`, [adjustmentId])).rows.map(
+          (r) => r.rep_profile_id,
+        );
+      expect(await at("now() + interval '3 hours'")).toEqual([SENIOR]);
+      expect(await at("now() + interval '5 hours'")).toEqual([SUP]);
+      await cancelAbsence(tx, TENANT, later.absence.id, SUP, "moved the appointment");
+
+      // Under way now, naming a stock-count delegate: the delegate decides while it lasts.
+      await recordAbsence(tx, TENANT, {
+        repProfileId: SUP,
+        startsAt: hhmm(-30),
+        endsAt: hhmm(90),
+        delegateRepProfileId: ADMIN,
+        stockCountDelegateRepProfileId: STOCKKEEPER,
+        reason: "the dentist after all",
+        recordedBy: SUP,
+      });
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: STOCKKEEPER, level: 0, standing: "delegate" }]);
+      expect(await at("now() + interval '2 hours'")).toEqual([SUP]);
+    });
+  });
+
+  it("a delegate named only for another kind leaves a stock count to go up a level (docs/ADR-0025)", async () => {
+    await inTenant(async (tx) => {
+      const { countId } = await countWith(tx, 7);
+      const { adjustmentId } = await submitCount(tx, TENANT, countId, REP);
+      await recordAbsence(tx, TENANT, {
+        repProfileId: SUP,
+        startsOn: today(),
+        endsOn: inDays(2),
+        marketingDelegateRepProfileId: STOCKKEEPER,
+        reason: "annual leave",
+        recordedBy: SUP,
+      });
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: SENIOR, level: 1, standing: "escalated" }]);
+    });
+  });
+
   it("a delegate is never the rep or whoever counted, and an absent delegate is passed over", async () => {
     await inTenant(async (tx) => {
       // The supervisor names the rep: the rep cannot decide their own count, so it goes up.

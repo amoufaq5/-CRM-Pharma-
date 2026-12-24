@@ -109,16 +109,33 @@ describe("the absence calendar (docs/ADR-0023)", () => {
   });
 
   it("builds the body, leaving the subject out for one's own absence, and refuses what the server would", () => {
-    expect(absenceBody(ME, "2026-12-01", "2026-12-05", KEEPER, "annual leave", ME)).toEqual({
+    const f = (o: Partial<Parameters<typeof absenceBody>[0]>) =>
+      absenceBody({ subject: ME, from: "2026-12-01", to: "2026-12-05", delegate: "", reason: "annual leave", self: ME, ...o });
+    expect(f({ delegate: KEEPER })).toEqual({
       body: { startsOn: "2026-12-01", endsOn: "2026-12-05", delegateRepProfileId: KEEPER, reason: "annual leave" },
     });
-    expect(absenceBody(REP, "2026-12-01", "2026-12-01", "", "sick", ME)).toEqual({
+    expect(f({ subject: REP, to: "2026-12-01", reason: "sick" })).toEqual({
       body: { repProfileId: REP, startsOn: "2026-12-01", endsOn: "2026-12-01", reason: "sick" },
     });
-    expect(absenceBody(ME, "2026-12-05", "2026-12-01", "", "annual leave", ME)).toEqual({ error: expect.stringContaining("before the first") });
-    expect(absenceBody(ME, "", "2026-12-01", "", "annual leave", ME)).toEqual({ error: expect.stringContaining("first and the last") });
-    expect(absenceBody(ME, "2026-12-01", "2026-12-02", ME, "annual leave", ME)).toEqual({ error: expect.stringContaining("their own approvals") });
-    expect(absenceBody(ME, "2026-12-01", "2026-12-02", "", "no", ME)).toEqual({ error: expect.stringContaining("three characters") });
+    expect(f({ from: "2026-12-05", to: "2026-12-01" })).toEqual({ error: expect.stringContaining("before the first") });
+    expect(f({ from: "" })).toEqual({ error: expect.stringContaining("first and the last") });
+    expect(f({ delegate: ME })).toEqual({ error: expect.stringContaining("their own approvals") });
+    expect(f({ marketingDelegate: ME })).toEqual({ error: expect.stringContaining("their own approvals") });
+    expect(f({ reason: "no" })).toEqual({ error: expect.stringContaining("three characters") });
+  });
+
+  it("sends part of a day as local times, and a delegate per kind (docs/ADR-0025)", () => {
+    const f = (o: Partial<Parameters<typeof absenceBody>[0]>) =>
+      absenceBody({ subject: ME, from: "2026-12-01", to: "2026-12-01", delegate: "", reason: "dentist", self: ME, ...o });
+    expect(f({ fromTime: "13:00", toTime: "18:00", marketingDelegate: KEEPER })).toEqual({
+      body: { startsAt: "2026-12-01T13:00", endsAt: "2026-12-01T18:00", marketingDelegateRepProfileId: KEEPER, reason: "dentist" },
+    });
+    expect(f({ fromTime: "13:00" })).toEqual({ error: expect.stringContaining("both times") });
+    expect(f({ fromTime: "18:00", toTime: "13:00" })).toEqual({ error: expect.stringContaining("after the start") });
+    // Across midnight is fine: the end is a later instant.
+    expect(f({ to: "2026-12-02", fromTime: "22:00", toTime: "06:00" })).toEqual({
+      body: { startsAt: "2026-12-01T22:00", endsAt: "2026-12-02T06:00", reason: "dentist" },
+    });
   });
 
   it("lists the caller's absences with who decides meanwhile, in English and Arabic", async () => {
@@ -149,5 +166,34 @@ describe("the absence calendar (docs/ADR-0023)", () => {
     expect(html).toContain("away now");
     setLocale("ar");
     expect(renderAbsences()).toContain("يقرّر Kim Keeper في تلك الأثناء");
+  });
+  it("shows a part-day absence with its hours and zone, and who decides each kind", async () => {
+    transport({
+      "/v1/absences/people": { kind: "ok", status: 200, body: { data: [{ rep_profile_id: ME, display_name: "Me", may_record: true }], timeZone: "Asia/Riyadh" } },
+      "/v1/absences": {
+        kind: "ok",
+        status: 200,
+        body: {
+          data: [
+            {
+              id: "77777777-7777-4777-8777-777777777777", rep_profile_id: ME, rep_name: "Me", starts_on: "2026-12-01", ends_on: "2026-12-01",
+              starts_local: "2026-12-01T13:00", ends_local: "2026-12-01T18:00", all_day: false, time_zone: "Asia/Riyadh",
+              delegate_rep_profile_id: null, delegate_name: null, delegate_stock_count_name: null,
+              delegate_marketing_name: "Kim Keeper", delegate_four_eyes_name: null, reason: "dentist", recorded_by_name: "Me",
+              recorded_at: "2026-11-20T09:00:00Z", cancelled_at: null, cancel_reason: null, current: false,
+            },
+          ],
+        },
+      },
+    });
+    await loadAbsences();
+    const html = renderAbsences();
+    expect(html).toContain("13:00 to 18:00 (Asia/Riyadh)");
+    expect(html).toContain("Kim Keeper decides marketing requests");
+    expect(html).toContain("time zone (Asia/Riyadh)");
+    setLocale("ar");
+    const ar = renderAbsences();
+    expect(ar).toContain("من 13:00 إلى 18:00 (Asia/Riyadh)");
+    expect(ar).toContain("يقرّر Kim Keeper في طلبات التسويق");
   });
 });

@@ -233,6 +233,7 @@ export type RepAbsenceCode =
   | "own_delegate"
   | "reason"
   | "unknown_person"
+  | "time_zone"
   | "not_found";
 
 export class RepAbsenceError extends Error {
@@ -251,6 +252,9 @@ const ABSENCE_CODES: Readonly<Record<string, RepAbsenceCode>> = {
   "rep-absence-frozen": "frozen",
   "rep-absence-cancelled": "cancelled",
   "rep-absence-born-cancelled": "born_cancelled",
+  // 0250 (docs/ADR-0025): both ends, in days or in times, and the end after the start.
+  "rep-absence-times": "dates",
+  "company-calendar-zone": "time_zone",
 };
 
 const ABSENCE_CONSTRAINTS: Readonly<Record<string, { code: RepAbsenceCode; message: string }>> = {
@@ -261,6 +265,15 @@ const ABSENCE_CONSTRAINTS: Readonly<Record<string, { code: RepAbsenceCode; messa
   rep_absence_cancel_reason_check: { code: "reason", message: "a cancellation says why, in 3 to 500 characters" },
   rep_absence_rep_profile_id_fkey: { code: "unknown_person", message: "there is no such person in this company" },
   rep_absence_delegate_rep_profile_id_fkey: { code: "unknown_person", message: "the person named to take over is not in this company" },
+  // 0250 (docs/ADR-0025): the instants, and a delegate per kind of approval.
+  rep_absence_instants: { code: "dates", message: "an absence ends after it starts" },
+  rep_absence_instants_at_most_a_year: { code: "too_long", message: "an absence is at most a year; somebody away longer has left" },
+  rep_absence_not_own_stock_count_delegate: { code: "own_delegate", message: "a person cannot take over their own approvals while they are away" },
+  rep_absence_not_own_marketing_delegate: { code: "own_delegate", message: "a person cannot take over their own approvals while they are away" },
+  rep_absence_not_own_four_eyes_delegate: { code: "own_delegate", message: "a person cannot take over their own approvals while they are away" },
+  rep_absence_delegate_stock_count_rep_profile_id_fkey: { code: "unknown_person", message: "the person named to take over stock counts is not in this company" },
+  rep_absence_delegate_marketing_rep_profile_id_fkey: { code: "unknown_person", message: "the person named to take over marketing requests is not in this company" },
+  rep_absence_delegate_four_eyes_rep_profile_id_fkey: { code: "unknown_person", message: "the person named to take over four-eyes proposals is not in this company" },
 };
 
 /** The prefix before the first colon, when it is one of ours. Prefixes are matched whole, never by substring. */

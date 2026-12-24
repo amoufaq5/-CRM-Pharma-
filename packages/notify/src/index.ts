@@ -3,6 +3,10 @@ export {
   type PendingApprovalSweep,
 } from "./approvals.js";
 export {
+  notifyPendingMarketingApprovals,
+  type MarketingApprovalSweep,
+} from "./marketing-approvals.js";
+export {
   NOTIFICATION_KINDS,
   SEVERITIES,
   meetsSeverity,

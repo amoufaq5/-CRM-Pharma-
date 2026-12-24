@@ -66,6 +66,14 @@ export const en = {
   overdue:
     "OVERDUE — it should have been decided by {date}. Everybody who can act on it has been told once, and nobody will be told again.",
   dueBy: "Due by {date}.",
+  decidersAway:
+    "Everybody who can decide this is recorded as away right now. You may still decide it, and the administrators have been told.",
+  driftHeading: "Changed since it was proposed — approving writes the proposed value over it:",
+  driftLine: "{column}: {atProposal} when proposed, {now} now, {proposed} if you approve",
+  driftLineUnknown: "{column}: {now} now, {proposed} if you approve",
+  driftConfirm: "I have seen what changed since and approve the proposed values anyway",
+  sayDrift:
+    "Something on this setting has changed since it was proposed. Tick the box to say you have seen it, or reject the proposal and ask for a new one.",
   yourReason: "Your reason",
   withdrawPlaceholder: "Why you are taking it back",
   decidePlaceholder: "What you checked, in a sentence",

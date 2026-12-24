@@ -52,6 +52,10 @@ function renderProposal(p: ConfigProposal): string {
     })
     .join(" · ");
   const stuck = p.eligible_deciders === 0 ? `<span class="meta">${th("stuck", { role: p.role })}</span>` : "";
+  // Everybody who could decide is away (0250): said, because the reader may be one of them and
+  // wonder why a proposal they "cannot" decide is in front of them — they can.
+  const away = p.deciders_away === true ? `<span class="meta">${th("decidersAway")}</span>` : "";
+  const drift = mine ? "" : renderDrift(p);
   // THE AGE AND THE DEADLINE, which is the half of 0063's open note that belonged on a screen
   // rather than in a log line: "an age in the queue read on a screen rather than pushed".
   // Overdue is said in words as well as sorted, because a reader scanning a list of three
@@ -74,13 +78,39 @@ function renderProposal(p: ConfigProposal): string {
   return listItem({
     name: `${escapeHtml(p.table_name)} — ${escapeHtml(moved)}`,
     meta: `${escapeHtml(p.proposed_by_name)}${mine ? th("you") : ""} · ${escapeHtml(formatDate(p.proposed_at))} · ${escapeHtml(p.proposed_reason)}`,
-    extra: `${due}${stuck}
+    extra: `${due}${stuck}${away}${drift}
     <label>${th("yourReason")}
       <input type="text" name="reason-${escapeHtml(p.id)}" maxlength="1000"
              placeholder="${escapeHtml(mine ? t("withdrawPlaceholder") : t("decidePlaceholder"))}" />
     </label>
     <span class="actions">${buttons}</span>`,
   });
+}
+
+/**
+ * What moved on the proposal's row after it was made (0250, docs/ADR-0025).
+ *
+ * The proposal carries the whole row as asked, so approving it writes back any figure somebody
+ * changed meanwhile. The approver is shown each such figure — as it was, as it is, and what
+ * approving makes it — and must tick to say they saw it; the server refuses an approval that
+ * does not confirm the values in force now.
+ */
+function renderDrift(p: ConfigProposal): string {
+  const entries = Object.entries(p.drift ?? {});
+  if (entries.length === 0) return "";
+  const lines = entries.map(([column, d]) =>
+    d.atProposal === null || d.atProposal === undefined
+      ? t("driftLineUnknown", { column, now: renderConfigValue(d.now), proposed: renderConfigValue(d.proposed) })
+      : t("driftLine", {
+          column,
+          atProposal: renderConfigValue(d.atProposal),
+          now: renderConfigValue(d.now),
+          proposed: renderConfigValue(d.proposed),
+        }),
+  );
+  return `<span class="meta warn">${th("driftHeading")}</span>
+    <ul class="drift">${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
+    <label><input type="checkbox" name="confirm-drift-${escapeHtml(p.id)}" /> ${th("driftConfirm")}</label>`;
 }
 
 /**
@@ -201,7 +231,24 @@ async function decideProposal(id: string, decision: "approve" | "reject" | "with
     return;
   }
 
-  const result = await transport.decideProposal(id, decision, { reason });
+  // An approval of a proposal whose row moved since (0250) confirms the values in force it showed.
+  let confirmChangedSince: Record<string, unknown> | undefined;
+  const drift = state.proposals.find((p) => p.id === id)?.drift ?? {};
+  if (decision === "approve" && Object.keys(drift).length > 0) {
+    const box = document.querySelector(`[name="confirm-drift-${CSS.escape(id)}"]`);
+    if (!(box instanceof HTMLInputElement) || !box.checked) {
+      captureFormDraft();
+      say("error", t("sayDrift"));
+      render();
+      return;
+    }
+    confirmChangedSince = Object.fromEntries(Object.entries(drift).map(([column, d]) => [column, d.now]));
+  }
+
+  const result = await transport.decideProposal(id, decision, {
+    reason,
+    ...(confirmChangedSince === undefined ? {} : { confirmChangedSince }),
+  });
   if (result.kind !== "ok") {
     captureFormDraft();
     say(
