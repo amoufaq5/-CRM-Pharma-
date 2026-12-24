@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { buildDisclosure, CSV_HEADER, disclosureCsv, sha256Hex, type DisclosureInput, type SourceLine } from "./disclosure.js";
+import {
+  buildDisclosure,
+  CSV_HEADER,
+  disclosureCountries,
+  disclosureCsv,
+  disclosureXlsx,
+  formulaSafe,
+  parseCsv,
+  sha256Hex,
+  type DisclosureInput,
+  type SourceLine,
+} from "./disclosure.js";
+import { readSheetCells } from "./xlsx-testing.js";
 
 /**
  * The disclosure's rules, without a database (docs/ADR-0021). Every figure is worked by hand in
@@ -226,5 +238,98 @@ describe("disclosureCsv", () => {
 
   it("is deterministic, so a recomputation at approval has the same digest", () => {
     expect(sha256Hex(disclosureCsv(r))).toBe(sha256Hex(csv));
+  });
+});
+
+describe("disclosureXlsx (docs/ADR-0024)", () => {
+  const r = buildDisclosure(
+    base({
+      details: new Map([["hcp:ct_1", { fullName: "=HYPERLINK(1)", city: "Dubai, Marina", country: null, address: 'A "quoted" road', uniqueIdentifier: null }]]),
+      consent: new Map([["ct_1", "granted"]]),
+      lines: [mkt("m1"), mkt("m2", { erpContactId: "ct_2", hcpName: "Dr Omar Haddad", amount: "250.00", converted: "250.00" })],
+    }),
+  );
+  const csv = disclosureCsv(r);
+  const parsed = parseCsv(csv);
+  const cells = readSheetCells(disclosureXlsx(csv, null));
+  const at = (col: number, row: number): string | undefined => cells.get(`${String.fromCharCode(65 + col)}${String(row)}`)?.value;
+
+  it("reads the CSV back exactly, field for field", () => {
+    expect(parsed[0]).toEqual([...CSV_HEADER]);
+    expect(parsed.every((row) => row.length === CSV_HEADER.length)).toBe(true);
+    expect(parsed.map((row) => row.join("\u0000"))).toHaveLength(csv.split("\r\n").length - 1);
+    expect(() => parseCsv('a,"b')).toThrow(/inside a quoted cell/);
+  });
+
+  it("has one bold header row and one row per CSV row, with every cell saying what the CSV says", () => {
+    for (let c = 0; c < CSV_HEADER.length; c += 1) {
+      expect(cells.get(`${String.fromCharCode(65 + c)}1`)).toMatchObject({ type: "s", value: CSV_HEADER[c], style: 1 });
+    }
+    parsed.slice(1).forEach((row, i) => {
+      row.forEach((v, c) => {
+        // An empty CSV field is an absent cell; every other one carries the CSV's text exactly.
+        expect(at(c, i + 2)).toBe(v === "" ? undefined : v);
+      });
+    });
+  });
+
+  it("escapes a formula exactly as the CSV does, and keeps it text", () => {
+    const named = [...cells.values()].find((c) => c.value.startsWith("'=HYPERLINK"));
+    expect(named).toMatchObject({ type: "s", value: "'=HYPERLINK(1)" });
+    expect(formulaSafe("=SUM(A1)")).toBe("'=SUM(A1)");
+    expect(formulaSafe("@cmd")).toBe("'@cmd");
+    expect(formulaSafe("plain")).toBe("plain");
+    // Idempotent on a cell the CSV already escaped, so the two files cannot diverge.
+    expect(formulaSafe(formulaSafe("+1"))).toBe("'+1");
+  });
+
+  it("types amounts as two-decimal numbers, recipient counts as integers and shares as decimals", () => {
+    const rowOf = (pred: (row: string[]) => boolean): number => parsed.findIndex(pred) + 1;
+    const named = rowOf((row) => row[0] === "individual" && row[1] === "HCP");
+    // The six categories and the total are numbers where the CSV has a figure, text where it says N/A.
+    expect(cells.get(`I${String(named)}`)).toMatchObject({ type: "s", value: "N/A" });
+    expect(cells.get(`K${String(named)}`)).toMatchObject({ type: "n", value: "100.00", style: 2 });
+    expect(cells.get(`O${String(named)}`)).toMatchObject({ type: "n", value: "100.00", style: 2 });
+    const count = rowOf((row) => row[0] === "aggregate" && row[1] === "HCP" && row[2] === "number_of_recipients");
+    expect(cells.get(`O${String(count)}`)).toMatchObject({ type: "n", value: "1", style: 3 });
+    const share = rowOf((row) => row[0] === "aggregate" && row[1] === "HCP" && row[2] === "percentage_of_recipients");
+    expect(cells.get(`O${String(share)}`)).toMatchObject({ type: "n", value: "50.00", style: 2 });
+    // The currency and the note stay text.
+    expect(cells.get(`P${String(named)}`)).toMatchObject({ type: "s", value: "AED" });
+  });
+
+  it("puts a draft's warning above the header", () => {
+    const d = readSheetCells(disclosureXlsx(csv, "DRAFT - not approved; do not publish"));
+    expect(d.get("A1")).toMatchObject({ value: "DRAFT - not approved; do not publish", style: 1 });
+    expect(d.get("A2")).toMatchObject({ value: "section", style: 1 });
+  });
+
+  it("is deterministic, and refuses a CSV that is not a disclosure", () => {
+    expect(disclosureXlsx(csv, null).equals(disclosureXlsx(csv, null))).toBe(true);
+    expect(() => disclosureXlsx("a,b\r\n1,2\r\n", null)).toThrow(/disclosure header/);
+  });
+});
+
+describe("disclosureCountries (docs/ADR-0024)", () => {
+  it("lists every country a disclosable line belongs to, and counts what cannot be placed", () => {
+    const r = disclosureCountries(
+      base({
+        lines: [
+          mkt("m1"),
+          mkt("m2", { hcpCountry: "SA" }),
+          // A grant to the hospital: placed by the account's country.
+          mkt("m3", { tovCategory: "donation_grant", paidTo: "hco", hcpCountry: null }),
+          // Filed as "other": compliance has not classified it yet.
+          mkt("m4", { tovCategory: "other" }),
+          // A meal is excluded, not disclosed and not unplaced.
+          exp("e1", { expenseTreatment: "excluded_meal" }),
+        ],
+      }),
+    );
+    expect(r).toEqual({ countries: ["AE", "SA"], unplaced: 1 });
+  });
+
+  it("is empty for a year with nothing to disclose", () => {
+    expect(disclosureCountries(base())).toEqual({ countries: [], unplaced: 0 });
   });
 });

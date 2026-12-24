@@ -250,15 +250,15 @@ should set the secondaries and narrow the primary.
 
 ## Open
 
-- **Recapture the ERP schema baseline** (`packages/acl/schema/baseline.json`) with the agent gate. The
-  gate passes only with `LIVE_ALLOW_BASELINE_DRIFT=1` until it is.
-- **The ACL refuses numeric range and sort on decimals more strictly than the ERP now needs**
-  (ADR-0333 made both numeric); relaxing it is a separate change.
-- **The CRM's fallback pluraliser still produces the old spellings**, which the ERP serves as
-  deprecated aliases (ADR-0546); they work until the ERP retires them.
-- **No native `.xlsx`**: the Excel-compatible CSV is the format offered.
-- **No deadline**: the code wants disclosure within six months of the year's end (Section 2.02);
-  nothing reminds compliance.
+- ~~**Recapture the ERP schema baseline** (`packages/acl/schema/baseline.json`) with the agent gate. The
+  gate passes only with `LIVE_ALLOW_BASELINE_DRIFT=1` until it is.~~ Closed by ADR-0024 §1.
+- ~~**The ACL refuses numeric range and sort on decimals more strictly than the ERP now needs**
+  (ADR-0333 made both numeric); relaxing it is a separate change.~~ Closed by ADR-0024 §3.
+- ~~**The CRM's fallback pluraliser still produces the old spellings**, which the ERP serves as
+  deprecated aliases (ADR-0546); they work until the ERP retires them.~~ Closed by ADR-0024 §2.
+- ~~**No native `.xlsx`**: the Excel-compatible CSV is the format offered.~~ Closed by ADR-0024 §4.
+- ~~**No deadline**: the code wants disclosure within six months of the year's end (Section 2.02);
+  nothing reminds compliance.~~ Closed by ADR-0024 §5.
 - **A consent withdrawn after a final export** does not change that export (it never changes); the
   company must take the published entry down (Section 2.02), and nothing prompts it.
 - **Final exports are erased with the tenant.** Section 2.07 asks a company to keep disclosure records

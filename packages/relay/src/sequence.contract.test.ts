@@ -263,8 +263,8 @@ describe("crm.outbox.seq orders rows enqueued in one transaction", () => {
 
     expect(result).toMatchObject({ claimed: 2, delivered: 2, dead: 0 });
     expect(calls).toEqual([
-      "POST /v1/opportunitys",
-      "POST /v1/opportunitys/crm_seq_live/win",
+      "POST /v1/opportunities",
+      "POST /v1/opportunities/crm_seq_live/win",
     ]);
   });
 

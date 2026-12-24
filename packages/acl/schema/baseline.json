@@ -1,4 +1,176 @@
 {
+  "currencyMinorUnits": {
+    "AED": 2,
+    "AFN": 2,
+    "ALL": 2,
+    "AMD": 2,
+    "ANG": 2,
+    "AOA": 2,
+    "ARS": 2,
+    "AUD": 2,
+    "AWG": 2,
+    "AZN": 2,
+    "BAM": 2,
+    "BBD": 2,
+    "BDT": 2,
+    "BGN": 2,
+    "BHD": 3,
+    "BIF": 0,
+    "BMD": 2,
+    "BND": 2,
+    "BOB": 2,
+    "BOV": 2,
+    "BRL": 2,
+    "BSD": 2,
+    "BTN": 2,
+    "BWP": 2,
+    "BYN": 2,
+    "BZD": 2,
+    "CAD": 2,
+    "CDF": 2,
+    "CHE": 2,
+    "CHF": 2,
+    "CHW": 2,
+    "CLF": 4,
+    "CLP": 0,
+    "CNY": 2,
+    "COP": 2,
+    "COU": 2,
+    "CRC": 2,
+    "CUC": 2,
+    "CUP": 2,
+    "CVE": 2,
+    "CZK": 2,
+    "DJF": 0,
+    "DKK": 2,
+    "DOP": 2,
+    "DZD": 2,
+    "EGP": 2,
+    "ERN": 2,
+    "ETB": 2,
+    "EUR": 2,
+    "FJD": 2,
+    "FKP": 2,
+    "GBP": 2,
+    "GEL": 2,
+    "GHS": 2,
+    "GIP": 2,
+    "GMD": 2,
+    "GNF": 0,
+    "GTQ": 2,
+    "GYD": 2,
+    "HKD": 2,
+    "HNL": 2,
+    "HRK": 2,
+    "HTG": 2,
+    "HUF": 2,
+    "IDR": 2,
+    "ILS": 2,
+    "INR": 2,
+    "IQD": 3,
+    "IRR": 2,
+    "ISK": 0,
+    "JMD": 2,
+    "JOD": 3,
+    "JPY": 0,
+    "KES": 2,
+    "KGS": 2,
+    "KHR": 2,
+    "KMF": 0,
+    "KPW": 2,
+    "KRW": 0,
+    "KWD": 3,
+    "KYD": 2,
+    "KZT": 2,
+    "LAK": 2,
+    "LBP": 2,
+    "LKR": 2,
+    "LRD": 2,
+    "LSL": 2,
+    "LYD": 3,
+    "MAD": 2,
+    "MDL": 2,
+    "MGA": 2,
+    "MKD": 2,
+    "MMK": 2,
+    "MNT": 2,
+    "MOP": 2,
+    "MRU": 2,
+    "MUR": 2,
+    "MVR": 2,
+    "MWK": 2,
+    "MXN": 2,
+    "MXV": 2,
+    "MYR": 2,
+    "MZN": 2,
+    "NAD": 2,
+    "NGN": 2,
+    "NIO": 2,
+    "NOK": 2,
+    "NPR": 2,
+    "NZD": 2,
+    "OMR": 3,
+    "PAB": 2,
+    "PEN": 2,
+    "PGK": 2,
+    "PHP": 2,
+    "PKR": 2,
+    "PLN": 2,
+    "PYG": 0,
+    "QAR": 2,
+    "RON": 2,
+    "RSD": 2,
+    "RUB": 2,
+    "RWF": 0,
+    "SAR": 2,
+    "SBD": 2,
+    "SCR": 2,
+    "SDG": 2,
+    "SEK": 2,
+    "SGD": 2,
+    "SHP": 2,
+    "SLE": 2,
+    "SLL": 2,
+    "SOS": 2,
+    "SRD": 2,
+    "SSP": 2,
+    "STN": 2,
+    "SVC": 2,
+    "SYP": 2,
+    "SZL": 2,
+    "THB": 2,
+    "TJS": 2,
+    "TMT": 2,
+    "TND": 3,
+    "TOP": 2,
+    "TRY": 2,
+    "TTD": 2,
+    "TWD": 2,
+    "TZS": 2,
+    "UAH": 2,
+    "UGX": 0,
+    "USD": 2,
+    "USN": 2,
+    "UYI": 0,
+    "UYU": 2,
+    "UYW": 4,
+    "UZS": 2,
+    "VED": 2,
+    "VES": 2,
+    "VND": 0,
+    "VUV": 0,
+    "WST": 2,
+    "XAF": 0,
+    "XCD": 2,
+    "XCG": 2,
+    "XOF": 0,
+    "XPF": 0,
+    "YER": 2,
+    "ZAR": 2,
+    "ZMW": 2,
+    "ZWG": 2,
+    "ZWL": 2
+  },
   "entities": [
     {
       "access": {
@@ -27,6 +199,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -43,6 +216,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "ifrs": "Ifrs",
+            "local_gaap": "Local Gaap",
+            "management": "Management",
+            "tax": "Tax",
+            "us_gaap": "Us Gaap"
+          },
           "enumValues": [
             "ifrs",
             "us_gaap",
@@ -90,6 +270,7 @@
         "name"
       ],
       "module": "Accounting & GL",
+      "moduleLabel": "Accounting & GL",
       "name": "AccountingBook",
       "operationIds": {
         "create": "accountingBook.create",
@@ -113,7 +294,9 @@
       "access": {
         "create": [
           "erp_admin",
-          "erp_accountant"
+          "erp_accountant",
+          "sales_manager",
+          "sales_rep"
         ],
         "delete": [
           "erp_admin"
@@ -121,19 +304,26 @@
         "list": [
           "erp_admin",
           "erp_accountant",
-          "erp_viewer"
+          "erp_viewer",
+          "sales_manager",
+          "sales_rep"
         ],
         "read": [
           "erp_admin",
           "erp_accountant",
-          "erp_viewer"
+          "erp_viewer",
+          "sales_manager",
+          "sales_rep"
         ],
         "update": [
           "erp_admin",
-          "erp_accountant"
+          "erp_accountant",
+          "sales_manager",
+          "sales_rep"
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -149,6 +339,12 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "churned": "Churned",
+            "prospect": "Prospect",
+            "suspended": "Suspended"
+          },
           "enumValues": [
             "prospect",
             "active",
@@ -184,6 +380,110 @@
           "label": "Country",
           "name": "country",
           "required": false
+        },
+        {
+          "input": "text",
+          "label": "Vat Number",
+          "name": "vat_number",
+          "required": false
+        },
+        {
+          "enumLabels": {
+            "700": "700",
+            "CRN": "CRN",
+            "GCC": "GCC",
+            "IQA": "IQA",
+            "MLS": "MLS",
+            "MOM": "MOM",
+            "NAT": "NAT",
+            "OTH": "OTH",
+            "PAS": "PAS",
+            "SAG": "SAG",
+            "TL": "TL"
+          },
+          "enumValues": [
+            "CRN",
+            "MOM",
+            "MLS",
+            "700",
+            "SAG",
+            "NAT",
+            "GCC",
+            "IQA",
+            "PAS",
+            "OTH",
+            "TL"
+          ],
+          "input": "select",
+          "label": "Registration Scheme",
+          "name": "registration_scheme",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Registration Id",
+          "name": "registration_id",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Street",
+          "name": "street",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Building Number",
+          "name": "building_number",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "District",
+          "name": "district",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "City",
+          "name": "city",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Postal Code",
+          "name": "postal_code",
+          "required": false
+        },
+        {
+          "enumLabels": {
+            "AJM": "AJM",
+            "AUH": "AUH",
+            "DXB": "DXB",
+            "FUJ": "FUJ",
+            "RAK": "RAK",
+            "SHJ": "SHJ",
+            "UAQ": "UAQ"
+          },
+          "enumValues": [
+            "AUH",
+            "DXB",
+            "SHJ",
+            "AJM",
+            "UAQ",
+            "RAK",
+            "FUJ"
+          ],
+          "input": "select",
+          "label": "Emirate",
+          "name": "emirate",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Governorate",
+          "name": "governorate",
+          "required": false
         }
       ],
       "filterableFields": [
@@ -202,6 +502,7 @@
         "country"
       ],
       "module": "Sales & CRM",
+      "moduleLabel": "Sales & CRM",
       "name": "Account",
       "operationIds": {
         "create": "account.create",
@@ -226,6 +527,243 @@
       ],
       "stateField": null,
       "transitions": []
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
+          "sales_manager",
+          "sales_rep"
+        ],
+        "delete": [
+          "erp_admin",
+          "sales_manager",
+          "sales_rep"
+        ],
+        "list": [
+          "erp_admin",
+          "erp_viewer",
+          "sales_manager",
+          "sales_rep",
+          "erp_accountant"
+        ],
+        "read": [
+          "erp_admin",
+          "erp_viewer",
+          "sales_manager",
+          "sales_rep",
+          "erp_accountant"
+        ],
+        "update": [
+          "erp_admin",
+          "sales_manager",
+          "sales_rep"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "call": "Call",
+            "email": "Email",
+            "meeting": "Meeting",
+            "note": "Note",
+            "task": "Task"
+          },
+          "enumValues": [
+            "call",
+            "meeting",
+            "email",
+            "task",
+            "note"
+          ],
+          "input": "select",
+          "label": "Kind",
+          "name": "kind",
+          "required": true
+        },
+        {
+          "input": "text",
+          "label": "Subject",
+          "name": "subject",
+          "required": true
+        },
+        {
+          "input": "textarea",
+          "label": "Notes",
+          "name": "notes",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "cancelled": "Cancelled",
+            "done": "Done",
+            "open": "Open"
+          },
+          "enumValues": [
+            "open",
+            "done",
+            "cancelled"
+          ],
+          "input": "select",
+          "label": "State",
+          "name": "state",
+          "readOnly": true,
+          "required": true
+        },
+        {
+          "input": "datetime",
+          "label": "Due At",
+          "name": "due_at",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Outcome",
+          "name": "outcome",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Owner User Id",
+          "name": "owner_user_id",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Lead Id",
+          "name": "lead_id",
+          "referenceTarget": "Lead",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Opportunity Id",
+          "name": "opportunity_id",
+          "referenceTarget": "Opportunity",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Account Id",
+          "name": "account_id",
+          "referenceTarget": "Account",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Contact Id",
+          "name": "contact_id",
+          "referenceTarget": "Contact",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Quote Id",
+          "name": "quote_id",
+          "referenceTarget": "Quote",
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "subject",
+        "kind",
+        "state",
+        "due_at",
+        "owner_user_id",
+        "opportunity_id",
+        "account_id",
+        "lead_id",
+        "contact_id",
+        "quote_id"
+      ],
+      "label": "Activities",
+      "legacySlug": "activitys",
+      "listColumns": [
+        "subject",
+        "kind",
+        "state",
+        "due_at",
+        "owner_user_id",
+        "opportunity_id",
+        "account_id"
+      ],
+      "module": "Sales & CRM",
+      "moduleLabel": "Sales & CRM",
+      "name": "Activity",
+      "operationIds": {
+        "create": "activity.create",
+        "delete": "activity.delete",
+        "list": "activity.list",
+        "read": "activity.read",
+        "update": "activity.update"
+      },
+      "searchableFields": [
+        "subject"
+      ],
+      "singular": "Activity",
+      "slug": "activities",
+      "sortableFields": [
+        "subject",
+        "kind",
+        "state",
+        "due_at",
+        "owner_user_id",
+        "opportunity_id",
+        "account_id"
+      ],
+      "stateField": "state",
+      "transitions": [
+        {
+          "from": [
+            "open"
+          ],
+          "label": "Complete",
+          "name": "complete",
+          "operationId": "activity.complete",
+          "roles": [
+            "erp_admin",
+            "sales_manager",
+            "sales_rep"
+          ],
+          "stateField": "state",
+          "to": "done"
+        },
+        {
+          "from": [
+            "open"
+          ],
+          "label": "Cancel",
+          "name": "cancel",
+          "operationId": "activity.cancel",
+          "roles": [
+            "erp_admin",
+            "sales_manager",
+            "sales_rep"
+          ],
+          "stateField": "state",
+          "to": "cancelled"
+        },
+        {
+          "from": [
+            "done",
+            "cancelled"
+          ],
+          "label": "Reopen",
+          "name": "reopen",
+          "operationId": "activity.reopen",
+          "roles": [
+            "erp_admin",
+            "sales_manager",
+            "sales_rep"
+          ],
+          "stateField": "state",
+          "to": "open"
+        }
+      ]
     },
     {
       "access": {
@@ -256,6 +794,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -302,6 +841,7 @@
         "ledger_account_id"
       ],
       "module": "Finance",
+      "moduleLabel": "Finance",
       "name": "BankAccount",
       "operationIds": {
         "create": "bankAccount.create",
@@ -350,6 +890,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -379,8 +920,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Amount",
@@ -431,6 +973,7 @@
         "reference"
       ],
       "module": "Finance",
+      "moduleLabel": "Finance",
       "name": "BankStatementLine",
       "operationIds": {
         "create": "bankStatementLine.create",
@@ -486,6 +1029,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -530,8 +1074,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -569,6 +1114,7 @@
         "purchase_order_line_id"
       ],
       "module": "Finance",
+      "moduleLabel": "Finance",
       "name": "BillLine",
       "operationIds": {
         "create": "billLine.create",
@@ -590,114 +1136,6 @@
       "access": {
         "create": [
           "erp_admin",
-          "production_manager"
-        ],
-        "delete": [
-          "erp_admin"
-        ],
-        "list": [
-          "erp_admin",
-          "erp_viewer",
-          "production_manager",
-          "inventory_manager"
-        ],
-        "read": [
-          "erp_admin",
-          "erp_viewer",
-          "production_manager",
-          "inventory_manager"
-        ],
-        "update": [
-          "erp_admin",
-          "production_manager"
-        ]
-      },
-      "associations": [],
-      "fields": [
-        {
-          "input": "text",
-          "label": "Bom Code",
-          "name": "bom_code",
-          "required": true,
-          "unique": true
-        },
-        {
-          "input": "reference",
-          "label": "Item Id",
-          "name": "item_id",
-          "referenceTarget": "Item",
-          "required": true
-        },
-        {
-          "defaulted": true,
-          "input": "text",
-          "label": "Version",
-          "name": "version",
-          "required": true
-        },
-        {
-          "decimal": {
-            "precision": 16,
-            "scale": 3
-          },
-          "defaulted": true,
-          "input": "number",
-          "label": "Output Quantity",
-          "name": "output_quantity",
-          "required": true
-        },
-        {
-          "defaulted": true,
-          "enumValues": [
-            "draft",
-            "active",
-            "archived"
-          ],
-          "input": "select",
-          "label": "Status",
-          "name": "status",
-          "required": true
-        },
-        {
-          "input": "textarea",
-          "label": "Notes",
-          "name": "notes",
-          "required": false
-        }
-      ],
-      "filterableFields": [
-        "item_id"
-      ],
-      "label": "Bill Of Materialss",
-      "listColumns": [
-        "bom_code",
-        "item_id",
-        "status"
-      ],
-      "module": "Manufacturing",
-      "name": "BillOfMaterials",
-      "operationIds": {
-        "create": "billOfMaterials.create",
-        "delete": "billOfMaterials.delete",
-        "list": "billOfMaterials.list",
-        "read": "billOfMaterials.read",
-        "update": "billOfMaterials.update"
-      },
-      "searchableFields": [
-        "bom_code",
-        "version",
-        "notes"
-      ],
-      "singular": "Bill Of Materials",
-      "slug": "bill-of-materialss",
-      "sortableFields": [],
-      "stateField": null,
-      "transitions": []
-    },
-    {
-      "access": {
-        "create": [
-          "erp_admin",
           "ap_clerk"
         ],
         "delete": [
@@ -723,6 +1161,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -761,6 +1200,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "approved": "Approved",
+            "draft": "Draft",
+            "overdue": "Overdue",
+            "paid": "Paid",
+            "void": "Void"
+          },
           "enumValues": [
             "draft",
             "approved",
@@ -776,8 +1222,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -787,8 +1234,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -798,8 +1246,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -816,8 +1265,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Withholding Total",
@@ -863,6 +1313,7 @@
         "total"
       ],
       "module": "Finance",
+      "moduleLabel": "Finance",
       "name": "Bill",
       "operationIds": {
         "create": "bill.create",
@@ -974,6 +1425,123 @@
         ]
       },
       "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "text",
+          "label": "Bom Code",
+          "name": "bom_code",
+          "required": true,
+          "unique": true
+        },
+        {
+          "input": "reference",
+          "label": "Item Id",
+          "name": "item_id",
+          "referenceTarget": "Item",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "text",
+          "label": "Version",
+          "name": "version",
+          "required": true
+        },
+        {
+          "decimal": {
+            "precision": 16,
+            "scale": 3
+          },
+          "defaulted": true,
+          "input": "number",
+          "label": "Output Quantity",
+          "name": "output_quantity",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "archived": "Archived",
+            "draft": "Draft"
+          },
+          "enumValues": [
+            "draft",
+            "active",
+            "archived"
+          ],
+          "input": "select",
+          "label": "Status",
+          "name": "status",
+          "required": true
+        },
+        {
+          "input": "textarea",
+          "label": "Notes",
+          "name": "notes",
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "item_id"
+      ],
+      "label": "Bills Of Materials",
+      "legacySlug": "bill-of-materialss",
+      "listColumns": [
+        "bom_code",
+        "item_id",
+        "status"
+      ],
+      "module": "Manufacturing",
+      "moduleLabel": "Manufacturing",
+      "name": "BillOfMaterials",
+      "operationIds": {
+        "create": "billOfMaterials.create",
+        "delete": "billOfMaterials.delete",
+        "list": "billOfMaterials.list",
+        "read": "billOfMaterials.read",
+        "update": "billOfMaterials.update"
+      },
+      "searchableFields": [
+        "bom_code",
+        "version",
+        "notes"
+      ],
+      "singular": "Bill Of Materials",
+      "slug": "bills-of-materials",
+      "sortableFields": [],
+      "stateField": null,
+      "transitions": []
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
+          "production_manager"
+        ],
+        "delete": [
+          "erp_admin"
+        ],
+        "list": [
+          "erp_admin",
+          "erp_viewer",
+          "production_manager",
+          "inventory_manager"
+        ],
+        "read": [
+          "erp_admin",
+          "erp_viewer",
+          "production_manager",
+          "inventory_manager"
+        ],
+        "update": [
+          "erp_admin",
+          "production_manager"
+        ]
+      },
+      "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -1022,6 +1590,7 @@
         "component_item_id"
       ],
       "module": "Manufacturing",
+      "moduleLabel": "Manufacturing",
       "name": "BomLine",
       "operationIds": {
         "create": "bomLine.create",
@@ -1041,7 +1610,268 @@
       "access": {
         "create": [
           "erp_admin",
-          "erp_accountant"
+          "hr_manager",
+          "recruiter"
+        ],
+        "delete": [
+          "erp_admin",
+          "hr_manager"
+        ],
+        "list": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ],
+        "read": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ],
+        "update": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "classification": "pii",
+          "input": "text",
+          "label": "Given Name",
+          "name": "given_name",
+          "required": true
+        },
+        {
+          "classification": "pii",
+          "input": "text",
+          "label": "Family Name",
+          "name": "family_name",
+          "required": true
+        },
+        {
+          "classification": "pii",
+          "input": "email",
+          "label": "Email",
+          "name": "email",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "text",
+          "label": "Phone",
+          "name": "phone",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "text",
+          "label": "Location",
+          "name": "location",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Headline",
+          "name": "headline",
+          "required": false
+        },
+        {
+          "decimal": {
+            "precision": 4,
+            "scale": 1
+          },
+          "input": "number",
+          "label": "Years Experience",
+          "name": "years_experience",
+          "required": false
+        },
+        {
+          "input": "textarea",
+          "label": "Skills",
+          "name": "skills",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "textarea",
+          "label": "Cv Text",
+          "name": "cv_text",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "file",
+          "label": "Cv File",
+          "name": "cv_file",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "anonymised": "Anonymised",
+            "hired": "Hired",
+            "pooled": "Pooled"
+          },
+          "enumValues": [
+            "active",
+            "pooled",
+            "hired",
+            "anonymised"
+          ],
+          "input": "select",
+          "label": "Pool Status",
+          "name": "pool_status",
+          "readOnly": true,
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Pool Consent",
+          "name": "pool_consent",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Pool Consent Expires On",
+          "name": "pool_consent_expires_on",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Pooled At",
+          "name": "pooled_at",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Anonymised At",
+          "name": "anonymised_at",
+          "readOnly": true,
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "given_name",
+        "family_name",
+        "headline",
+        "skills",
+        "pool_status",
+        "pool_consent_expires_on"
+      ],
+      "label": "Candidates",
+      "listColumns": [
+        "given_name",
+        "family_name",
+        "headline",
+        "skills",
+        "pool_status",
+        "pool_consent_expires_on"
+      ],
+      "module": "recruiting",
+      "moduleLabel": "Recruiting",
+      "name": "Candidate",
+      "operationIds": {
+        "create": "candidate.create",
+        "delete": "candidate.delete",
+        "list": "candidate.list",
+        "read": "candidate.read",
+        "update": "candidate.update"
+      },
+      "searchableFields": [
+        "given_name",
+        "family_name",
+        "headline",
+        "skills"
+      ],
+      "singular": "Candidate",
+      "slug": "candidates",
+      "sortableFields": [
+        "given_name",
+        "family_name",
+        "headline",
+        "skills",
+        "pool_status",
+        "pool_consent_expires_on"
+      ],
+      "stateField": "pool_status",
+      "transitions": [
+        {
+          "from": [
+            "active"
+          ],
+          "label": "Add To Pool",
+          "name": "add_to_pool",
+          "operationId": "candidate.add_to_pool",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "pool_status",
+          "to": "pooled"
+        },
+        {
+          "from": [
+            "pooled"
+          ],
+          "label": "Remove From Pool",
+          "name": "remove_from_pool",
+          "operationId": "candidate.remove_from_pool",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "pool_status",
+          "to": "active"
+        },
+        {
+          "from": [
+            "active",
+            "pooled"
+          ],
+          "label": "Mark Hired",
+          "name": "mark_hired",
+          "operationId": "candidate.mark_hired",
+          "roles": [
+            "erp_admin",
+            "hr_manager"
+          ],
+          "stateField": "pool_status",
+          "to": "hired"
+        },
+        {
+          "from": [
+            "active",
+            "pooled",
+            "hired"
+          ],
+          "label": "Anonymise",
+          "name": "anonymise",
+          "operationId": "candidate.anonymise",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "pool_status",
+          "to": "anonymised"
+        }
+      ]
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
+          "erp_accountant",
+          "sales_manager",
+          "sales_rep"
         ],
         "delete": [
           "erp_admin"
@@ -1049,19 +1879,26 @@
         "list": [
           "erp_admin",
           "erp_accountant",
-          "erp_viewer"
+          "erp_viewer",
+          "sales_manager",
+          "sales_rep"
         ],
         "read": [
           "erp_admin",
           "erp_accountant",
-          "erp_viewer"
+          "erp_viewer",
+          "sales_manager",
+          "sales_rep"
         ],
         "update": [
           "erp_admin",
-          "erp_accountant"
+          "erp_accountant",
+          "sales_manager",
+          "sales_rep"
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -1122,6 +1959,7 @@
         "email"
       ],
       "module": "Sales & CRM",
+      "moduleLabel": "Sales & CRM",
       "name": "Contact",
       "operationIds": {
         "create": "contact.create",
@@ -1170,6 +2008,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -1200,6 +2039,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "geographic": "Geographic",
+            "operating": "Operating",
+            "other": "Other",
+            "product": "Product",
+            "service": "Service"
+          },
           "enumValues": [
             "operating",
             "geographic",
@@ -1232,6 +2078,7 @@
         "manager_id"
       ],
       "module": "Accounting & GL",
+      "moduleLabel": "Accounting & GL",
       "name": "CostCenter",
       "operationIds": {
         "create": "costCenter.create",
@@ -1277,6 +2124,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -1313,12 +2161,14 @@
         }
       ],
       "filterableFields": [],
-      "label": "Currencys",
+      "label": "Currencies",
+      "legacySlug": "currencys",
       "listColumns": [
         "code",
         "name"
       ],
       "module": "Accounting & GL",
+      "moduleLabel": "Accounting & GL",
       "name": "Currency",
       "operationIds": {
         "create": "currency.create",
@@ -1333,7 +2183,7 @@
         "symbol"
       ],
       "singular": "Currency",
-      "slug": "currencys",
+      "slug": "currencies",
       "sortableFields": [],
       "stateField": null,
       "transitions": []
@@ -1363,6 +2213,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -1399,6 +2250,10 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "inactive": "Inactive"
+          },
           "enumValues": [
             "active",
             "inactive"
@@ -1425,6 +2280,7 @@
         "status"
       ],
       "module": "Human Resources",
+      "moduleLabel": "Human Resources",
       "name": "Department",
       "operationIds": {
         "create": "department.create",
@@ -1474,6 +2330,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -1560,6 +2417,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "contractor": "Contractor",
+            "full_time": "Full Time",
+            "intern": "Intern",
+            "part_time": "Part Time",
+            "temporary": "Temporary"
+          },
           "enumValues": [
             "full_time",
             "part_time",
@@ -1574,6 +2438,12 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "on_leave": "On Leave",
+            "suspended": "Suspended",
+            "terminated": "Terminated"
+          },
           "enumValues": [
             "active",
             "on_leave",
@@ -1588,8 +2458,9 @@
         {
           "classification": "commercial_sensitive",
           "decimal": {
-            "precision": 14,
-            "scale": 2
+            "money": "transaction",
+            "precision": 15,
+            "scale": 3
           },
           "input": "number",
           "label": "Annual Salary",
@@ -1624,6 +2495,7 @@
         "status"
       ],
       "module": "Human Resources",
+      "moduleLabel": "Human Resources",
       "name": "Employee",
       "operationIds": {
         "create": "employee.create",
@@ -1678,6 +2550,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -1695,6 +2568,12 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "average": "Average",
+            "closing": "Closing",
+            "historical": "Historical",
+            "spot": "Spot"
+          },
           "enumValues": [
             "spot",
             "average",
@@ -1724,16 +2603,30 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "central_bank": "Central Bank",
+            "ecb": "Ecb",
+            "manual": "Manual",
+            "peg": "Peg",
+            "provider": "Provider"
+          },
           "enumValues": [
             "manual",
             "ecb",
             "central_bank",
-            "provider"
+            "provider",
+            "peg"
           ],
           "input": "select",
           "label": "Source",
           "name": "source",
           "required": true
+        },
+        {
+          "input": "text",
+          "label": "Basis",
+          "name": "basis",
+          "required": false
         }
       ],
       "filterableFields": [
@@ -1747,6 +2640,7 @@
         "rate_date"
       ],
       "module": "Accounting & GL",
+      "moduleLabel": "Accounting & GL",
       "name": "ExchangeRate",
       "operationIds": {
         "create": "exchangeRate.create",
@@ -1755,7 +2649,9 @@
         "read": "exchangeRate.read",
         "update": "exchangeRate.update"
       },
-      "searchableFields": [],
+      "searchableFields": [
+        "basis"
+      ],
       "singular": "Exchange Rate",
       "slug": "exchange-rates",
       "sortableFields": [],
@@ -1793,6 +2689,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -1812,6 +2709,15 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "lodging": "Lodging",
+            "meals": "Meals",
+            "other": "Other",
+            "software": "Software",
+            "supplies": "Supplies",
+            "training": "Training",
+            "travel": "Travel"
+          },
           "enumValues": [
             "travel",
             "meals",
@@ -1828,8 +2734,9 @@
         },
         {
           "decimal": {
-            "precision": 14,
-            "scale": 2
+            "money": "transaction",
+            "precision": 15,
+            "scale": 3
           },
           "input": "number",
           "label": "Amount",
@@ -1845,6 +2752,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "approved": "Approved",
+            "draft": "Draft",
+            "reimbursed": "Reimbursed",
+            "rejected": "Rejected",
+            "submitted": "Submitted"
+          },
           "enumValues": [
             "draft",
             "submitted",
@@ -1871,7 +2785,7 @@
           "required": false
         },
         {
-          "input": "text",
+          "input": "file",
           "label": "Receipt",
           "name": "receipt",
           "required": false
@@ -1895,6 +2809,7 @@
         "incurred_on"
       ],
       "module": "Finance",
+      "moduleLabel": "Finance",
       "name": "Expense",
       "operationIds": {
         "create": "expense.create",
@@ -2008,6 +2923,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -2042,6 +2958,12 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "closed": "Closed",
+            "closing": "Closing",
+            "locked": "Locked",
+            "open": "Open"
+          },
           "enumValues": [
             "open",
             "closing",
@@ -2083,6 +3005,7 @@
         "status"
       ],
       "module": "Accounting & GL",
+      "moduleLabel": "Accounting & GL",
       "name": "FiscalPeriod",
       "operationIds": {
         "create": "fiscalPeriod.create",
@@ -2185,6 +3108,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -2213,6 +3137,11 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "closed": "Closed",
+            "open": "Open",
+            "permanently_closed": "Permanently Closed"
+          },
           "enumValues": [
             "open",
             "closed",
@@ -2234,6 +3163,7 @@
         "status"
       ],
       "module": "Accounting & GL",
+      "moduleLabel": "Accounting & GL",
       "name": "FiscalYear",
       "operationIds": {
         "create": "fiscalYear.create",
@@ -2279,6 +3209,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -2295,6 +3226,15 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "building": "Building",
+            "equipment": "Equipment",
+            "furniture": "Furniture",
+            "it_hardware": "It Hardware",
+            "other": "Other",
+            "software": "Software",
+            "vehicle": "Vehicle"
+          },
           "enumValues": [
             "equipment",
             "vehicle",
@@ -2325,8 +3265,9 @@
         {
           "classification": "commercial_sensitive",
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "functional",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Acquisition Cost",
@@ -2335,6 +3276,12 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "declining_balance": "Declining Balance",
+            "none": "None",
+            "straight_line": "Straight Line",
+            "units_of_production": "Units Of Production"
+          },
           "enumValues": [
             "straight_line",
             "declining_balance",
@@ -2355,8 +3302,9 @@
         {
           "classification": "commercial_sensitive",
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "functional",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Salvage Value",
@@ -2365,6 +3313,12 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "disposed": "Disposed",
+            "in_service": "In Service",
+            "retired": "Retired",
+            "under_maintenance": "Under Maintenance"
+          },
           "enumValues": [
             "in_service",
             "under_maintenance",
@@ -2390,6 +3344,7 @@
         "state"
       ],
       "module": "Assets & Maintenance",
+      "moduleLabel": "Assets & Maintenance",
       "name": "FixedAsset",
       "operationIds": {
         "create": "fixedAsset.create",
@@ -2499,6 +3454,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -2537,6 +3493,11 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "cancelled": "Cancelled",
+            "draft": "Draft",
+            "posted": "Posted"
+          },
           "enumValues": [
             "draft",
             "posted",
@@ -2570,6 +3531,7 @@
         "status"
       ],
       "module": "Procurement",
+      "moduleLabel": "Procurement",
       "name": "GoodsReceipt",
       "operationIds": {
         "create": "goodsReceipt.create",
@@ -2589,6 +3551,157 @@
         "warehouse_id",
         "received_date",
         "status"
+      ],
+      "stateField": null,
+      "transitions": []
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ],
+        "delete": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ],
+        "list": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ],
+        "read": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ],
+        "update": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "reference",
+          "label": "Application Id",
+          "name": "application_id",
+          "referenceTarget": "JobApplication",
+          "required": true
+        },
+        {
+          "input": "datetime",
+          "label": "Interview At",
+          "name": "interview_at",
+          "required": true
+        },
+        {
+          "input": "reference",
+          "label": "Interviewer Id",
+          "name": "interviewer_id",
+          "referenceTarget": "Employee",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "in_person": "In Person",
+            "phone_call": "Phone Call",
+            "video": "Video"
+          },
+          "enumValues": [
+            "in_person",
+            "video",
+            "phone_call"
+          ],
+          "input": "select",
+          "label": "Interview Mode",
+          "name": "interview_mode",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "cancelled": "Cancelled",
+            "completed": "Completed",
+            "missed": "Missed",
+            "scheduled": "Scheduled"
+          },
+          "enumValues": [
+            "scheduled",
+            "completed",
+            "cancelled",
+            "missed"
+          ],
+          "input": "select",
+          "label": "Interview Status",
+          "name": "interview_status",
+          "required": true
+        },
+        {
+          "input": "text",
+          "label": "Location",
+          "name": "location",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Meeting Link",
+          "name": "meeting_link",
+          "required": false
+        },
+        {
+          "input": "number",
+          "label": "Rating",
+          "name": "rating",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "textarea",
+          "label": "Notes",
+          "name": "notes",
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "application_id",
+        "interview_at",
+        "interviewer_id",
+        "interview_mode",
+        "interview_status"
+      ],
+      "label": "Interviews",
+      "listColumns": [
+        "application_id",
+        "interview_at",
+        "interviewer_id",
+        "interview_mode",
+        "interview_status"
+      ],
+      "module": "recruiting",
+      "moduleLabel": "Recruiting",
+      "name": "Interview",
+      "operationIds": {
+        "create": "interview.create",
+        "delete": "interview.delete",
+        "list": "interview.list",
+        "read": "interview.read",
+        "update": "interview.update"
+      },
+      "searchableFields": [],
+      "singular": "Interview",
+      "slug": "interviews",
+      "sortableFields": [
+        "application_id",
+        "interview_at",
+        "interviewer_id",
+        "interview_mode",
+        "interview_status"
       ],
       "stateField": null,
       "transitions": []
@@ -2619,6 +3732,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -2678,9 +3792,56 @@
           "required": false
         },
         {
+          "enumLabels": {
+            "goods": "Goods",
+            "services": "Services"
+          },
+          "enumValues": [
+            "goods",
+            "services"
+          ],
+          "input": "select",
+          "label": "Item Type",
+          "name": "item_type",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Classification Code",
+          "name": "classification_code",
+          "required": false
+        },
+        {
+          "enumLabels": {
+            "EGS": "EGS",
+            "GS1": "GS1"
+          },
+          "enumValues": [
+            "GS1",
+            "EGS"
+          ],
+          "input": "select",
+          "label": "Item Code Type",
+          "name": "item_code_type",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Item Code",
+          "name": "item_code",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Unit Type",
+          "name": "unit_type",
+          "required": false
+        },
+        {
           "decimal": {
-            "precision": 14,
-            "scale": 2
+            "money": "transaction",
+            "precision": 15,
+            "scale": 3
           },
           "input": "number",
           "label": "Line Total",
@@ -2696,9 +3857,12 @@
       "listColumns": [
         "invoice_id",
         "tax_code_id",
+        "classification_code",
+        "item_code",
         "line_total"
       ],
       "module": "Finance",
+      "moduleLabel": "Finance",
       "name": "InvoiceLine",
       "operationIds": {
         "create": "invoiceLine.create",
@@ -2708,7 +3872,10 @@
         "update": "invoiceLine.update"
       },
       "searchableFields": [
-        "description"
+        "description",
+        "classification_code",
+        "item_code",
+        "unit_type"
       ],
       "singular": "Invoice Line",
       "slug": "invoice-lines",
@@ -2741,6 +3908,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -2760,6 +3928,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "draft": "Draft",
+            "overdue": "Overdue",
+            "paid": "Paid",
+            "sent": "Sent",
+            "void": "Void"
+          },
           "enumValues": [
             "draft",
             "sent",
@@ -2775,9 +3950,15 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "credit_note": "Credit Note",
+            "debit_note": "Debit Note",
+            "invoice": "Invoice"
+          },
           "enumValues": [
             "invoice",
-            "credit_note"
+            "credit_note",
+            "debit_note"
           ],
           "input": "select",
           "label": "Document Type",
@@ -2788,6 +3969,20 @@
           "input": "reference",
           "label": "Credit Note Of",
           "name": "credit_note_of",
+          "referenceTarget": "Invoice",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Debit Note Of",
+          "name": "debit_note_of",
+          "referenceTarget": "Invoice",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Preceding Invoice Id",
+          "name": "preceding_invoice_id",
           "referenceTarget": "Invoice",
           "required": false
         },
@@ -2811,8 +4006,9 @@
         },
         {
           "decimal": {
-            "precision": 14,
-            "scale": 2
+            "money": "transaction",
+            "precision": 15,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -2822,8 +4018,9 @@
         },
         {
           "decimal": {
-            "precision": 14,
-            "scale": 2
+            "money": "transaction",
+            "precision": 15,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -2833,8 +4030,9 @@
         },
         {
           "decimal": {
-            "precision": 14,
-            "scale": 2
+            "money": "transaction",
+            "precision": 15,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -2844,8 +4042,9 @@
         },
         {
           "decimal": {
-            "precision": 14,
-            "scale": 2
+            "money": "transaction",
+            "precision": 15,
+            "scale": 3
           },
           "input": "number",
           "label": "Withholding Total",
@@ -2880,8 +4079,9 @@
         },
         {
           "decimal": {
-            "precision": 14,
-            "scale": 2
+            "money": "transaction",
+            "precision": 15,
+            "scale": 3
           },
           "input": "number",
           "label": "Credit Amount",
@@ -2902,7 +4102,9 @@
         "total",
         "currency",
         "due_date",
-        "credit_note_of"
+        "credit_note_of",
+        "debit_note_of",
+        "preceding_invoice_id"
       ],
       "label": "Invoices",
       "listColumns": [
@@ -2914,6 +4116,7 @@
         "due_date"
       ],
       "module": "Finance",
+      "moduleLabel": "Finance",
       "name": "Invoice",
       "operationIds": {
         "create": "invoice.create",
@@ -3027,6 +4230,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -3049,6 +4253,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "consumable": "Consumable",
+            "finished_good": "Finished Good",
+            "kit": "Kit",
+            "raw_material": "Raw Material",
+            "service": "Service",
+            "stock": "Stock"
+          },
           "enumValues": [
             "stock",
             "service",
@@ -3064,6 +4276,18 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "box": "Box",
+            "cm": "Cm",
+            "each": "Each",
+            "g": "G",
+            "hour": "Hour",
+            "kg": "Kg",
+            "l": "L",
+            "m": "M",
+            "ml": "Ml",
+            "pallet": "Pallet"
+          },
           "enumValues": [
             "each",
             "kg",
@@ -3095,6 +4319,11 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "lot": "Lot",
+            "none": "None",
+            "serial": "Serial"
+          },
           "enumValues": [
             "none",
             "lot",
@@ -3125,8 +4354,9 @@
         },
         {
           "decimal": {
-            "precision": 14,
-            "scale": 2
+            "money": "transaction",
+            "precision": 15,
+            "scale": 3
           },
           "input": "number",
           "label": "List Price",
@@ -3172,6 +4402,11 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "discontinued": "Discontinued",
+            "draft": "Draft"
+          },
           "enumValues": [
             "draft",
             "active",
@@ -3201,6 +4436,7 @@
         "status"
       ],
       "module": "Supply Chain & Inventory",
+      "moduleLabel": "Supply Chain & Inventory",
       "name": "Item",
       "operationIds": {
         "create": "item.create",
@@ -3231,6 +4467,697 @@
       "access": {
         "create": [
           "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ],
+        "delete": [
+          "erp_admin",
+          "hr_manager"
+        ],
+        "list": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ],
+        "read": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ],
+        "update": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "reference",
+          "label": "Opening Id",
+          "name": "opening_id",
+          "referenceTarget": "JobOpening",
+          "required": true
+        },
+        {
+          "input": "reference",
+          "label": "Candidate Id",
+          "name": "candidate_id",
+          "referenceTarget": "Candidate",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "hired": "Hired",
+            "interview": "Interview",
+            "new": "New",
+            "offer": "Offer",
+            "rejected": "Rejected",
+            "screening": "Screening",
+            "shortlisted": "Shortlisted",
+            "talent_pool": "Talent Pool"
+          },
+          "enumValues": [
+            "new",
+            "screening",
+            "shortlisted",
+            "interview",
+            "offer",
+            "hired",
+            "rejected",
+            "talent_pool"
+          ],
+          "input": "select",
+          "label": "Stage",
+          "name": "stage",
+          "readOnly": true,
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "agency": "Agency",
+            "careers_page": "Careers Page",
+            "manual": "Manual",
+            "referral": "Referral",
+            "talent_pool": "Talent Pool"
+          },
+          "enumValues": [
+            "careers_page",
+            "referral",
+            "agency",
+            "manual",
+            "talent_pool"
+          ],
+          "input": "select",
+          "label": "Source",
+          "name": "source",
+          "required": true
+        },
+        {
+          "decimal": {
+            "precision": 4,
+            "scale": 1
+          },
+          "input": "number",
+          "label": "Years Experience",
+          "name": "years_experience",
+          "required": false
+        },
+        {
+          "input": "textarea",
+          "label": "Skills",
+          "name": "skills",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "text",
+          "label": "Location",
+          "name": "location",
+          "required": false
+        },
+        {
+          "input": "boolean",
+          "label": "Has Work Authorization",
+          "name": "has_work_authorization",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "text",
+          "label": "Answers",
+          "name": "answers",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "textarea",
+          "label": "Cover Letter",
+          "name": "cover_letter",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "textarea",
+          "label": "Cv Text",
+          "name": "cv_text",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "file",
+          "label": "Cv File",
+          "name": "cv_file",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Consent To Process",
+          "name": "consent_to_process",
+          "required": true
+        },
+        {
+          "enumLabels": {
+            "fit": "Fit",
+            "needs_review": "Needs Review",
+            "not_fit": "Not Fit"
+          },
+          "enumValues": [
+            "fit",
+            "not_fit",
+            "needs_review"
+          ],
+          "input": "select",
+          "label": "Fit Result",
+          "name": "fit_result",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "number",
+          "label": "Fit Score",
+          "name": "fit_score",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Fit Reasons",
+          "name": "fit_reasons",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Screened At",
+          "name": "screened_at",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "enumLabels": {
+            "fit": "Fit",
+            "not_fit": "Not Fit"
+          },
+          "enumValues": [
+            "fit",
+            "not_fit"
+          ],
+          "input": "select",
+          "label": "Override Decision",
+          "name": "override_decision",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "textarea",
+          "label": "Override Reason",
+          "name": "override_reason",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Employee Id",
+          "name": "employee_id",
+          "referenceTarget": "Employee",
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "candidate_id",
+        "opening_id",
+        "stage",
+        "fit_result",
+        "fit_score",
+        "source",
+        "employee_id"
+      ],
+      "label": "Job Applications",
+      "listColumns": [
+        "candidate_id",
+        "opening_id",
+        "stage",
+        "fit_result",
+        "fit_score",
+        "source"
+      ],
+      "module": "recruiting",
+      "moduleLabel": "Recruiting",
+      "name": "JobApplication",
+      "operationIds": {
+        "create": "jobApplication.create",
+        "delete": "jobApplication.delete",
+        "list": "jobApplication.list",
+        "read": "jobApplication.read",
+        "update": "jobApplication.update"
+      },
+      "searchableFields": [],
+      "singular": "Job Application",
+      "slug": "job-applications",
+      "sortableFields": [
+        "candidate_id",
+        "opening_id",
+        "stage",
+        "fit_result",
+        "fit_score",
+        "source"
+      ],
+      "stateField": "stage",
+      "transitions": [
+        {
+          "from": [
+            "new",
+            "talent_pool",
+            "rejected"
+          ],
+          "label": "Begin Review",
+          "name": "begin_review",
+          "operationId": "jobApplication.begin_review",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "stage",
+          "to": "screening"
+        },
+        {
+          "from": [
+            "new",
+            "screening",
+            "talent_pool",
+            "rejected"
+          ],
+          "label": "Shortlist",
+          "name": "shortlist",
+          "operationId": "jobApplication.shortlist",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "stage",
+          "to": "shortlisted"
+        },
+        {
+          "from": [
+            "shortlisted"
+          ],
+          "label": "Schedule Interview",
+          "name": "schedule_interview",
+          "operationId": "jobApplication.schedule_interview",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "stage",
+          "to": "interview"
+        },
+        {
+          "from": [
+            "shortlisted",
+            "interview"
+          ],
+          "label": "Make Offer",
+          "name": "make_offer",
+          "operationId": "jobApplication.make_offer",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "stage",
+          "to": "offer"
+        },
+        {
+          "from": [
+            "offer"
+          ],
+          "label": "Hire",
+          "name": "hire",
+          "operationId": "jobApplication.hire",
+          "roles": [
+            "erp_admin",
+            "hr_manager"
+          ],
+          "stateField": "stage",
+          "to": "hired"
+        },
+        {
+          "from": [
+            "new",
+            "screening",
+            "shortlisted",
+            "interview",
+            "offer",
+            "talent_pool"
+          ],
+          "label": "Reject",
+          "name": "reject",
+          "operationId": "jobApplication.reject",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "stage",
+          "to": "rejected"
+        },
+        {
+          "from": [
+            "new",
+            "screening",
+            "shortlisted",
+            "interview",
+            "offer",
+            "rejected"
+          ],
+          "label": "Move To Pool",
+          "name": "move_to_pool",
+          "operationId": "jobApplication.move_to_pool",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "stage",
+          "to": "talent_pool"
+        }
+      ]
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ],
+        "delete": [
+          "erp_admin",
+          "hr_manager"
+        ],
+        "list": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter",
+          "erp_viewer"
+        ],
+        "read": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter",
+          "erp_viewer"
+        ],
+        "update": [
+          "erp_admin",
+          "hr_manager",
+          "recruiter"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "text",
+          "label": "Title",
+          "name": "title",
+          "required": true
+        },
+        {
+          "input": "reference",
+          "label": "Department Id",
+          "name": "department_id",
+          "referenceTarget": "Department",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Position Id",
+          "name": "position_id",
+          "referenceTarget": "Position",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Hiring Manager Id",
+          "name": "hiring_manager_id",
+          "referenceTarget": "Employee",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Location",
+          "name": "location",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "hybrid": "Hybrid",
+            "on_site": "On Site",
+            "remote": "Remote"
+          },
+          "enumValues": [
+            "on_site",
+            "hybrid",
+            "remote"
+          ],
+          "input": "select",
+          "label": "Work Mode",
+          "name": "work_mode",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "contractor": "Contractor",
+            "full_time": "Full Time",
+            "intern": "Intern",
+            "part_time": "Part Time",
+            "temporary": "Temporary"
+          },
+          "enumValues": [
+            "full_time",
+            "part_time",
+            "contractor",
+            "intern",
+            "temporary"
+          ],
+          "input": "select",
+          "label": "Employment Type",
+          "name": "employment_type",
+          "required": true
+        },
+        {
+          "input": "textarea",
+          "label": "Description",
+          "name": "description",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "closed": "Closed",
+            "draft": "Draft",
+            "open": "Open",
+            "paused": "Paused"
+          },
+          "enumValues": [
+            "draft",
+            "open",
+            "paused",
+            "closed"
+          ],
+          "input": "select",
+          "label": "Status",
+          "name": "status",
+          "readOnly": true,
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Closes On",
+          "name": "closes_on",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Auto Screening",
+          "name": "auto_screening",
+          "required": true
+        },
+        {
+          "input": "number",
+          "label": "Min Years Experience",
+          "name": "min_years_experience",
+          "required": false
+        },
+        {
+          "input": "textarea",
+          "label": "Required Skills",
+          "name": "required_skills",
+          "required": false
+        },
+        {
+          "input": "textarea",
+          "label": "Accepted Locations",
+          "name": "accepted_locations",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Requires Work Authorization",
+          "name": "requires_work_authorization",
+          "required": true
+        },
+        {
+          "input": "text",
+          "label": "Screening Questions",
+          "name": "screening_questions",
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Published At",
+          "name": "published_at",
+          "readOnly": true,
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "title",
+        "status",
+        "department_id",
+        "location",
+        "employment_type",
+        "closes_on",
+        "position_id",
+        "hiring_manager_id"
+      ],
+      "label": "Job Openings",
+      "listColumns": [
+        "title",
+        "status",
+        "department_id",
+        "location",
+        "employment_type",
+        "closes_on"
+      ],
+      "module": "recruiting",
+      "moduleLabel": "Recruiting",
+      "name": "JobOpening",
+      "operationIds": {
+        "create": "jobOpening.create",
+        "delete": "jobOpening.delete",
+        "list": "jobOpening.list",
+        "read": "jobOpening.read",
+        "update": "jobOpening.update"
+      },
+      "searchableFields": [
+        "title",
+        "location"
+      ],
+      "singular": "Job Opening",
+      "slug": "job-openings",
+      "sortableFields": [
+        "title",
+        "status",
+        "department_id",
+        "location",
+        "employment_type",
+        "closes_on"
+      ],
+      "stateField": "status",
+      "transitions": [
+        {
+          "from": [
+            "draft"
+          ],
+          "label": "Publish",
+          "name": "publish",
+          "operationId": "jobOpening.publish",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "status",
+          "to": "open"
+        },
+        {
+          "from": [
+            "open"
+          ],
+          "label": "Pause",
+          "name": "pause",
+          "operationId": "jobOpening.pause",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "status",
+          "to": "paused"
+        },
+        {
+          "from": [
+            "paused"
+          ],
+          "label": "Resume",
+          "name": "resume",
+          "operationId": "jobOpening.resume",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "status",
+          "to": "open"
+        },
+        {
+          "from": [
+            "open",
+            "paused"
+          ],
+          "label": "Close",
+          "name": "close",
+          "operationId": "jobOpening.close",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "status",
+          "to": "closed"
+        },
+        {
+          "from": [
+            "closed"
+          ],
+          "label": "Reopen",
+          "name": "reopen",
+          "operationId": "jobOpening.reopen",
+          "roles": [
+            "erp_admin",
+            "hr_manager",
+            "recruiter"
+          ],
+          "stateField": "status",
+          "to": "open"
+        }
+      ]
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
           "controller"
         ],
         "delete": [
@@ -3256,6 +5183,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -3288,6 +5216,16 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "bill": "Bill",
+            "depreciation": "Depreciation",
+            "fx_revaluation": "Fx Revaluation",
+            "invoice": "Invoice",
+            "manual": "Manual",
+            "payment": "Payment",
+            "payroll": "Payroll",
+            "system": "System"
+          },
           "enumValues": [
             "manual",
             "invoice",
@@ -3305,6 +5243,11 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "draft": "Draft",
+            "posted": "Posted",
+            "reversed": "Reversed"
+          },
           "enumValues": [
             "draft",
             "posted",
@@ -3337,7 +5280,8 @@
         "book_id",
         "fiscal_period_id"
       ],
-      "label": "Journal Entrys",
+      "label": "Journal Entries",
+      "legacySlug": "journal-entrys",
       "listColumns": [
         "entry_number",
         "entry_date",
@@ -3345,6 +5289,7 @@
         "state"
       ],
       "module": "Accounting & GL",
+      "moduleLabel": "Accounting & GL",
       "name": "JournalEntry",
       "operationIds": {
         "create": "journalEntry.create",
@@ -3357,7 +5302,7 @@
         "entry_number"
       ],
       "singular": "Journal Entry",
-      "slug": "journal-entrys",
+      "slug": "journal-entries",
       "sortableFields": [
         "entry_number",
         "entry_date",
@@ -3426,6 +5371,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -3456,8 +5402,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -3467,8 +5414,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -3496,8 +5444,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "functional",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -3507,8 +5456,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "functional",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -3529,6 +5479,7 @@
         "cost_center_id"
       ],
       "module": "Accounting & GL",
+      "moduleLabel": "Accounting & GL",
       "name": "JournalLine",
       "operationIds": {
         "create": "journalLine.create",
@@ -3578,6 +5529,46 @@
         ]
       },
       "associations": [],
+      "boards": [
+        {
+          "cardFields": [
+            "full_name",
+            "company",
+            "source",
+            "owner_id"
+          ],
+          "columns": [
+            {
+              "label": "New",
+              "state": "new"
+            },
+            {
+              "label": "Working",
+              "state": "working"
+            },
+            {
+              "label": "Qualified",
+              "state": "qualified"
+            },
+            {
+              "label": "Converted",
+              "state": "converted"
+            },
+            {
+              "label": "Disqualified",
+              "state": "disqualified"
+            }
+          ],
+          "key": "lead.board",
+          "label": "Lead board",
+          "stateField": "state",
+          "transitions": [
+            "start_working",
+            "qualify",
+            "disqualify"
+          ]
+        }
+      ],
       "fields": [
         {
           "classification": "pii",
@@ -3608,6 +5599,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "event": "Event",
+            "other": "Other",
+            "outbound": "Outbound",
+            "partner": "Partner",
+            "referral": "Referral",
+            "web": "Web"
+          },
           "enumValues": [
             "web",
             "referral",
@@ -3623,6 +5622,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "converted": "Converted",
+            "disqualified": "Disqualified",
+            "new": "New",
+            "qualified": "Qualified",
+            "working": "Working"
+          },
           "enumValues": [
             "new",
             "working",
@@ -3646,8 +5652,9 @@
         {
           "classification": "commercial_sensitive",
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "functional",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Estimated Value",
@@ -3659,19 +5666,47 @@
           "label": "Notes",
           "name": "notes",
           "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Converted Account Id",
+          "name": "converted_account_id",
+          "referenceTarget": "Account",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Converted Contact Id",
+          "name": "converted_contact_id",
+          "referenceTarget": "Contact",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Converted Opportunity Id",
+          "name": "converted_opportunity_id",
+          "referenceTarget": "Opportunity",
+          "required": false
         }
       ],
       "filterableFields": [
         "state",
-        "owner_id"
+        "owner_id",
+        "converted_account_id",
+        "converted_contact_id",
+        "converted_opportunity_id"
       ],
       "label": "Leads",
       "listColumns": [
         "email",
         "state",
-        "owner_id"
+        "owner_id",
+        "converted_account_id",
+        "converted_contact_id",
+        "converted_opportunity_id"
       ],
       "module": "Sales & CRM",
+      "moduleLabel": "Sales & CRM",
       "name": "Lead",
       "operationIds": {
         "create": "lead.create",
@@ -3781,6 +5816,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -3798,6 +5834,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "annual": "Annual",
+            "bereavement": "Bereavement",
+            "parental": "Parental",
+            "sick": "Sick",
+            "study": "Study",
+            "unpaid": "Unpaid"
+          },
           "enumValues": [
             "annual",
             "sick",
@@ -3835,6 +5879,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "approved": "Approved",
+            "cancelled": "Cancelled",
+            "draft": "Draft",
+            "rejected": "Rejected",
+            "submitted": "Submitted"
+          },
           "enumValues": [
             "draft",
             "submitted",
@@ -3873,6 +5924,7 @@
         "state"
       ],
       "module": "Human Resources",
+      "moduleLabel": "Human Resources",
       "name": "LeaveRequest",
       "operationIds": {
         "create": "leaveRequest.create",
@@ -3984,6 +6036,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -3999,6 +6052,13 @@
           "required": true
         },
         {
+          "enumLabels": {
+            "asset": "Asset",
+            "equity": "Equity",
+            "expense": "Expense",
+            "liability": "Liability",
+            "revenue": "Revenue"
+          },
           "enumValues": [
             "asset",
             "liability",
@@ -4027,6 +6087,10 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "archived": "Archived"
+          },
           "enumValues": [
             "active",
             "archived"
@@ -4051,6 +6115,7 @@
         "status"
       ],
       "module": "Accounting & GL",
+      "moduleLabel": "Accounting & GL",
       "name": "LedgerAccount",
       "operationIds": {
         "create": "ledgerAccount.create",
@@ -4101,6 +6166,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -4127,6 +6193,12 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "calibration": "Calibration",
+            "corrective": "Corrective",
+            "inspection": "Inspection",
+            "preventive": "Preventive"
+          },
           "enumValues": [
             "preventive",
             "corrective",
@@ -4140,6 +6212,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "cancelled": "Cancelled",
+            "completed": "Completed",
+            "in_progress": "In Progress",
+            "requested": "Requested",
+            "scheduled": "Scheduled"
+          },
           "enumValues": [
             "requested",
             "scheduled",
@@ -4168,8 +6247,9 @@
         {
           "classification": "commercial_sensitive",
           "decimal": {
-            "precision": 14,
-            "scale": 2
+            "money": "functional",
+            "precision": 15,
+            "scale": 3
           },
           "input": "number",
           "label": "Cost",
@@ -4197,6 +6277,7 @@
         "scheduled_date"
       ],
       "module": "Assets & Maintenance",
+      "moduleLabel": "Assets & Maintenance",
       "name": "MaintenanceOrder",
       "operationIds": {
         "create": "maintenanceOrder.create",
@@ -4305,6 +6386,54 @@
         ]
       },
       "associations": [],
+      "boards": [
+        {
+          "cardFields": [
+            "name",
+            "account_id",
+            "amount",
+            "currency",
+            "probability_pct",
+            "expected_close_date"
+          ],
+          "columns": [
+            {
+              "label": "Prospecting",
+              "state": "prospecting"
+            },
+            {
+              "label": "Qualification",
+              "state": "qualification"
+            },
+            {
+              "label": "Proposal",
+              "state": "proposal"
+            },
+            {
+              "label": "Negotiation",
+              "state": "negotiation"
+            },
+            {
+              "label": "Won",
+              "state": "won"
+            },
+            {
+              "label": "Lost",
+              "state": "lost"
+            }
+          ],
+          "key": "opportunity.pipeline",
+          "label": "Pipeline",
+          "stateField": "stage",
+          "transitions": [
+            "advance_to_qualification",
+            "advance_to_proposal",
+            "advance_to_negotiation",
+            "win",
+            "lose"
+          ]
+        }
+      ],
       "fields": [
         {
           "input": "text",
@@ -4329,8 +6458,9 @@
         {
           "classification": "commercial_sensitive",
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -4358,6 +6488,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "lost": "Lost",
+            "negotiation": "Negotiation",
+            "proposal": "Proposal",
+            "prospecting": "Prospecting",
+            "qualification": "Qualification",
+            "won": "Won"
+          },
           "enumValues": [
             "prospecting",
             "qualification",
@@ -4390,7 +6528,8 @@
         "account_id",
         "owner_id"
       ],
-      "label": "Opportunitys",
+      "label": "Opportunities",
+      "legacySlug": "opportunitys",
       "listColumns": [
         "name",
         "account_id",
@@ -4400,6 +6539,7 @@
         "expected_close_date"
       ],
       "module": "Sales & CRM",
+      "moduleLabel": "Sales & CRM",
       "name": "Opportunity",
       "operationIds": {
         "create": "opportunity.create",
@@ -4414,7 +6554,7 @@
         "lost_reason"
       ],
       "singular": "Opportunity",
-      "slug": "opportunitys",
+      "slug": "opportunities",
       "sortableFields": [],
       "stateField": "stage",
       "transitions": [
@@ -4531,6 +6671,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -4549,8 +6690,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Amount",
@@ -4569,6 +6711,7 @@
         "amount"
       ],
       "module": "Finance",
+      "moduleLabel": "Finance",
       "name": "PaymentBankLine",
       "operationIds": {
         "create": "paymentBankLine.create",
@@ -4615,6 +6758,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -4626,6 +6770,10 @@
           "unique": true
         },
         {
+          "enumLabels": {
+            "inbound": "Inbound",
+            "outbound": "Outbound"
+          },
           "enumValues": [
             "inbound",
             "outbound"
@@ -4637,6 +6785,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "ach": "Ach",
+            "bank_transfer": "Bank Transfer",
+            "card": "Card",
+            "cash": "Cash",
+            "cheque": "Cheque",
+            "wire": "Wire"
+          },
           "enumValues": [
             "bank_transfer",
             "card",
@@ -4673,8 +6829,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Amount",
@@ -4683,8 +6840,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "functional",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Cash Amount",
@@ -4693,8 +6851,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Fee Amount",
@@ -4710,6 +6869,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "completed": "Completed",
+            "draft": "Draft",
+            "failed": "Failed",
+            "pending": "Pending",
+            "refunded": "Refunded"
+          },
           "enumValues": [
             "draft",
             "pending",
@@ -4772,6 +6938,7 @@
         "state"
       ],
       "module": "Finance",
+      "moduleLabel": "Finance",
       "name": "Payment",
       "operationIds": {
         "create": "payment.create",
@@ -4881,6 +7048,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -4904,6 +7072,16 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "director": "Director",
+            "executive": "Executive",
+            "intern": "Intern",
+            "junior": "Junior",
+            "lead": "Lead",
+            "manager": "Manager",
+            "mid": "Mid",
+            "senior": "Senior"
+          },
           "enumValues": [
             "intern",
             "junior",
@@ -4928,6 +7106,12 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "closed": "Closed",
+            "filled": "Filled",
+            "frozen": "Frozen",
+            "open": "Open"
+          },
           "enumValues": [
             "open",
             "filled",
@@ -4956,6 +7140,7 @@
         "status"
       ],
       "module": "Human Resources",
+      "moduleLabel": "Human Resources",
       "name": "Position",
       "operationIds": {
         "create": "position.create",
@@ -5009,6 +7194,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -5056,6 +7242,7 @@
         "item_id"
       ],
       "module": "Pricing & Tax",
+      "moduleLabel": "Pricing & Tax",
       "name": "PriceListItem",
       "operationIds": {
         "create": "priceListItem.create",
@@ -5100,6 +7287,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -5148,6 +7336,7 @@
         "name"
       ],
       "module": "Pricing & Tax",
+      "moduleLabel": "Pricing & Tax",
       "name": "PriceList",
       "operationIds": {
         "create": "priceList.create",
@@ -5194,6 +7383,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -5217,6 +7407,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "cancelled": "Cancelled",
+            "done": "Done",
+            "in_progress": "In Progress",
+            "review": "Review",
+            "todo": "Todo"
+          },
           "enumValues": [
             "todo",
             "in_progress",
@@ -5232,6 +7429,12 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "high": "High",
+            "low": "Low",
+            "medium": "Medium",
+            "urgent": "Urgent"
+          },
           "enumValues": [
             "low",
             "medium",
@@ -5274,6 +7477,7 @@
         "due_date"
       ],
       "module": "Projects & Services",
+      "moduleLabel": "Projects & Services",
       "name": "ProjectTask",
       "operationIds": {
         "create": "projectTask.create",
@@ -5377,6 +7581,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -5407,6 +7612,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "cancelled": "Cancelled",
+            "completed": "Completed",
+            "on_hold": "On Hold",
+            "planning": "Planning"
+          },
           "enumValues": [
             "planning",
             "active",
@@ -5435,8 +7647,9 @@
         {
           "classification": "commercial_sensitive",
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Budget",
@@ -5466,6 +7679,7 @@
         "start_date"
       ],
       "module": "Projects & Services",
+      "moduleLabel": "Projects & Services",
       "name": "Project",
       "operationIds": {
         "create": "project.create",
@@ -5588,6 +7802,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -5643,8 +7858,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -5664,6 +7880,7 @@
         "line_total"
       ],
       "module": "Procurement",
+      "moduleLabel": "Procurement",
       "name": "PurchaseOrderLine",
       "operationIds": {
         "create": "purchaseOrderLine.create",
@@ -5710,6 +7927,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -5736,6 +7954,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "approved": "Approved",
+            "cancelled": "Cancelled",
+            "closed": "Closed",
+            "draft": "Draft",
+            "received": "Received",
+            "submitted": "Submitted"
+          },
           "enumValues": [
             "draft",
             "submitted",
@@ -5764,8 +7990,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -5775,8 +8002,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -5786,8 +8014,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -5828,6 +8057,7 @@
         "currency"
       ],
       "module": "Procurement",
+      "moduleLabel": "Procurement",
       "name": "PurchaseOrder",
       "operationIds": {
         "create": "purchaseOrder.create",
@@ -5958,6 +8188,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -6013,8 +8244,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -6034,6 +8266,7 @@
         "line_total"
       ],
       "module": "Sales & CRM",
+      "moduleLabel": "Sales & CRM",
       "name": "QuoteLine",
       "operationIds": {
         "create": "quoteLine.create",
@@ -6082,6 +8315,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -6108,6 +8342,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "accepted": "Accepted",
+            "draft": "Draft",
+            "expired": "Expired",
+            "rejected": "Rejected",
+            "sent": "Sent"
+          },
           "enumValues": [
             "draft",
             "sent",
@@ -6136,8 +8377,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -6147,8 +8389,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -6158,8 +8401,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -6183,6 +8427,7 @@
         "tax_total"
       ],
       "module": "Sales & CRM",
+      "moduleLabel": "Sales & CRM",
       "name": "Quote",
       "operationIds": {
         "create": "quote.create",
@@ -6293,6 +8538,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -6348,8 +8594,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -6369,6 +8616,7 @@
         "line_total"
       ],
       "module": "Sales & CRM",
+      "moduleLabel": "Sales & CRM",
       "name": "SalesOrderLine",
       "operationIds": {
         "create": "salesOrderLine.create",
@@ -6417,6 +8665,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -6443,6 +8692,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "cancelled": "Cancelled",
+            "closed": "Closed",
+            "confirmed": "Confirmed",
+            "draft": "Draft",
+            "fulfilled": "Fulfilled",
+            "invoiced": "Invoiced"
+          },
           "enumValues": [
             "draft",
             "confirmed",
@@ -6478,8 +8735,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -6489,8 +8747,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -6500,8 +8759,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -6525,6 +8785,7 @@
         "requested_delivery_date"
       ],
       "module": "Sales & CRM",
+      "moduleLabel": "Sales & CRM",
       "name": "SalesOrder",
       "operationIds": {
         "create": "salesOrder.create",
@@ -6655,6 +8916,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -6681,6 +8943,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "cancelled": "Cancelled",
+            "delivered": "Delivered",
+            "packed": "Packed",
+            "pending": "Pending",
+            "picked": "Picked",
+            "shipped": "Shipped"
+          },
           "enumValues": [
             "pending",
             "picked",
@@ -6734,6 +9004,7 @@
         "tracking_number"
       ],
       "module": "Sales & CRM",
+      "moduleLabel": "Sales & CRM",
       "name": "Shipment",
       "operationIds": {
         "create": "shipment.create",
@@ -6862,6 +9133,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -6941,6 +9213,7 @@
         "bin_location"
       ],
       "module": "Supply Chain & Inventory",
+      "moduleLabel": "Supply Chain & Inventory",
       "name": "StockLevel",
       "operationIds": {
         "create": "stockLevel.create",
@@ -6996,6 +9269,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -7012,6 +9286,16 @@
           "required": true
         },
         {
+          "enumLabels": {
+            "adjustment": "Adjustment",
+            "destruction": "Destruction",
+            "issue": "Issue",
+            "receipt": "Receipt",
+            "return": "Return",
+            "sample_disbursement": "Sample Disbursement",
+            "transfer_in": "Transfer In",
+            "transfer_out": "Transfer Out"
+          },
           "enumValues": [
             "receipt",
             "issue",
@@ -7135,6 +9419,7 @@
         "lot_number"
       ],
       "module": "Supply Chain & Inventory",
+      "moduleLabel": "Supply Chain & Inventory",
       "name": "StockMovement",
       "operationIds": {
         "create": "stockMovement.create",
@@ -7194,6 +9479,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -7221,6 +9507,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "exempt": "Exempt",
+            "gst": "Gst",
+            "purchase": "Purchase",
+            "sales": "Sales",
+            "vat": "Vat",
+            "withholding": "Withholding"
+          },
           "enumValues": [
             "sales",
             "purchase",
@@ -7247,6 +9541,88 @@
           "required": false
         },
         {
+          "enumLabels": {
+            "AE": "AE",
+            "E": "E",
+            "O": "O",
+            "S": "S",
+            "Z": "Z"
+          },
+          "enumValues": [
+            "S",
+            "Z",
+            "E",
+            "O",
+            "AE"
+          ],
+          "input": "select",
+          "label": "Vat Category",
+          "name": "vat_category",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Exemption Code",
+          "name": "exemption_code",
+          "required": false
+        },
+        {
+          "enumLabels": {
+            "T1": "T1",
+            "T10": "T10",
+            "T11": "T11",
+            "T12": "T12",
+            "T13": "T13",
+            "T14": "T14",
+            "T15": "T15",
+            "T16": "T16",
+            "T17": "T17",
+            "T18": "T18",
+            "T19": "T19",
+            "T2": "T2",
+            "T20": "T20",
+            "T3": "T3",
+            "T4": "T4",
+            "T5": "T5",
+            "T6": "T6",
+            "T7": "T7",
+            "T8": "T8",
+            "T9": "T9"
+          },
+          "enumValues": [
+            "T1",
+            "T2",
+            "T3",
+            "T4",
+            "T5",
+            "T6",
+            "T7",
+            "T8",
+            "T9",
+            "T10",
+            "T11",
+            "T12",
+            "T13",
+            "T14",
+            "T15",
+            "T16",
+            "T17",
+            "T18",
+            "T19",
+            "T20"
+          ],
+          "input": "select",
+          "label": "Eta Tax Type",
+          "name": "eta_tax_type",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Eta Tax Subtype",
+          "name": "eta_tax_subtype",
+          "required": false
+        },
+        {
           "defaulted": true,
           "input": "boolean",
           "label": "Is Active",
@@ -7259,9 +9635,11 @@
       "listColumns": [
         "code",
         "name",
-        "gl_account_code"
+        "gl_account_code",
+        "exemption_code"
       ],
       "module": "Pricing & Tax",
+      "moduleLabel": "Pricing & Tax",
       "name": "TaxCode",
       "operationIds": {
         "create": "taxCode.create",
@@ -7274,7 +9652,9 @@
         "code",
         "name",
         "jurisdiction",
-        "gl_account_code"
+        "gl_account_code",
+        "exemption_code",
+        "eta_tax_subtype"
       ],
       "singular": "Tax Code",
       "slug": "tax-codes",
@@ -7313,6 +9693,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -7341,6 +9722,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "consumption_tax": "Consumption Tax",
+            "gst": "Gst",
+            "none": "None",
+            "sales_tax": "Sales Tax",
+            "vat": "Vat"
+          },
           "enumValues": [
             "vat",
             "gst",
@@ -7383,6 +9771,7 @@
         "registration_number"
       ],
       "module": "Pricing & Tax",
+      "moduleLabel": "Pricing & Tax",
       "name": "TaxJurisdiction",
       "operationIds": {
         "create": "taxJurisdiction.create",
@@ -7435,6 +9824,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -7461,6 +9851,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "consumption_tax": "Consumption Tax",
+            "gst": "Gst",
+            "sales_tax": "Sales Tax",
+            "vat": "Vat",
+            "withholding": "Withholding"
+          },
           "enumValues": [
             "vat",
             "gst",
@@ -7487,8 +9884,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -7498,8 +9896,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -7509,8 +9908,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "defaulted": true,
           "input": "number",
@@ -7527,6 +9927,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "amended": "Amended",
+            "draft": "Draft",
+            "filed": "Filed",
+            "paid": "Paid",
+            "ready": "Ready"
+          },
           "enumValues": [
             "draft",
             "ready",
@@ -7553,6 +9960,10 @@
           "required": false
         },
         {
+          "enumLabels": {
+            "carried_forward": "Carried Forward",
+            "refund_received": "Refund Received"
+          },
           "enumValues": [
             "refund_received",
             "carried_forward"
@@ -7598,6 +10009,7 @@
         "remittance_entry_number"
       ],
       "module": "Pricing & Tax",
+      "moduleLabel": "Pricing & Tax",
       "name": "TaxReturn",
       "operationIds": {
         "create": "taxReturn.create",
@@ -7740,6 +10152,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -7763,6 +10176,11 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "both": "Both",
+            "purchase": "Purchase",
+            "sales": "Sales"
+          },
           "enumValues": [
             "sales",
             "purchase",
@@ -7775,6 +10193,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "exempt": "Exempt",
+            "reduced": "Reduced",
+            "standard": "Standard",
+            "super_reduced": "Super Reduced",
+            "zero": "Zero"
+          },
           "enumValues": [
             "standard",
             "reduced",
@@ -7843,6 +10268,7 @@
         "name"
       ],
       "module": "Pricing & Tax",
+      "moduleLabel": "Pricing & Tax",
       "name": "TaxRule",
       "operationIds": {
         "create": "taxRule.create",
@@ -7887,6 +10313,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "reference",
@@ -7934,6 +10361,12 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "approved": "Approved",
+            "draft": "Draft",
+            "rejected": "Rejected",
+            "submitted": "Submitted"
+          },
           "enumValues": [
             "draft",
             "submitted",
@@ -7968,6 +10401,7 @@
         "state"
       ],
       "module": "Projects & Services",
+      "moduleLabel": "Projects & Services",
       "name": "Timesheet",
       "operationIds": {
         "create": "timesheet.create",
@@ -8059,6 +10493,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -8108,6 +10543,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "due_on_receipt": "Due On Receipt",
+            "net_15": "Net 15",
+            "net_30": "Net 30",
+            "net_45": "Net 45",
+            "net_60": "Net 60",
+            "prepaid": "Prepaid"
+          },
           "enumValues": [
             "net_15",
             "net_30",
@@ -8130,6 +10573,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "blacklisted": "Blacklisted",
+            "inactive": "Inactive",
+            "on_hold": "On Hold",
+            "prospect": "Prospect"
+          },
           "enumValues": [
             "prospect",
             "active",
@@ -8159,6 +10609,7 @@
         "country"
       ],
       "module": "Procurement",
+      "moduleLabel": "Procurement",
       "name": "Vendor",
       "operationIds": {
         "create": "vendor.create",
@@ -8212,6 +10663,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "input": "text",
@@ -8228,6 +10680,14 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "distribution": "Distribution",
+            "field_custody": "Field Custody",
+            "manufacturing": "Manufacturing",
+            "retail": "Retail",
+            "transit": "Transit",
+            "virtual": "Virtual"
+          },
           "enumValues": [
             "distribution",
             "retail",
@@ -8268,6 +10728,11 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "closed": "Closed",
+            "inactive": "Inactive"
+          },
           "enumValues": [
             "active",
             "inactive",
@@ -8299,6 +10764,7 @@
         "status"
       ],
       "module": "Supply Chain & Inventory",
+      "moduleLabel": "Supply Chain & Inventory",
       "name": "Warehouse",
       "operationIds": {
         "create": "warehouse.create",
@@ -8357,6 +10823,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -8389,8 +10856,9 @@
         },
         {
           "decimal": {
-            "precision": 16,
-            "scale": 2
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
           },
           "input": "number",
           "label": "Amount",
@@ -8412,6 +10880,11 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "confirmed": "Confirmed",
+            "draft": "Draft",
+            "void": "Void"
+          },
           "enumValues": [
             "draft",
             "confirmed",
@@ -8443,6 +10916,7 @@
         "state"
       ],
       "module": "Finance",
+      "moduleLabel": "Finance",
       "name": "WhtCertificate",
       "operationIds": {
         "create": "whtCertificate.create",
@@ -8489,6 +10963,7 @@
         ]
       },
       "associations": [],
+      "boards": [],
       "fields": [
         {
           "defaulted": true,
@@ -8544,6 +11019,13 @@
         },
         {
           "defaulted": true,
+          "enumLabels": {
+            "cancelled": "Cancelled",
+            "completed": "Completed",
+            "in_progress": "In Progress",
+            "planned": "Planned",
+            "released": "Released"
+          },
           "enumValues": [
             "planned",
             "released",
@@ -8585,6 +11067,7 @@
         "state"
       ],
       "module": "Manufacturing",
+      "moduleLabel": "Manufacturing",
       "name": "WorkOrder",
       "operationIds": {
         "create": "workOrder.create",
@@ -8663,7 +11146,12 @@
     }
   ],
   "formatting": {},
-  "generatedAt": "2026-12-16T23:38:49.226Z",
+  "generatedAt": "2026-12-24T01:20:11.649Z",
+  "labelLocales": [
+    "en",
+    "ar"
+  ],
+  "locale": "en",
   "roles": [
     {
       "description": "Creates and sends invoices, marks them paid, reads accounts and contacts.",
@@ -8719,6 +11207,11 @@
       "description": "Read-only access for auditors and observers.",
       "label": "Read-only viewer",
       "name": "erp_viewer"
+    },
+    {
+      "description": "Publishes job openings, screens applicants, runs interviews and keeps the talent pool.",
+      "label": "Recruiter",
+      "name": "recruiter"
     },
     {
       "description": "Owns the sales pipeline — leads, opportunities, quotes, sales orders, and shipments.",

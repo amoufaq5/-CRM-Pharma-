@@ -294,6 +294,9 @@ importers:
       '@crm/acl':
         specifier: workspace:*
         version: link:../acl
+      '@crm/api':
+        specifier: workspace:*
+        version: link:../api
       '@crm/billing':
         specifier: workspace:*
         version: link:../billing

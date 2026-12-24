@@ -24,7 +24,9 @@ import pg from "pg";
 import {
   AgentIdentityRefusedError,
   ErpClient,
+  UnsupportedFilterError,
   parseAgentKey,
+  resourceSlug,
 } from "../../packages/acl/dist/index.js";
 import { buildServiceCredential } from "../../packages/credential/dist/index.js";
 import { withTenantContext } from "../../packages/db/dist/index.js";
@@ -230,6 +232,80 @@ expect(
   "Employee.work_email is redacted for the agent unless it is given hr_manager",
   Object.keys(empAsAgent ?? {}).join(","),
 );
+
+// ---------------------------------------------------------------------------
+section("D2. canonical slugs, and numbers compared as numbers, through the shipped ACL (docs/ADR-0024)");
+{
+  const served = (await client.schema(TENANT)).schema.entities;
+  const aliased = served.filter((e) => typeof e.legacySlug === "string");
+  expect(
+    aliased.length >= 5 && served.every((e) => resourceSlug(e.name) === e.slug),
+    "resourceSlug is the served slug for every entity — read from the captured schema, not a second pluraliser",
+    `${served.length} entities; aliased: ${aliased.map((e) => `${e.legacySlug}->${e.slug}`).join(", ")}`,
+  );
+  const aliasAnswers = [];
+  for (const e of aliased) {
+    const canonical = await fetch(`${ERP_BASE}/v1/${e.slug}?limit=1`, { headers: { "x-api-key": AGENT_KEY, "x-tenant-id": TENANT } });
+    const alias = await fetch(`${ERP_BASE}/v1/${e.legacySlug}?limit=1`, { headers: { "x-api-key": AGENT_KEY, "x-tenant-id": TENANT } });
+    await canonical.text();
+    await alias.text();
+    aliasAnswers.push({
+      name: e.name,
+      ok: canonical.status !== 404 && canonical.headers.get("deprecation") === null && alias.status === canonical.status && alias.headers.get("deprecation") !== null,
+      evidence: `/${e.slug}=${canonical.status} /${e.legacySlug}=${alias.status} deprecation=${alias.headers.get("deprecation")}`,
+    });
+  }
+  expect(
+    aliasAnswers.every((a) => a.ok),
+    "each canonical slug is served plainly and each old spelling still answers, as a deprecated alias with a Deprecation header",
+    aliasAnswers.map((a) => a.evidence).join("; "),
+  );
+
+  // Four items in a category of their own, priced so text order and number order disagree:
+  // as text "9" sorts after "1500", and "9" >= "100".
+  const cat = `adr24-${stamp}`;
+  for (const [n, price] of [["a", 1500], ["b", 9], ["c", 100], ["d", 1000]]) {
+    await mk("/v1/items", { sku: `ADR24-${stamp}-${n}`, name: `Priced ${price}`, category: cat, list_price: price, standard_cost: 1 });
+  }
+  const gte100 = await client.list(TENANT, "Item", {
+    filters: [{ field: "category", value: cat }, { field: "list_price", op: "gte", value: "100" }],
+    sort: { field: "list_price", direction: "asc" },
+  });
+  const prices = gte100.data.map((r) => Number(r.list_price));
+  expect(
+    JSON.stringify(prices) === JSON.stringify([100, 1000, 1500]),
+    "the ACL now sends list_price[gte]=100 with sort=list_price, and the ERP answers numerically — 9 excluded, ascending by value",
+    `${JSON.stringify(gte100.data.map((r) => r.list_price))} (as text it would have been 100, 1000, 1500, 9)`,
+  );
+  const desc = await client.list(TENANT, "Item", { filters: [{ field: "category", value: cat }], sort: { field: "list_price", direction: "desc" } });
+  expect(
+    JSON.stringify(desc.data.map((r) => Number(r.list_price))) === JSON.stringify([1500, 1000, 100, 9]),
+    "and a descending numeric sort through the ACL is descending by value",
+    JSON.stringify(desc.data.map((r) => r.list_price)),
+  );
+  const lt100 = await client.list(TENANT, "Item", { filters: [{ field: "category", value: cat }, { field: "list_price", op: "lt", value: "100.5" }] });
+  expect(
+    JSON.stringify(lt100.data.map((r) => Number(r.list_price)).sort((a, b) => a - b)) === JSON.stringify([9, 100]),
+    "a decimal bound (list_price[lt]=100.5) is compared numerically too",
+    JSON.stringify(lt100.data.map((r) => r.list_price)),
+  );
+  // The value guard, and why it is there: the ERP does not refuse a word for a number, it turns the
+  // predicate into a constant — so `ne` with a word matches every row.
+  const neWord = await asAgent(`/v1/items?category=${encodeURIComponent(cat)}&list_price%5Bne%5D=n%2Fa`);
+  let refused = null;
+  const sentBefore = wire.length;
+  try {
+    await client.list(TENANT, "Item", { filters: [{ field: "category", value: cat }, { field: "list_price", op: "ne", value: "n/a" }] });
+  } catch (err) {
+    refused = err;
+  }
+  expect(
+    neWord.status === 200 && Array.isArray(neWord.body?.data) && neWord.body.data.length === 4 &&
+      refused instanceof UnsupportedFilterError && wire.length === sentBefore,
+    "the ERP answers list_price[ne]=n/a with every row, and the ACL refuses that value before sending it",
+    `raw ne=n/a -> ${neWord.status} ${neWord.body?.data?.length} row(s); ACL: ${refused?.constructor?.name ?? "ACCEPTED"}`,
+  );
+}
 
 // ---------------------------------------------------------------------------
 section("E. the isolation rule on the wire");
@@ -1039,6 +1115,18 @@ expect(
   "and compares disbursements: the ERP's own extra hand-over is the difference, the CRM's mirrored one and the destruction agree",
   `disbursement erp=${disbFinding?.erp_quantity} crm=${disbFinding?.crm_quantity}; kinds=${findings.map((f) => f.kind).join(",")}`,
 );
+
+// ---------------------------------------------------------------------------
+section("J. nothing the CRM sent named a deprecated slug (docs/ADR-0024)");
+{
+  const legacy = new Set((await client.schema(TENANT)).schema.entities.flatMap((e) => (typeof e.legacySlug === "string" ? [e.legacySlug] : [])));
+  const named = wire.map((w) => new URL(w.url).pathname.split("/")[2]).filter((seg) => seg !== undefined && legacy.has(seg));
+  expect(
+    wire.length > 20 && legacy.size >= 5 && named.length === 0,
+    "every ERP request the shipped CRM code made in this run used a canonical slug",
+    `${wire.length} request(s) recorded; deprecated slugs among them: ${named.length === 0 ? "none" : named.join(",")}`,
+  );
+}
 
 // ---------------------------------------------------------------------------
 section("I. a suspended agent stops the CRM loudly");

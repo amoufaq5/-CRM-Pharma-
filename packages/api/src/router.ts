@@ -161,7 +161,10 @@ export async function dispatch<P>(
     // (docs/ADR-0016: the sign-in activity as CSV). Everything else is JSON, as before.
     const declared = headers["content-type"];
     const raw = typeof body === "string" && declared !== undefined && !declared.includes("json");
-    const payload = body === undefined ? "" : raw ? (body as string) : JSON.stringify(body);
+    // Bytes, for a binary file (docs/ADR-0024: the disclosure as .xlsx): sent as they are, and only
+    // when the handler names a content type, so a Buffer can never go out labelled JSON.
+    const bytes = Buffer.isBuffer(body) && declared !== undefined && !declared.includes("json");
+    const payload = body === undefined ? "" : bytes ? (body as Buffer) : raw ? (body as string) : JSON.stringify(body);
     res.writeHead(status, {
       "content-type": isProblem ? "application/problem+json" : "application/json",
       "x-correlation-id": correlationId,

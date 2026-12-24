@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@crm/acl": "workspace:*",
+    "@crm/api": "workspace:*",
     "@crm/billing": "workspace:*",
     "@crm/credential": "workspace:*",
     "@crm/db": "workspace:*",

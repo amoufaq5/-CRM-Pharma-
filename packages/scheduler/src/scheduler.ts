@@ -1,3 +1,4 @@
+import { remindDisclosureDeadline, summariseDisclosureDeadline } from "@crm/api";
 import { withTenantContext } from "@crm/db";
 import type { OutboxRelay } from "@crm/relay";
 import {
@@ -550,11 +551,17 @@ export class Scheduler {
         const l = await withTenantContext(client, tenantId, (tx) =>
           warnExpiringLicences(tx, tenantId, this.now().toISOString().slice(0, 10)),
         );
+        // 0240 (docs/ADR-0024): the yearly transfers-of-value disclosure deadline, a date like the
+        // two above. Its own transaction for the same reason the licence warning has one.
+        const d = await withTenantContext(client, tenantId, (tx) =>
+          remindDisclosureDeadline(tx, tenantId, this.now().toISOString().slice(0, 10)),
+        );
         return (
           `expired=${r.expiredHoldings} opened=${r.opened} resolved=${r.resolved} ` +
           `overdue=${r.markedOverdue} autoWrittenOff=${r.autoWrittenOff} writeOffsMirrored=${r.writeOffsMirrored} ` +
           `unattributed=${r.unattributed} graceDays=${r.policy.grace_days} ` +
-          `licencesExpiring=${l.expiring} licenceWarnings=${l.notified}`
+          `licencesExpiring=${l.expiring} licenceWarnings=${l.notified} ` +
+          summariseDisclosureDeadline(d)
         );
       }
       case "notify_prune": {

@@ -4687,3 +4687,30 @@ over the scheduler's reader, the rep's confirmations, the mirrors, the relay, th
 `reason` convention are covered by unit and contract tests only). A transfer between two reps'
 custody locations (contract test only). The CRM's `GET /v1/admin/samples/stock-locations` against
 the live ERP.
+
+## 2026-12-24: the baseline recaptured, canonical slugs, numbers compared as numbers (docs/ADR-0024)
+
+Run against CrossEngin **`02448069`** (the agent gate) and **`0b2c03db`** (the service-token gate:
+another session merged into the checkout between the two runs; the served schema was the same, and
+each gate's own check found no file changed during its run). The ERP's `dist` was not rebuilt here.
+
+| gate | result |
+|---|---|
+| `LIVE_RECAPTURE_BASELINE=1 ./scripts/verify-live-erp.sh` (first run) | recaptured `baseline.json` (59 entities), then failed in codegen: the ERP now serves a `file` input (`Expense.receipt`, `Candidate.cv_file`, `JobApplication.cv_file`) the ACL's schema did not know; added and regenerated |
+| `./scripts/verify-live-erp.sh` (second run) | **71 driver checks, 0 failures**, every shell check passed; `baseline.json` byte-identical to what the ERP serves the agent |
+| `./scripts/verify-live-erp-service-token.sh`, **without** `LIVE_ALLOW_BASELINE_DRIFT` | **145 checks (94 + 51), 0 failures**; the baseline identical apart from the caller's own block |
+
+New in these runs:
+
+| check | result |
+|---|---|
+| `resourceSlug` against the served schema | equal for 59 of 59 entities; the five respelled: `activities`, `bills-of-materials`, `currencies`, `journal-entries`, `opportunities` |
+| each canonical path, and each old spelling | canonical 200 with no `Deprecation`; old spelling 200 with `Deprecation: @1797552000` |
+| every request the shipped CRM code made in the agent run (83) | none named a deprecated slug |
+| `list_price[gte]=100` with `sort=list_price` through the ACL, four items priced 1500, 9, 100, 1000 | `["100.000","1000.000","1500.000"]` — numeric, where text order would put 1000 before 9 |
+| descending sort | `["1500.000","1000.000","100.000","9.000"]` |
+| `list_price[lt]=100.5` | `["100.000","9.000"]` |
+| raw `list_price[ne]=n/a` | 200 with **every** row; the ACL refuses that value before sending it |
+
+**Not proven here.** The `.xlsx` export and the deadline reminder do not touch the ERP; they were
+verified against the CRM's own database (ADR-0024, *Verified*).

@@ -1,9 +1,10 @@
 # ERP schema baseline
 
 `baseline.json` is a captured `GET /v1/meta/schema` from a real `operate-server`
-serving `pack-erp-core` — **54 entities**, captured 2026-12-16 by `scripts/verify-live-erp.sh`
-against CrossEngin `1dcc386` as the CRM's ERP agent (it was 51 before the ERP added
-`BankAccount`, `BankStatementLine` and `PaymentBankLine`). It exists so CI can run the drift check
+serving `pack-erp-core` — **59 entities**, captured 2026-12-24 by `scripts/verify-live-erp.sh`
+against CrossEngin `02448069` as the CRM's ERP agent (docs/ADR-0024). It was 51 before the ERP added
+`BankAccount`, `BankStatementLine` and `PaymentBankLine`, and 54 before it added `Activity` and the
+recruiting entities `Candidate`, `Interview`, `JobApplication` and `JobOpening`. It exists so CI can run the drift check
 without reaching a live server, and so a change in the ERP's served shape arrives
 as a reviewable diff rather than as a filter that quietly starts returning the
 wrong rows.
@@ -65,12 +66,13 @@ rows than it asked for, with no error anywhere.
 Three measured facts the CRM is built around. Each is a property of the ERP, not a
 choice of ours, and each one broke something before it was known:
 
-- **`updated_at` is served on nothing.** 0 of 54 entities declare it; 0 expose it
+- **`updated_at` is served on nothing.** 0 of 59 entities declare it; 0 expose it
   as filterable. So there is no incremental polling against `pack-erp-core` at
   all. `PollingChangeSource` asks the schema and reports
   `mode: "full_sweep"` rather than sending a filter the ERP would drop — a silent
   fallback would recreate the ERP's own dropped-filter bug one layer up.
-- **36 of 54 entities have no sortable fields whatsoever**, so a `sort` on them
+- **35 of 59 entities have no sortable fields whatsoever** (this line said 36 of 54; the 54-entity
+  capture measured 35 too), so a `sort` on them
   falls back to the view's default order without saying so. Keyset pagination over
   an unsorted view can revisit and skip rows.
 - **`CostCenter.code` is not filterable** — only `parent_id` and `manager_id` are.
@@ -79,6 +81,15 @@ choice of ours, and each one broke something before it was known:
   build a `JournalEntry`: a cost centre resolved this way is silently the wrong
   one. `LedgerAccount.account_code`, by contrast, *is* filterable, so the debit
   account alone could be resolved over the API.
+
+- **Slugs are served, not derived.** Each entity's `slug` is the path the ERP serves it at, and
+  five had an old spelling the ERP now serves only as a deprecated alias with a `Deprecation`
+  header (its ADR-0546: `currencys`, `journal-entrys`, `opportunitys`, `bill-of-materialss`,
+  `activitys`; the entity carries it as `legacySlug`). The CRM reads the slug from this capture
+  (`resourceSlug`) or from the tenant's served schema, and never requests a `legacySlug`.
+- **Integer and decimal fields compare and sort as numbers** (the ERP's ADR-0333), so the ACL
+  allows range filters and sorts on them, and refuses only a value that is not a plain decimal —
+  which the ERP would not compare at all, answering `[ne]` with every row (docs/ADR-0024).
 
 `baseline.json` is captured per tenant. With `--per-tenant-manifests` enabled a
 tenant on a custom manifest is served a different entity set, so this file

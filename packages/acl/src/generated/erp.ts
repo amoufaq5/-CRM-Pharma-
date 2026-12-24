@@ -3,12 +3,12 @@
 // Produced by @crm/acl codegen from GET /v1/meta/schema.
 // Regenerate with: pnpm erp:codegen && pnpm erp:codegen:baseline
 //
-// Hand-writing any of this is a bug waiting to happen. The ERP's pluraliser is
-// naive (Opportunity -> /v1/opportunitys), an unknown filter param is silently
-// ignored rather than rejected, and a non-sortable sort quietly falls back to the
-// view's default. Each failure is invisible and widens the result set.
+// Hand-writing any of this is a bug waiting to happen. The ERP's collection slugs
+// moved once already (Opportunity was served as opportunitys until the ERP's ADR-0546 and
+// is /v1/opportunities now, the old spelling a deprecated alias), and a non-sortable
+// sort quietly falls back to the view's default.
 
-export const SCHEMA_SHA256 = "17d48436839fea490c2ea7dc2cb34b33ac10c3401c8ab63b0b19fa49ef88fb26";
+export const SCHEMA_SHA256 = "40fd1bcc8af6ef60f913d422f6a67a26203a83af0f2dae199fb3da8d251b90ba";
 
 /** Account — Sales & CRM. Served at `/v1/accounts`. */
 export interface Account {
@@ -20,6 +20,16 @@ export interface Account {
   readonly website?: string;
   readonly billing_email: string; // classification: pii
   readonly country?: string;
+  readonly vat_number?: string;
+  readonly registration_scheme?: "CRN" | "MOM" | "MLS" | "700" | "SAG" | "NAT" | "GCC" | "IQA" | "PAS" | "OTH" | "TL";
+  readonly registration_id?: string;
+  readonly street?: string;
+  readonly building_number?: string;
+  readonly district?: string;
+  readonly city?: string;
+  readonly postal_code?: string;
+  readonly emirate?: "AUH" | "DXB" | "SHJ" | "AJM" | "UAQ" | "RAK" | "FUJ";
+  readonly governorate?: string;
 }
 
 /** Accounting Book — Accounting & GL. Served at `/v1/accounting-books`. */
@@ -32,6 +42,23 @@ export interface AccountingBook {
   readonly country?: string;
   readonly is_primary: boolean; // server-defaulted on create
   readonly is_active: boolean; // server-defaulted on create
+}
+
+/** Activity — Sales & CRM. Served at `/v1/activities`. */
+export interface Activity {
+  readonly id: string;
+  readonly kind: "call" | "meeting" | "email" | "task" | "note"; // server-defaulted on create
+  readonly subject: string;
+  readonly notes?: string;
+  readonly state: "open" | "done" | "cancelled"; // server-generated (sequence); server-defaulted on create
+  readonly due_at?: string;
+  readonly outcome?: string;
+  readonly owner_user_id?: string;
+  readonly lead_id?: string; // -> Lead
+  readonly opportunity_id?: string; // -> Opportunity
+  readonly account_id?: string; // -> Account
+  readonly contact_id?: string; // -> Contact
+  readonly quote_id?: string; // -> Quote
 }
 
 /** Bank Account — Finance. Served at `/v1/bank-accounts`. */
@@ -89,7 +116,7 @@ export interface BillLine {
   readonly purchase_order_line_id?: string; // -> PurchaseOrderLine
 }
 
-/** Bill Of Materials — Manufacturing. Served at `/v1/bill-of-materialss`. */
+/** Bill Of Materials — Manufacturing. Served at `/v1/bills-of-materials`. */
 export interface BillOfMaterials {
   readonly id: string;
   readonly bom_code: string; // unique
@@ -107,6 +134,26 @@ export interface BomLine {
   readonly component_item_id: string; // -> Item
   readonly quantity: string | number; // server-defaulted on create
   readonly scrap_pct: string | number; // server-defaulted on create
+}
+
+/** Candidate — recruiting. Served at `/v1/candidates`. */
+export interface Candidate {
+  readonly id: string;
+  readonly given_name: string; // classification: pii
+  readonly family_name: string; // classification: pii
+  readonly email?: string; // classification: pii
+  readonly phone?: string; // classification: pii
+  readonly location?: string; // classification: pii
+  readonly headline?: string;
+  readonly years_experience?: string | number;
+  readonly skills?: string;
+  readonly cv_text?: string; // classification: pii
+  readonly cv_file?: unknown; // classification: pii
+  readonly pool_status: "active" | "pooled" | "hired" | "anonymised"; // server-generated (sequence); server-defaulted on create
+  readonly pool_consent: boolean; // server-defaulted on create
+  readonly pool_consent_expires_on?: string; // server-generated (sequence)
+  readonly pooled_at?: string; // server-generated (sequence)
+  readonly anonymised_at?: string; // server-generated (sequence)
 }
 
 /** Contact — Sales & CRM. Served at `/v1/contacts`. */
@@ -132,7 +179,7 @@ export interface CostCenter {
   readonly is_active: boolean; // server-defaulted on create
 }
 
-/** Currency — Accounting & GL. Served at `/v1/currencys`. */
+/** Currency — Accounting & GL. Served at `/v1/currencies`. */
 export interface Currency {
   readonly id: string;
   readonly code: string; // unique
@@ -182,7 +229,8 @@ export interface ExchangeRate {
   readonly rate_type: "spot" | "average" | "closing" | "historical"; // server-defaulted on create
   readonly rate_date: string;
   readonly rate: string | number;
-  readonly source: "manual" | "ecb" | "central_bank" | "provider"; // server-defaulted on create
+  readonly source: "manual" | "ecb" | "central_bank" | "provider" | "peg"; // server-defaulted on create
+  readonly basis?: string;
 }
 
 /** Expense — Finance. Served at `/v1/expenses`. */
@@ -196,7 +244,7 @@ export interface Expense {
   readonly state: "draft" | "submitted" | "approved" | "reimbursed" | "rejected"; // server-generated (sequence); server-defaulted on create
   readonly incurred_on: string;
   readonly description?: string;
-  readonly receipt?: string;
+  readonly receipt?: unknown;
 }
 
 /** Fiscal Period — Accounting & GL. Served at `/v1/fiscal-periods`. */
@@ -249,14 +297,30 @@ export interface GoodsReceipt {
   readonly notes?: string;
 }
 
+/** Interview — recruiting. Served at `/v1/interviews`. */
+export interface Interview {
+  readonly id: string;
+  readonly application_id: string; // -> JobApplication
+  readonly interview_at: string;
+  readonly interviewer_id?: string; // -> Employee
+  readonly interview_mode: "in_person" | "video" | "phone_call"; // server-defaulted on create
+  readonly interview_status: "scheduled" | "completed" | "cancelled" | "missed"; // server-defaulted on create
+  readonly location?: string;
+  readonly meeting_link?: string;
+  readonly rating?: string | number;
+  readonly notes?: string; // classification: pii
+}
+
 /** Invoice — Finance. Served at `/v1/invoices`. */
 export interface Invoice {
   readonly id: string;
   readonly account_id: string; // -> Account
   readonly invoice_number: string; // server-generated (sequence); server-defaulted on create; unique
   readonly state: "draft" | "sent" | "paid" | "overdue" | "void"; // server-generated (sequence); server-defaulted on create
-  readonly document_type: "invoice" | "credit_note"; // server-defaulted on create
+  readonly document_type: "invoice" | "credit_note" | "debit_note"; // server-defaulted on create
   readonly credit_note_of?: string; // -> Invoice
+  readonly debit_note_of?: string; // -> Invoice
+  readonly preceding_invoice_id?: string; // -> Invoice
   readonly currency: string; // server-defaulted on create
   readonly booking_rate?: string | number; // server-generated (sequence)
   readonly subtotal: string | number; // server-defaulted on create
@@ -281,6 +345,11 @@ export interface InvoiceLine {
   readonly unit_price: string | number;
   readonly tax_rate_pct: string | number; // server-defaulted on create
   readonly tax_code_id?: string; // -> TaxCode
+  readonly item_type?: "goods" | "services";
+  readonly classification_code?: string;
+  readonly item_code_type?: "GS1" | "EGS";
+  readonly item_code?: string;
+  readonly unit_type?: string;
   readonly line_total: string | number;
 }
 
@@ -305,7 +374,54 @@ export interface Item {
   readonly status: "draft" | "active" | "discontinued"; // server-defaulted on create
 }
 
-/** Journal Entry — Accounting & GL. Served at `/v1/journal-entrys`. */
+/** Job Application — recruiting. Served at `/v1/job-applications`. */
+export interface JobApplication {
+  readonly id: string;
+  readonly opening_id: string; // -> JobOpening
+  readonly candidate_id: string; // -> Candidate
+  readonly stage: "new" | "screening" | "shortlisted" | "interview" | "offer" | "hired" | "rejected" | "talent_pool"; // server-generated (sequence); server-defaulted on create
+  readonly source: "careers_page" | "referral" | "agency" | "manual" | "talent_pool"; // server-defaulted on create
+  readonly years_experience?: string | number;
+  readonly skills?: string;
+  readonly location?: string; // classification: pii
+  readonly has_work_authorization?: boolean;
+  readonly answers?: string; // classification: pii
+  readonly cover_letter?: string; // classification: pii
+  readonly cv_text?: string; // classification: pii
+  readonly cv_file?: unknown; // classification: pii
+  readonly consent_to_process: boolean; // server-defaulted on create
+  readonly fit_result?: "fit" | "not_fit" | "needs_review"; // server-generated (sequence)
+  readonly fit_score?: string | number; // server-generated (sequence)
+  readonly fit_reasons?: string; // server-generated (sequence)
+  readonly screened_at?: string; // server-generated (sequence)
+  readonly override_decision?: "fit" | "not_fit";
+  readonly override_reason?: string; // classification: pii
+  readonly employee_id?: string; // -> Employee
+}
+
+/** Job Opening — recruiting. Served at `/v1/job-openings`. */
+export interface JobOpening {
+  readonly id: string;
+  readonly title: string;
+  readonly department_id?: string; // -> Department
+  readonly position_id?: string; // -> Position
+  readonly hiring_manager_id?: string; // -> Employee
+  readonly location?: string;
+  readonly work_mode: "on_site" | "hybrid" | "remote"; // server-defaulted on create
+  readonly employment_type: "full_time" | "part_time" | "contractor" | "intern" | "temporary"; // server-defaulted on create
+  readonly description?: string;
+  readonly status: "draft" | "open" | "paused" | "closed"; // server-generated (sequence); server-defaulted on create
+  readonly closes_on?: string;
+  readonly auto_screening: boolean; // server-defaulted on create
+  readonly min_years_experience?: string | number;
+  readonly required_skills?: string;
+  readonly accepted_locations?: string;
+  readonly requires_work_authorization: boolean; // server-defaulted on create
+  readonly screening_questions?: string;
+  readonly published_at?: string; // server-generated (sequence)
+}
+
+/** Journal Entry — Accounting & GL. Served at `/v1/journal-entries`. */
 export interface JournalEntry {
   readonly id: string;
   readonly entry_number: string; // server-generated (sequence); server-defaulted on create; unique
@@ -345,6 +461,9 @@ export interface Lead {
   readonly owner_id?: string; // -> Employee
   readonly estimated_value?: string | number; // classification: commercial_sensitive
   readonly notes?: string;
+  readonly converted_account_id?: string; // -> Account
+  readonly converted_contact_id?: string; // -> Contact
+  readonly converted_opportunity_id?: string; // -> Opportunity
 }
 
 /** Leave Request — Human Resources. Served at `/v1/leave-requests`. */
@@ -385,7 +504,7 @@ export interface MaintenanceOrder {
   readonly description?: string;
 }
 
-/** Opportunity — Sales & CRM. Served at `/v1/opportunitys`. */
+/** Opportunity — Sales & CRM. Served at `/v1/opportunities`. */
 export interface Opportunity {
   readonly id: string;
   readonly name: string;
@@ -619,6 +738,10 @@ export interface TaxCode {
   readonly kind: "sales" | "purchase" | "vat" | "gst" | "withholding" | "exempt"; // server-defaulted on create
   readonly jurisdiction?: string;
   readonly gl_account_code?: string;
+  readonly vat_category?: "S" | "Z" | "E" | "O" | "AE";
+  readonly exemption_code?: string;
+  readonly eta_tax_type?: "T1" | "T2" | "T3" | "T4" | "T5" | "T6" | "T7" | "T8" | "T9" | "T10" | "T11" | "T12" | "T13" | "T14" | "T15" | "T16" | "T17" | "T18" | "T19" | "T20";
+  readonly eta_tax_subtype?: string;
   readonly is_active: boolean; // server-defaulted on create
 }
 
@@ -746,503 +869,611 @@ export interface WorkOrder {
 export const ERP_ENTITY_META = {
   Account: {
     slug: "accounts",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["name", "status", "industry", "billing_email", "country"] as const,
     sortable: ["name", "status", "industry", "billing_email", "country"] as const,
     searchable: ["name", "industry", "billing_email"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   AccountingBook: {
     slug: "accounting-books",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: [] as const,
     sortable: [] as const,
     searchable: ["code", "name", "functional_currency"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
+  Activity: {
+    slug: "activities",
+    legacySlug: "activitys", // deprecated alias; never requested
+    stateField: "state",
+    filterable: ["subject", "kind", "state", "due_at", "owner_user_id", "opportunity_id", "account_id", "lead_id", "contact_id", "quote_id"] as const,
+    sortable: ["subject", "kind", "state", "due_at", "owner_user_id", "opportunity_id", "account_id"] as const,
+    searchable: ["subject"] as const,
+    transitions: ["complete", "cancel", "reopen"] as const,
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   BankAccount: {
     slug: "bank-accounts",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["ledger_account_id"] as const,
     sortable: [] as const,
     searchable: ["name", "currency", "account_identifier"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   BankStatementLine: {
     slug: "bank-statement-lines",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["booking_date", "amount", "currency", "description", "reference", "bank_account_id"] as const,
     sortable: ["booking_date", "amount", "currency", "description", "reference"] as const,
     searchable: ["currency", "description", "reference"] as const,
     transitions: [] as const,
-    numericFields: ["amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Bill: {
     slug: "bills",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["bill_number", "vendor_id", "bill_date", "due_date", "state", "total", "purchase_order_id"] as const,
     sortable: ["bill_number", "vendor_id", "bill_date", "due_date", "state", "total"] as const,
     searchable: ["bill_number"] as const,
     transitions: ["approve", "mark_overdue", "mark_paid", "void"] as const,
-    numericFields: ["subtotal", "tax_total", "total", "withholding_total", "booking_rate"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["subtotal", "tax_total", "total", "withholding_total", "booking_rate"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   BillLine: {
     slug: "bill-lines",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["bill_id", "item_id", "tax_code_id", "purchase_order_line_id"] as const,
     sortable: [] as const,
     searchable: ["description"] as const,
     transitions: [] as const,
-    numericFields: ["quantity", "unit_price", "amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["quantity", "unit_price", "amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   BillOfMaterials: {
-    slug: "bill-of-materialss",
+    slug: "bills-of-materials",
+    legacySlug: "bill-of-materialss", // deprecated alias; never requested
     stateField: null,
     filterable: ["item_id"] as const,
     sortable: [] as const,
     searchable: ["bom_code", "version", "notes"] as const,
     transitions: [] as const,
-    numericFields: ["output_quantity"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["output_quantity"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   BomLine: {
     slug: "bom-lines",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["bom_id", "component_item_id"] as const,
     sortable: [] as const,
     searchable: [] as const,
     transitions: [] as const,
-    numericFields: ["quantity", "scrap_pct"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["quantity", "scrap_pct"] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
+  Candidate: {
+    slug: "candidates",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: "pool_status",
+    filterable: ["given_name", "family_name", "headline", "skills", "pool_status", "pool_consent_expires_on"] as const,
+    sortable: ["given_name", "family_name", "headline", "skills", "pool_status", "pool_consent_expires_on"] as const,
+    searchable: ["given_name", "family_name", "headline", "skills"] as const,
+    transitions: ["add_to_pool", "remove_from_pool", "mark_hired", "anonymise"] as const,
+    numericFields: ["years_experience"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Contact: {
     slug: "contacts",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["account_id"] as const,
     sortable: [] as const,
     searchable: ["given_name", "family_name", "title", "email", "phone"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   CostCenter: {
     slug: "cost-centers",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["parent_id", "manager_id"] as const,
     sortable: [] as const,
     searchable: ["code", "name"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Currency: {
-    slug: "currencys",
+    slug: "currencies",
+    legacySlug: "currencys", // deprecated alias; never requested
     stateField: null,
     filterable: [] as const,
     sortable: [] as const,
     searchable: ["code", "name", "symbol"] as const,
     transitions: [] as const,
-    numericFields: ["decimal_places"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["decimal_places"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Department: {
     slug: "departments",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["dept_code", "name", "cost_center", "status", "parent_department_id", "manager_id"] as const,
     sortable: ["dept_code", "name", "cost_center", "status"] as const,
     searchable: ["dept_code", "name", "cost_center"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Employee: {
     slug: "employees",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["employee_number", "given_name", "family_name", "work_email", "department_id", "status", "position_id", "manager_id"] as const,
     sortable: ["employee_number", "given_name", "family_name", "work_email", "department_id", "status"] as const,
     searchable: ["employee_number", "given_name", "family_name", "work_email"] as const,
     transitions: [] as const,
-    numericFields: ["annual_salary"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["annual_salary"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   ExchangeRate: {
     slug: "exchange-rates",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["from_currency_id", "to_currency_id"] as const,
     sortable: [] as const,
-    searchable: [] as const,
+    searchable: ["basis"] as const,
     transitions: [] as const,
-    numericFields: ["rate"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["rate"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Expense: {
     slug: "expenses",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["expense_number", "employee_id", "category", "amount", "state", "incurred_on"] as const,
     sortable: ["expense_number", "employee_id", "category", "amount", "state", "incurred_on"] as const,
     searchable: ["expense_number"] as const,
     transitions: ["submit", "approve", "reimburse", "reject"] as const,
-    numericFields: ["amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   FiscalPeriod: {
     slug: "fiscal-periods",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "status",
     filterable: ["status", "fiscal_year_id"] as const,
     sortable: [] as const,
     searchable: ["name"] as const,
     transitions: ["start_close", "close", "reopen", "lock"] as const,
-    numericFields: ["period_number"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["period_number"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   FiscalYear: {
     slug: "fiscal-years",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: [] as const,
     sortable: [] as const,
     searchable: ["code", "name"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   FixedAsset: {
     slug: "fixed-assets",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["state", "ledger_account_id"] as const,
     sortable: [] as const,
     searchable: ["asset_tag", "name"] as const,
     transitions: ["send_to_maintenance", "return_to_service", "retire", "dispose"] as const,
-    numericFields: ["acquisition_cost", "useful_life_months", "salvage_value"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["acquisition_cost", "useful_life_months", "salvage_value"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   GoodsReceipt: {
     slug: "goods-receipts",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["grn_number", "purchase_order_id", "warehouse_id", "received_date", "status"] as const,
     sortable: ["grn_number", "purchase_order_id", "warehouse_id", "received_date", "status"] as const,
     searchable: ["grn_number"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
+  Interview: {
+    slug: "interviews",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: null,
+    filterable: ["application_id", "interview_at", "interviewer_id", "interview_mode", "interview_status"] as const,
+    sortable: ["application_id", "interview_at", "interviewer_id", "interview_mode", "interview_status"] as const,
+    searchable: [] as const,
+    transitions: [] as const,
+    numericFields: ["rating"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Invoice: {
     slug: "invoices",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
-    filterable: ["invoice_number", "account_id", "state", "total", "currency", "due_date", "credit_note_of"] as const,
+    filterable: ["invoice_number", "account_id", "state", "total", "currency", "due_date", "credit_note_of", "debit_note_of", "preceding_invoice_id"] as const,
     sortable: ["invoice_number", "account_id", "state", "total", "currency", "due_date"] as const,
     searchable: ["invoice_number", "currency"] as const,
     transitions: ["send", "mark_overdue", "mark_paid", "void"] as const,
-    numericFields: ["booking_rate", "subtotal", "tax_total", "total", "withholding_total", "credit_amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["booking_rate", "subtotal", "tax_total", "total", "withholding_total", "credit_amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   InvoiceLine: {
     slug: "invoice-lines",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["invoice_id", "tax_code_id"] as const,
     sortable: [] as const,
-    searchable: ["description"] as const,
+    searchable: ["description", "classification_code", "item_code", "unit_type"] as const,
     transitions: [] as const,
-    numericFields: ["position", "quantity", "unit_price", "tax_rate_pct", "line_total"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["position", "quantity", "unit_price", "tax_rate_pct", "line_total"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Item: {
     slug: "items",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["sku", "name", "item_type", "category", "list_price", "status"] as const,
     sortable: ["sku", "name", "item_type", "category", "list_price", "status"] as const,
     searchable: ["sku", "name", "category"] as const,
     transitions: [] as const,
-    numericFields: ["standard_cost", "list_price", "reorder_point", "reorder_quantity", "weight_kg"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["standard_cost", "list_price", "reorder_point", "reorder_quantity", "weight_kg"] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
+  JobApplication: {
+    slug: "job-applications",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: "stage",
+    filterable: ["candidate_id", "opening_id", "stage", "fit_result", "fit_score", "source", "employee_id"] as const,
+    sortable: ["candidate_id", "opening_id", "stage", "fit_result", "fit_score", "source"] as const,
+    searchable: [] as const,
+    transitions: ["begin_review", "shortlist", "schedule_interview", "make_offer", "hire", "reject", "move_to_pool"] as const,
+    numericFields: ["years_experience", "fit_score"] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
+  JobOpening: {
+    slug: "job-openings",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: "status",
+    filterable: ["title", "status", "department_id", "location", "employment_type", "closes_on", "position_id", "hiring_manager_id"] as const,
+    sortable: ["title", "status", "department_id", "location", "employment_type", "closes_on"] as const,
+    searchable: ["title", "location"] as const,
+    transitions: ["publish", "pause", "resume", "close", "reopen"] as const,
+    numericFields: ["min_years_experience"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   JournalEntry: {
-    slug: "journal-entrys",
+    slug: "journal-entries",
+    legacySlug: "journal-entrys", // deprecated alias; never requested
     stateField: "state",
     filterable: ["entry_number", "entry_date", "source", "state", "book_id", "fiscal_period_id"] as const,
     sortable: ["entry_number", "entry_date", "source", "state"] as const,
     searchable: ["entry_number"] as const,
     transitions: ["post", "reverse"] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   JournalLine: {
     slug: "journal-lines",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["journal_entry_id", "ledger_account_id", "cost_center_id"] as const,
     sortable: [] as const,
     searchable: ["description", "currency"] as const,
     transitions: [] as const,
-    numericFields: ["debit", "credit", "fx_rate", "functional_debit", "functional_credit"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["debit", "credit", "fx_rate", "functional_debit", "functional_credit"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Lead: {
     slug: "leads",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
-    filterable: ["state", "owner_id"] as const,
+    filterable: ["state", "owner_id", "converted_account_id", "converted_contact_id", "converted_opportunity_id"] as const,
     sortable: [] as const,
     searchable: ["full_name", "company", "email", "phone", "notes"] as const,
     transitions: ["start_working", "qualify", "convert", "disqualify"] as const,
-    numericFields: ["estimated_value"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["estimated_value"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   LeaveRequest: {
     slug: "leave-requests",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["request_number", "employee_id", "leave_type", "start_date", "end_date", "state"] as const,
     sortable: ["request_number", "employee_id", "leave_type", "start_date", "end_date", "state"] as const,
     searchable: ["request_number"] as const,
     transitions: ["submit", "approve", "reject", "cancel"] as const,
-    numericFields: ["days"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["days"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   LedgerAccount: {
     slug: "ledger-accounts",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["account_code", "name", "account_type", "status"] as const,
     sortable: ["account_code", "name", "account_type", "status"] as const,
     searchable: ["account_code", "name"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   MaintenanceOrder: {
     slug: "maintenance-orders",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["state", "fixed_asset_id", "assignee_id"] as const,
     sortable: [] as const,
     searchable: ["mo_number", "description"] as const,
     transitions: ["schedule", "start", "complete", "cancel"] as const,
-    numericFields: ["cost"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["cost"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Opportunity: {
-    slug: "opportunitys",
+    slug: "opportunities",
+    legacySlug: "opportunitys", // deprecated alias; never requested
     stateField: "stage",
     filterable: ["stage", "account_id", "owner_id"] as const,
     sortable: [] as const,
     searchable: ["name", "currency", "lost_reason"] as const,
     transitions: ["advance_to_qualification", "advance_to_proposal", "advance_to_negotiation", "win", "lose"] as const,
-    numericFields: ["amount", "probability_pct"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["amount", "probability_pct"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Payment: {
     slug: "payments",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["payment_number", "direction", "method", "amount", "currency", "state", "account_id", "invoice_id", "bill_id", "bank_statement_line_id"] as const,
     sortable: ["payment_number", "direction", "method", "amount", "currency", "state"] as const,
     searchable: ["payment_number", "currency"] as const,
     transitions: ["submit", "complete", "fail", "refund"] as const,
-    numericFields: ["amount", "cash_amount", "fee_amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["amount", "cash_amount", "fee_amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   PaymentBankLine: {
     slug: "payment-bank-lines",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["payment_id", "bank_statement_line_id"] as const,
     sortable: [] as const,
     searchable: [] as const,
     transitions: [] as const,
-    numericFields: ["amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Position: {
     slug: "positions",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["code", "title", "department_id", "job_grade", "status"] as const,
     sortable: ["code", "title", "department_id", "job_grade", "status"] as const,
     searchable: ["code", "title"] as const,
     transitions: [] as const,
-    numericFields: ["headcount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["headcount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   PriceList: {
     slug: "price-lists",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: [] as const,
     sortable: [] as const,
     searchable: ["code", "name", "currency"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   PriceListItem: {
     slug: "price-list-items",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["price_list_id", "item_id"] as const,
     sortable: [] as const,
     searchable: [] as const,
     transitions: [] as const,
-    numericFields: ["unit_price", "min_quantity"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["unit_price", "min_quantity"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Project: {
     slug: "projects",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["state", "account_id", "manager_id"] as const,
     sortable: [] as const,
     searchable: ["project_code", "name", "currency"] as const,
     transitions: ["activate", "hold", "resume", "complete", "cancel"] as const,
-    numericFields: ["budget"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["budget"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   ProjectTask: {
     slug: "project-tasks",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["state", "project_id", "assignee_id"] as const,
     sortable: [] as const,
     searchable: ["name"] as const,
     transitions: ["start", "submit_review", "complete", "cancel"] as const,
-    numericFields: ["estimated_hours"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["estimated_hours"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   PurchaseOrder: {
     slug: "purchase-orders",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["po_number", "vendor_id", "state", "order_date", "total", "currency", "warehouse_id"] as const,
     sortable: ["po_number", "vendor_id", "state", "order_date", "total", "currency"] as const,
     searchable: ["po_number", "currency"] as const,
     transitions: ["submit", "approve", "receive", "close", "cancel"] as const,
-    numericFields: ["subtotal", "tax_total", "total"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["subtotal", "tax_total", "total"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   PurchaseOrderLine: {
     slug: "purchase-order-lines",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["purchase_order_id", "item_id"] as const,
     sortable: [] as const,
     searchable: ["description"] as const,
     transitions: [] as const,
-    numericFields: ["quantity", "unit_price", "received_quantity", "line_total"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["quantity", "unit_price", "received_quantity", "line_total"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Quote: {
     slug: "quotes",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["state", "account_id", "opportunity_id"] as const,
     sortable: [] as const,
     searchable: ["quote_number", "currency"] as const,
     transitions: ["send", "accept", "reject", "expire"] as const,
-    numericFields: ["subtotal", "tax_total", "total"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["subtotal", "tax_total", "total"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   QuoteLine: {
     slug: "quote-lines",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["quote_id", "item_id"] as const,
     sortable: [] as const,
     searchable: ["description"] as const,
     transitions: [] as const,
-    numericFields: ["quantity", "unit_price", "discount_pct", "line_total"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["quantity", "unit_price", "discount_pct", "line_total"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   SalesOrder: {
     slug: "sales-orders",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["state", "account_id", "quote_id"] as const,
     sortable: [] as const,
     searchable: ["so_number", "currency"] as const,
     transitions: ["confirm", "fulfill", "invoice", "close", "cancel"] as const,
-    numericFields: ["subtotal", "tax_total", "total"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["subtotal", "tax_total", "total"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   SalesOrderLine: {
     slug: "sales-order-lines",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["sales_order_id", "item_id"] as const,
     sortable: [] as const,
     searchable: ["description"] as const,
     transitions: [] as const,
-    numericFields: ["quantity", "fulfilled_quantity", "unit_price", "line_total"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["quantity", "fulfilled_quantity", "unit_price", "line_total"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Shipment: {
     slug: "shipments",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["state", "sales_order_id", "warehouse_id"] as const,
     sortable: [] as const,
     searchable: ["shipment_number", "carrier", "tracking_number"] as const,
     transitions: ["pick", "pack", "ship", "deliver", "cancel"] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   StockLevel: {
     slug: "stock-levels",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["item_id", "warehouse_id", "quantity_on_hand", "quantity_reserved", "quantity_incoming", "bin_location"] as const,
     sortable: ["item_id", "warehouse_id", "quantity_on_hand", "quantity_reserved", "quantity_incoming", "bin_location"] as const,
     searchable: ["bin_location"] as const,
     transitions: [] as const,
-    numericFields: ["quantity_on_hand", "quantity_reserved", "quantity_incoming"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["quantity_on_hand", "quantity_reserved", "quantity_incoming"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   StockMovement: {
     slug: "stock-movements",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["created_at", "occurred_at", "movement_type", "item_id", "warehouse_id", "quantity", "lot_number", "expiry_date", "reference", "transfer_out_movement_id", "destination_warehouse_id", "responsible_employee_id", "witness_employee_id"] as const,
     sortable: ["created_at", "occurred_at", "movement_type", "item_id", "warehouse_id", "quantity", "lot_number", "expiry_date", "reference", "transfer_out_movement_id", "destination_warehouse_id"] as const,
     searchable: ["reference", "lot_number"] as const,
     transitions: [] as const,
-    numericFields: ["quantity"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["quantity"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   TaxCode: {
     slug: "tax-codes",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: [] as const,
     sortable: [] as const,
-    searchable: ["code", "name", "jurisdiction", "gl_account_code"] as const,
+    searchable: ["code", "name", "jurisdiction", "gl_account_code", "exemption_code", "eta_tax_subtype"] as const,
     transitions: [] as const,
-    numericFields: ["rate_pct"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["rate_pct"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   TaxJurisdiction: {
     slug: "tax-jurisdictions",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: [] as const,
     sortable: [] as const,
     searchable: ["code", "name", "region", "registration_number", "filing_currency"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   TaxReturn: {
     slug: "tax-returns",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["state", "jurisdiction_id", "fiscal_period_id"] as const,
     sortable: [] as const,
     searchable: ["return_number", "currency", "filing_reference", "remittance_entry_number"] as const,
     transitions: ["mark_ready", "file", "mark_paid", "amend", "refile", "reverse_payment"] as const,
-    numericFields: ["output_tax", "input_tax", "net_payable", "remittance_count"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["output_tax", "input_tax", "net_payable", "remittance_count"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   TaxRule: {
     slug: "tax-rules",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["jurisdiction_id", "tax_code_id"] as const,
     sortable: [] as const,
     searchable: ["name"] as const,
     transitions: [] as const,
-    numericFields: ["rate_pct", "priority"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["rate_pct", "priority"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Timesheet: {
     slug: "timesheets",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["state", "employee_id", "project_id", "project_task_id"] as const,
     sortable: [] as const,
     searchable: ["notes"] as const,
     transitions: ["submit", "approve", "reject"] as const,
-    numericFields: ["hours"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["hours"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Vendor: {
     slug: "vendors",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["vendor_code", "name", "status", "payment_terms", "country"] as const,
     sortable: ["vendor_code", "name", "status", "payment_terms", "country"] as const,
     searchable: ["vendor_code", "name"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Warehouse: {
     slug: "warehouses",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["code", "name", "warehouse_type", "custodian_employee_id", "city", "country", "status"] as const,
     sortable: ["code", "name", "warehouse_type", "custodian_employee_id", "city", "country", "status"] as const,
     searchable: ["code", "name", "city"] as const,
     transitions: [] as const,
-    numericFields: [] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   WhtCertificate: {
     slug: "wht-certificates",
+    legacySlug: null, // deprecated alias; never requested
     stateField: null,
     filterable: ["invoice_id", "account_id"] as const,
     sortable: [] as const,
     searchable: ["certificate_number", "certificate_ref", "currency"] as const,
     transitions: [] as const,
-    numericFields: ["amount"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   WorkOrder: {
     slug: "work-orders",
+    legacySlug: null, // deprecated alias; never requested
     stateField: "state",
     filterable: ["state", "item_id", "bom_id", "warehouse_id"] as const,
     sortable: [] as const,
     searchable: ["wo_number"] as const,
     transitions: ["release", "start", "complete", "cancel"] as const,
-    numericFields: ["quantity", "completed_quantity"] as const, // range filters and sorts on these are WRONG on --store pg (R19)
+    numericFields: ["quantity", "completed_quantity"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
 } as const;
 
 export type ErpEntityName = keyof typeof ERP_ENTITY_META;
 
-export const ERP_ENTITY_NAMES = ["Account", "AccountingBook", "BankAccount", "BankStatementLine", "Bill", "BillLine", "BillOfMaterials", "BomLine", "Contact", "CostCenter", "Currency", "Department", "Employee", "ExchangeRate", "Expense", "FiscalPeriod", "FiscalYear", "FixedAsset", "GoodsReceipt", "Invoice", "InvoiceLine", "Item", "JournalEntry", "JournalLine", "Lead", "LeaveRequest", "LedgerAccount", "MaintenanceOrder", "Opportunity", "Payment", "PaymentBankLine", "Position", "PriceList", "PriceListItem", "Project", "ProjectTask", "PurchaseOrder", "PurchaseOrderLine", "Quote", "QuoteLine", "SalesOrder", "SalesOrderLine", "Shipment", "StockLevel", "StockMovement", "TaxCode", "TaxJurisdiction", "TaxReturn", "TaxRule", "Timesheet", "Vendor", "Warehouse", "WhtCertificate", "WorkOrder"] as const;
+export const ERP_ENTITY_NAMES = ["Account", "AccountingBook", "Activity", "BankAccount", "BankStatementLine", "Bill", "BillLine", "BillOfMaterials", "BomLine", "Candidate", "Contact", "CostCenter", "Currency", "Department", "Employee", "ExchangeRate", "Expense", "FiscalPeriod", "FiscalYear", "FixedAsset", "GoodsReceipt", "Interview", "Invoice", "InvoiceLine", "Item", "JobApplication", "JobOpening", "JournalEntry", "JournalLine", "Lead", "LeaveRequest", "LedgerAccount", "MaintenanceOrder", "Opportunity", "Payment", "PaymentBankLine", "Position", "PriceList", "PriceListItem", "Project", "ProjectTask", "PurchaseOrder", "PurchaseOrderLine", "Quote", "QuoteLine", "SalesOrder", "SalesOrderLine", "Shipment", "StockLevel", "StockMovement", "TaxCode", "TaxJurisdiction", "TaxReturn", "TaxRule", "Timesheet", "Vendor", "Warehouse", "WhtCertificate", "WorkOrder"] as const;
 
 /** Entities carrying a lifecycle, and the transitions each accepts. */
 export type ErpTransition = {
+  readonly Activity: "complete" | "cancel" | "reopen";
   readonly Bill: "approve" | "mark_overdue" | "mark_paid" | "void";
+  readonly Candidate: "add_to_pool" | "remove_from_pool" | "mark_hired" | "anonymise";
   readonly Expense: "submit" | "approve" | "reimburse" | "reject";
   readonly FiscalPeriod: "start_close" | "close" | "reopen" | "lock";
   readonly FixedAsset: "send_to_maintenance" | "return_to_service" | "retire" | "dispose";
   readonly Invoice: "send" | "mark_overdue" | "mark_paid" | "void";
+  readonly JobApplication: "begin_review" | "shortlist" | "schedule_interview" | "make_offer" | "hire" | "reject" | "move_to_pool";
+  readonly JobOpening: "publish" | "pause" | "resume" | "close" | "reopen";
   readonly JournalEntry: "post" | "reverse";
   readonly Lead: "start_working" | "qualify" | "convert" | "disqualify";
   readonly LeaveRequest: "submit" | "approve" | "reject" | "cancel";
