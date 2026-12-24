@@ -609,6 +609,9 @@ export async function warnExpiringLicences(tx: PoolClient, tenantId: string, on:
         subject: "A prescriber's licence is about to run out",
         body: `${licence.hcp_name}'s licence ${licence.licence_number} (${licence.issuing_authority}) runs out on ${licence.valid_to}, in ${String(licence.days_left)} day(s).`,
         dedupKey: `hcp_licence_expiring:${licence.licence_id}:${licence.valid_to}`,
+        // The licence is the subject (0232): renewed, replaced, revoked or past, it settles.
+        subjectTable: "crm.hcp_licence",
+        subjectId: licence.licence_id,
         payload: { licenceId: licence.licence_id, erpContactId: licence.erp_contact_id, validTo: licence.valid_to },
       });
       if (result.created) notified += 1;

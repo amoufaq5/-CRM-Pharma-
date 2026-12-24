@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { withAttribution, withTenantContext } from "@crm/db";
+import { ConfigFourEyesError, fourEyesRequired, withAttribution, withTenantContext } from "@crm/db";
 import { TENANT_COUNT_APPROVAL as TENANT, registerFixtureTenant, testPool } from "@crm/db/testing";
 
 import {
@@ -13,7 +13,8 @@ import {
   setCountApprovalPolicy,
   submitCount,
 } from "./count-approval.js";
-import { CountAdjustmentError, SampleCountError, translateSampleError } from "./errors.js";
+import { cancelAbsence, recordAbsence } from "./absence.js";
+import { CountAdjustmentError, RepAbsenceError, SampleCountError, translateSampleError } from "./errors.js";
 import {
   cancelCount,
   commitCount,
@@ -59,17 +60,33 @@ describe("count approval", () => {
     return translateSampleError(caught);
   };
 
-  const policy = (tx: PoolClient, units: number, controlledAlways = true, hours = 48): Promise<unknown> =>
-    withAttribution(tx, { repProfileId: ADMIN, reason: "fixture: count approval policy" }, (a) =>
-      setCountApprovalPolicy(a, TENANT, { auto_approve_units: String(units), controlled_always: controlledAlways, escalate_after_hours: hours }),
-    );
+  /**
+   * Sets the policy for a test. Letting more through takes two administrators since 0230
+   * (docs/ADR-0023), and this suite is about who approves a COUNT, not about who changed the
+   * policy — a second administrator would also join every approver list it asserts on. So the
+   * fixture writes with the configuration trigger off; the two-person rule itself is asserted at
+   * the end of this file and through the API (count-approval-routes.contract.test.ts).
+   */
+  const policy = async (tx: PoolClient, units: number, controlledAlways = true, hours = 48): Promise<unknown> => {
+    await tx.query("ALTER TABLE crm.count_approval_policy DISABLE TRIGGER count_approval_policy_config_attribution");
+    try {
+      return await setCountApprovalPolicy(tx, TENANT, {
+        auto_approve_units: String(units),
+        controlled_always: controlledAlways,
+        escalate_after_hours: hours,
+      });
+    } finally {
+      await tx.query("ALTER TABLE crm.count_approval_policy ENABLE TRIGGER count_approval_policy_config_attribution");
+    }
+  };
 
   const reset = async (): Promise<void> => {
     await inTenant(async (tx) => {
-      for (const t of ["crm.sample_transaction", "crm.sample_holding", "crm.sample_count_adjustment", "crm.sample_count", "crm.sample_count_line"]) {
+      for (const t of ["crm.sample_transaction", "crm.sample_holding", "crm.sample_count_adjustment", "crm.sample_count", "crm.sample_count_line", "crm.rep_absence"]) {
         await tx.query(`ALTER TABLE ${t} DISABLE TRIGGER USER`);
       }
       try {
+        await tx.query("DELETE FROM crm.rep_absence WHERE tenant_id = $1", [TENANT]);
         await tx.query("DELETE FROM crm.notification_delivery WHERE tenant_id = $1", [TENANT]);
         await tx.query("DELETE FROM crm.notification WHERE tenant_id = $1", [TENANT]);
         await tx.query("DELETE FROM crm.outbox WHERE tenant_id = $1", [TENANT]);
@@ -80,7 +97,7 @@ describe("count approval", () => {
         await tx.query("DELETE FROM crm.sample_holding WHERE tenant_id = $1", [TENANT]);
         await tx.query("DELETE FROM crm.sample_lot WHERE tenant_id = $1", [TENANT]);
       } finally {
-        for (const t of ["crm.sample_transaction", "crm.sample_holding", "crm.sample_count_adjustment", "crm.sample_count", "crm.sample_count_line"]) {
+        for (const t of ["crm.sample_transaction", "crm.sample_holding", "crm.sample_count_adjustment", "crm.sample_count", "crm.sample_count_line", "crm.rep_absence"]) {
           await tx.query(`ALTER TABLE ${t} ENABLE TRIGGER USER`);
         }
       }
@@ -290,9 +307,17 @@ describe("count approval", () => {
     await inTenant(async (tx) => {
       const { countId, lot } = await countWith(tx, 7);
       const { adjustmentId } = await submitCount(tx, TENANT, countId, REP);
+      // docs/ADR-0023 §5: while a request is waiting its notices are about something still open,
+      // so retention keeps them.
+      const open = async (): Promise<boolean> =>
+        (await tx.query<{ open: boolean }>("SELECT crm.notification_subject_open('crm.sample_count_adjustment', $1) AS open", [adjustmentId]))
+          .rows[0]!.open;
+      expect(await open()).toBe(true);
       const short = await refuses(tx, () => decideCountAdjustment(tx, TENANT, adjustmentId!, SUP, "reject", "no"));
       expect((short as CountAdjustmentError).code).toBe("reason");
       const d = await decideCountAdjustment(tx, TENANT, adjustmentId!, SUP, "reject", "count the second shelf again");
+      // Rejected, the rep still owes a recount: still open.
+      expect(await open()).toBe(true);
       expect(d.adjustment).toMatchObject({ status: "rejected", rejection_reason: "count the second shelf again" });
       expect((await getCount(tx, countId))?.status).toBe("open");
       expect(await onHand(tx, lot.id)).toBe("10.000");
@@ -300,6 +325,8 @@ describe("count approval", () => {
       await recordCountLine(tx, TENANT, { countId, lotId: lot.id, countedQuantity: 10 });
       const again = await submitCount(tx, TENANT, countId, REP);
       expect(again.status).toBe("committed");
+      // The recount settled it: the old request's notices are about nothing open now.
+      expect(await open()).toBe(false);
     });
   });
 
@@ -370,6 +397,153 @@ describe("count approval", () => {
       expect(edit.message).toMatch(/decided as it was filed|filed/);
       const del = await refuses(tx, () => tx.query(`DELETE FROM crm.sample_count_adjustment WHERE id = $1`, [adjustmentId]));
       expect(del.message).toMatch(/is not deleted/);
+    });
+  });
+
+  // ---- docs/ADR-0023 §1: the absence calendar ---------------------------------------------------
+
+  const today = (): string => new Date().toISOString().slice(0, 10);
+  const inDays = (n: number): string => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+  const away = (
+    tx: PoolClient,
+    rep: string,
+    opts: { delegate?: string; by?: string; from?: string; to?: string } = {},
+  ): Promise<{ absence: { id: string }; told: number }> =>
+    recordAbsence(tx, TENANT, {
+      repProfileId: rep,
+      startsOn: opts.from ?? today(),
+      endsOn: opts.to ?? inDays(5),
+      delegateRepProfileId: opts.delegate ?? null,
+      reason: "annual leave",
+      recordedBy: opts.by ?? rep,
+    });
+
+  it("an approver who is away passes the request up at once, without waiting for the escalation period", async () => {
+    await inTenant(async (tx) => {
+      const { countId } = await countWith(tx, 7);
+      const { adjustmentId } = await submitCount(tx, TENANT, countId, REP);
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: SUP, level: 0, standing: "supervisor" }]);
+
+      const { absence } = await away(tx, SUP);
+      // At once: the 48-hour period has not passed, and the next level is already asked.
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: SENIOR, level: 1, standing: "escalated" }]);
+      const { rows: told } = await tx.query(
+        `SELECT recipient_rep_profile_id, subject_table, subject_id FROM crm.notification
+          WHERE kind = 'sample_count_awaiting_approval' ORDER BY recipient_rep_profile_id`,
+      );
+      expect(told.map((t) => t.recipient_rep_profile_id)).toEqual([SUP, SENIOR]);
+      // The request is the notice's subject, so retention asks whether it is still open (0232).
+      expect(told.every((t) => t.subject_table === "crm.sample_count_adjustment" && t.subject_id === adjustmentId)).toBe(true);
+      const absent = await refuses(tx, () => decideCountAdjustment(tx, TENANT, adjustmentId!, SUP, "approve", null));
+      expect((absent as CountAdjustmentError).code).toBe("not_approver");
+
+      // Back early: cancelling the absence gives it back to the supervisor.
+      await cancelAbsence(tx, TENANT, absence.id, SUP, "back early from leave");
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: SUP, level: 0, standing: "supervisor" }]);
+    });
+  });
+
+  it("an absent approver's delegate decides in their place, and is told", async () => {
+    await inTenant(async (tx) => {
+      const { countId } = await countWith(tx, 7);
+      const { adjustmentId } = await submitCount(tx, TENANT, countId, REP);
+      const { told } = await away(tx, SUP, { delegate: STOCKKEEPER });
+      expect(told).toBe(1);
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: STOCKKEEPER, level: 0, standing: "delegate" }]);
+      expect((await approvalQueue(tx, STOCKKEEPER)).map((q) => [q.id, q.standing])).toEqual([[adjustmentId, "delegate"]]);
+      const d = await decideCountAdjustment(tx, TENANT, adjustmentId!, STOCKKEEPER, "approve", "decided while the manager is away");
+      expect(d.adjustment).toMatchObject({ status: "approved", decided_by: STOCKKEEPER, decided_as: "delegate" });
+    });
+  });
+
+  it("a delegate is never the rep or whoever counted, and an absent delegate is passed over", async () => {
+    await inTenant(async (tx) => {
+      // The supervisor names the rep: the rep cannot decide their own count, so it goes up.
+      const { countId } = await countWith(tx, 7);
+      const { adjustmentId } = await submitCount(tx, TENANT, countId, REP);
+      const named = await away(tx, SUP, { delegate: REP });
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: SENIOR, level: 1, standing: "escalated" }]);
+      const own = await refuses(tx, () => decideCountAdjustment(tx, TENANT, adjustmentId!, REP, "approve", null));
+      expect((own as CountAdjustmentError).code).toBe("four_eyes");
+      await cancelAbsence(tx, TENANT, named.absence.id, SUP, "named the wrong person");
+
+      // A delegate who is away too is no delegate: up a level.
+      await away(tx, SUP, { delegate: STOCKKEEPER });
+      await away(tx, STOCKKEEPER, { from: inDays(-1), to: inDays(2) });
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: SENIOR, level: 1, standing: "escalated" }]);
+    });
+  });
+
+  it("with every manager away, the administrators decide; with the administrator away too, they still do", async () => {
+    await inTenant(async (tx) => {
+      const { countId } = await countWith(tx, 7);
+      const { adjustmentId } = await submitCount(tx, TENANT, countId, REP);
+      await away(tx, SUP);
+      await away(tx, SENIOR);
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: ADMIN, level: null, standing: "administrator" }]);
+      // Somebody has to be able to decide: an absent administrator with nobody to take over stays.
+      await away(tx, ADMIN);
+      expect(await approversFor(tx, adjustmentId!)).toEqual([{ rep_profile_id: ADMIN, level: null, standing: "administrator" }]);
+    });
+  });
+
+  it("an absence is recorded by the person, a manager over them or an administrator; never edited, overlapped or deleted", async () => {
+    await inTenant(async (tx) => {
+      const notMine = await refuses(tx, () => away(tx, SUP, { by: REP }));
+      expect(notMine).toBeInstanceOf(RepAbsenceError);
+      expect((notMine as RepAbsenceError).code).toBe("not_allowed");
+
+      const byAdmin = await away(tx, SUP, { by: ADMIN, to: inDays(3) });
+      const overlap = await refuses(tx, () => away(tx, SUP, { from: inDays(2), to: inDays(9) }));
+      expect((overlap as RepAbsenceError).code).toBe("overlap");
+      const backwards = await refuses(tx, () => away(tx, REP, { from: inDays(3), to: inDays(1) }));
+      expect((backwards as RepAbsenceError).code).toBe("dates");
+      const ownDelegate = await refuses(tx, () => away(tx, REP, { delegate: REP }));
+      expect((ownDelegate as RepAbsenceError).code).toBe("own_delegate");
+
+      const edit = await refuses(tx, () => tx.query(`UPDATE crm.rep_absence SET ends_on = ends_on + 1 WHERE id = $1`, [byAdmin.absence.id]));
+      expect((edit as RepAbsenceError).code).toBe("frozen");
+      const del = await refuses(tx, () => tx.query(`DELETE FROM crm.rep_absence WHERE id = $1`, [byAdmin.absence.id]));
+      expect(del.message).toMatch(/is not deleted/);
+
+      const notTheirs = await refuses(tx, () => cancelAbsence(tx, TENANT, byAdmin.absence.id, REP, "not mine to cancel"));
+      expect((notTheirs as RepAbsenceError).code).toBe("not_allowed");
+      const { absence } = await cancelAbsence(tx, TENANT, byAdmin.absence.id, SUP, "plans changed");
+      expect(absence).toMatchObject({ cancel_reason: "plans changed", recorded_by: ADMIN });
+      const twice = await refuses(tx, () => cancelAbsence(tx, TENANT, byAdmin.absence.id, SUP, "plans changed again"));
+      expect((twice as RepAbsenceError).code).toBe("cancelled");
+    });
+  });
+
+  // ---- docs/ADR-0023 §2: letting more through takes two administrators ---------------------------
+
+  it("raising the threshold or turning the controlled check off needs a second administrator; the reverse does not", async () => {
+    await inTenant(async (tx) => {
+      const key = { tenant_id: TENANT };
+      const need = (changes: Record<string, unknown>): Promise<readonly string[]> =>
+        fourEyesRequired(tx, "count_approval_policy", changes, key);
+      // No row yet: the defaults are in force, and creating one is judged against them.
+      expect(await need({ auto_approve_units: 5 })).toEqual(["auto_approve_units"]);
+      expect(await need({ auto_approve_units: 0 })).toEqual([]);
+      expect(await need({ controlled_always: false })).toEqual(["controlled_always"]);
+      expect(await need({ escalate_after_hours: 2 })).toEqual([]);
+
+      // Written alone, a raise is refused by the trigger — so the INSERT is no way round it.
+      const alone = await refuses(tx, () =>
+        withAttribution(tx, { repProfileId: ADMIN, reason: "fixture: trying to raise it alone" }, (a) =>
+          setCountApprovalPolicy(a, TENANT, { auto_approve_units: "5", controlled_always: true, escalate_after_hours: 48 }),
+        ),
+      );
+      expect(alone).toBeInstanceOf(ConfigFourEyesError);
+
+      // Lowering, and the escalation period, take one signature.
+      await policy(tx, 5);
+      expect(await need({ auto_approve_units: 3 })).toEqual([]);
+      expect(await need({ auto_approve_units: 7 })).toEqual(["auto_approve_units"]);
+      const lowered = await withAttribution(tx, { repProfileId: ADMIN, reason: "fixture: lowering the threshold" }, (a) =>
+        setCountApprovalPolicy(a, TENANT, { auto_approve_units: "3", controlled_always: true, escalate_after_hours: 12 }),
+      );
+      expect(lowered).toMatchObject({ auto_approve_units: "3.000", escalate_after_hours: 12 });
     });
   });
 });

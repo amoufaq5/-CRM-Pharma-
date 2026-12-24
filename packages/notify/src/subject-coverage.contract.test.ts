@@ -130,6 +130,26 @@ describe("notification subject coverage", () => {
     ).toEqual([]);
   });
 
+  /**
+   * Retention reports a notice whose subject table no branch knows as "unknown subject", through
+   * a second function with its own list. 0084 added two branches and forgot that list, so their
+   * notices were reported as unknown for months; 0232 (docs/ADR-0023) restated both. Asked of the
+   * function itself, so the two cannot drift again.
+   */
+  it("does not call a table it has a branch for unknown", async () => {
+    const branches = await branchesInDatabase();
+    const { rows } = await client.query<{ t: string }>(
+      "SELECT t FROM unnest($1::text[]) AS t WHERE crm.notification_subject_unknown(t)",
+      [branches],
+    );
+    expect(rows.map((r) => r.t)).toEqual([]);
+    // And it still says unknown for a table it has no branch for.
+    const { rows: probe } = await client.query<{ unknown: boolean }>(
+      "SELECT crm.notification_subject_unknown('crm.no_such_subject') AS unknown",
+    );
+    expect(probe[0]!.unknown).toBe(true);
+  });
+
   /** Each branch must name a table that exists, or it can never match. */
   it("branches only on tables that exist", async () => {
     const branches = await branchesInDatabase();

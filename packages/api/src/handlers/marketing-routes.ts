@@ -353,6 +353,9 @@ export function registerMarketingRoutes(router: Router<Principal>, h: RouteHelpe
             marketingApprovalThreshold: AMOUNT.nullable(),
             requireBudget: z.boolean(),
             hcpAnnualCap: AMOUNT.nullable(),
+            // docs/ADR-0023: the first currency a pair with no direct rate converts through.
+            // Omitted: unchanged; null: none, so USD then EUR.
+            functionalCurrency: CURRENCY.nullable().optional(),
             reason: REASON,
           })
           .strict(),

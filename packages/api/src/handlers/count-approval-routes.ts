@@ -1,6 +1,15 @@
+import type { PoolClient } from "pg";
 import { z } from "zod";
 
+import { fourEyesRequired, proposeConfigChange } from "@crm/db";
+import { notifyPendingApprovals } from "@crm/notify";
 import {
+  absencePeople,
+  absencesFor,
+  cancelAbsence,
+  getAbsence,
+  mayRecordAbsenceFor,
+  recordAbsence,
   adjustmentsForCount,
   adjustmentsForRep,
   approvalQueue,
@@ -44,6 +53,20 @@ const PolicyBody = z
   .strict();
 
 const STATUSES = ["pending", "approved", "rejected", "withdrawn"] as const;
+
+const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "a date is YYYY-MM-DD");
+const ABSENCE_REASON = z.string().trim().min(3).max(500);
+const AbsenceBody = z
+  .object({
+    /** Whose absence. Omitted: the caller's own. */
+    repProfileId: UUID.optional(),
+    startsOn: DAY,
+    endsOn: DAY,
+    delegateRepProfileId: UUID.nullable().optional(),
+    reason: ABSENCE_REASON,
+  })
+  .strict();
+const CancelAbsenceBody = z.object({ reason: ABSENCE_REASON }).strict();
 
 export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteHelpers): void {
   /**
@@ -175,6 +198,93 @@ export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteH
     },
   });
 
+  // ---- the absence calendar (0230, docs/ADR-0023 §1) ------------------------------------------
+  //
+  // While an approver is away their stock-count requests go to the delegate they named, or to the
+  // next level up, at once. Who may record or cancel an absence is the database's rule (the person,
+  // a manager over them, an administrator); these routes ask it first only so a refusal reads as
+  // "not yours" rather than as a trigger's sentence, and the trigger asks again as the row lands.
+
+  /** One person's absences — the caller's own, or with `?rep=` somebody they may record for. */
+  router.add({
+    method: "GET",
+    pattern: "/v1/absences",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const p = ctx.principal;
+      const rep = ctx.query.get("rep");
+      const upcoming = ctx.query.get("upcoming") === "true";
+      const data = await h.inTenant(p, async (tx) => {
+        const repProfileId = rep === null ? p.repProfileId : h.parse(UUID, rep);
+        if (repProfileId !== p.repProfileId && !(await mayRecordAbsenceFor(tx, p.repProfileId, repProfileId))) {
+          throw notFound(`no rep ${repProfileId} whose absences you may see`);
+        }
+        return absencesFor(tx, repProfileId, { upcomingOnly: upcoming });
+      });
+      return { status: 200, body: { data } };
+    },
+  });
+
+  /**
+   * Who an absence can name to take over: every active person in the company, by name only. And
+   * whose absences the caller may record: themself, the people they supervise today, or anybody
+   * when they are an administrator — the trigger's rule, read for the form.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/absences/people",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const p = ctx.principal;
+      const data = await h.inTenant(p, (tx) => absencePeople(tx, p.repProfileId));
+      return { status: 200, body: { data } };
+    },
+  });
+
+  /** Records an absence. The recorder is the caller, never the body. */
+  router.add({
+    method: "POST",
+    pattern: "/v1/absences",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const p = ctx.principal;
+      const input = h.parse(AbsenceBody, ctx.body);
+      const result = await h.inTenant(p, (tx) =>
+        recordAbsence(tx, p.tenantId, {
+          repProfileId: input.repProfileId ?? p.repProfileId,
+          startsOn: input.startsOn,
+          endsOn: input.endsOn,
+          delegateRepProfileId: input.delegateRepProfileId ?? null,
+          reason: input.reason,
+          recordedBy: p.repProfileId,
+        }),
+      );
+      return { status: 201, body: { ...result.absence, approversTold: result.told } };
+    },
+  });
+
+  /** Cancels an absence, with a reason. Never edited: a wrong one is cancelled and recorded again. */
+  router.add({
+    method: "POST",
+    pattern: "/v1/absences/:id/cancel",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const id = h.parse(UUID, ctx.params["id"]);
+      const input = h.parse(CancelAbsenceBody, ctx.body ?? {});
+      const p = ctx.principal;
+      const result = await h.inTenant(p, async (tx) => {
+        const absence = await getAbsence(tx, id);
+        // Somebody who may neither see nor cancel it is told it does not exist, as a 404.
+        if (
+          absence === null ||
+          (absence.rep_profile_id !== p.repProfileId &&
+            absence.recorded_by !== p.repProfileId &&
+            !(await mayRecordAbsenceFor(tx, p.repProfileId, absence.rep_profile_id)))
+        ) {
+          throw notFound(`no absence ${id}`);
+        }
+        return cancelAbsence(tx, p.tenantId, id, p.repProfileId, input.reason);
+      });
+      return { status: 200, body: { ...result.absence, approversTold: result.told } };
+    },
+  });
+
   // ---- the company's thresholds: administrators ---------------------------------------------
 
   router.add({
@@ -187,14 +297,51 @@ export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteH
     },
   });
 
+  /**
+   * Sets the thresholds, or proposes them when the change lets more through (0230,
+   * docs/ADR-0023 §2).
+   *
+   * Raising `autoApproveUnits` or turning `controlledAlways` off means fewer differences reach a
+   * manager, so it takes two administrators: this route files a proposal and answers 202, and
+   * the change happens when a second administrator approves it at `/v1/admin/four-eyes/:id/approve`.
+   * Lowering the threshold, turning the controlled check back on and every change to the
+   * escalation period take one signature and are written at once (200). Which is which is the
+   * database's answer (`crm.four_eyes_required_for`), asked against the policy in force, and the
+   * trigger asks again as the write lands — so a route that guessed wrong would be refused, not
+   * obeyed.
+   */
   router.add({
     method: "PUT",
     pattern: "/v1/admin/samples/count-approval-policy",
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       requireRole(ctx.principal, "administrator");
       const input = h.parse(PolicyBody, ctx.body);
-      const body = await h.asChange(ctx.principal, input.reason, (tx) =>
-        setCountApprovalPolicy(tx, ctx.principal.tenantId, {
+      const p = ctx.principal;
+      const changes = {
+        auto_approve_units: input.autoApproveUnits,
+        controlled_always: input.controlledAlways,
+        escalate_after_hours: input.escalateAfterHours,
+      };
+      const rowKey = { tenant_id: p.tenantId };
+      const needed = await h.inTenant(p, (tx) => fourEyesRequired(tx, "count_approval_policy", changes, rowKey));
+      if (needed.length > 0) {
+        const proposal = await h.inTenant(p, async (tx) => {
+          const result = await proposeConfigChange(tx, p.tenantId, {
+            tableName: "count_approval_policy",
+            rowKey,
+            // The whole policy as asked, so the approver sees all three figures and the applier
+            // writes all three.
+            changes,
+            proposedBy: p.repProfileId,
+            reason: input.reason,
+          });
+          await notifyPendingApprovals(tx, p.tenantId, { onlyProposalId: result.proposal.id });
+          return result.proposal;
+        });
+        return { status: 202, body: proposal };
+      }
+      const body = await h.asChange(p, input.reason, (tx) =>
+        setCountApprovalPolicy(tx, p.tenantId, {
           auto_approve_units: String(input.autoApproveUnits),
           controlled_always: input.controlledAlways,
           escalate_after_hours: input.escalateAfterHours,
@@ -202,5 +349,28 @@ export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteH
       );
       return { status: 200, body };
     },
+  });
+}
+
+/**
+ * Applies an approved count-approval-policy proposal (0230). Called from `applyProposal` in
+ * `routes.ts`, inside the attribution block the approve route opens with the proposal named, so
+ * the write meets the same trigger — and the same re-check of both administrators — as any other.
+ * A figure the proposal does not carry keeps the value in force.
+ */
+export async function applyCountApprovalPolicyProposal(
+  tx: PoolClient,
+  tenantId: string,
+  changes: Readonly<Record<string, unknown>>,
+): Promise<unknown> {
+  const current = await countApprovalPolicy(tx);
+  const units = changes["auto_approve_units"];
+  const controlled = changes["controlled_always"];
+  const hours = changes["escalate_after_hours"];
+  return setCountApprovalPolicy(tx, tenantId, {
+    auto_approve_units:
+      typeof units === "number" || typeof units === "string" ? String(units) : current.auto_approve_units,
+    controlled_always: typeof controlled === "boolean" ? controlled : current.controlled_always,
+    escalate_after_hours: typeof hours === "number" ? hours : current.escalate_after_hours,
   });
 }

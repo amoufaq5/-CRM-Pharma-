@@ -18,6 +18,7 @@ import {
   REQUEST_TYPES,
   TOV_CATEGORIES,
   type MarketingRequest,
+  type RateLeg,
   type RequestType,
 } from "./api.js";
 import { t, th } from "./i18n.js";
@@ -447,5 +448,29 @@ export function thresholdLine(r: MarketingRequest): string {
     estimate: money(q.estimate, currency),
     rate: q.rate,
     source: t(`rateSource_${q.source}`),
-  })} ${th(when, { date: date(q.rateOn) })}</p>`;
+  })} ${th(when, { date: date(q.rateOn) })}${
+    q.basis === undefined || q.basis === null ? "" : ` ${rateBasisLine(q.basis)}`
+  }</p>`;
+}
+
+/**
+ * The two legs of a rate converted through a third currency (docs/ADR-0023): which rates were
+ * multiplied, from where and of which day — so a triangulated figure is never mistaken for a quoted one.
+ */
+export function rateBasisLine(legs: readonly RateLeg[]): string {
+  // Each leg is already HTML (its own parameters escaped by `th`), so it is put into the outer
+  // sentence after that sentence is rendered: passing it as a parameter would escape it twice.
+  const html = legs
+    .map((l) =>
+      th("rateLeg", {
+        from: l.from,
+        to: l.to,
+        rate: l.rate,
+        date: date(l.rateOn),
+        source: t(l.inverse ? `rateLegSourceInverse_${l.source}` : `rateLegSource_${l.source}`),
+      }),
+    )
+    .join(" × ");
+  const slot = "\u0000legs\u0000";
+  return th("rateBasis", { legs: slot }).replace(slot, html);
 }

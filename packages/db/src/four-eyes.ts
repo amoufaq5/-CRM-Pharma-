@@ -53,7 +53,11 @@ async function query<T extends Record<string, unknown>>(
 export interface FourEyesRule {
   readonly table_name: string;
   readonly column_name: string;
-  readonly direction: "any_change" | "to_true" | "to_false";
+  /**
+   * `increase` and `decrease` (0230) compare the value written with the value in force, so a
+   * threshold can take two people to raise and one to lower.
+   */
+  readonly direction: "any_change" | "to_true" | "to_false" | "increase" | "decrease";
   readonly role: "administrator" | "compliance" | "sales_operations";
   readonly note: string;
 }
@@ -160,10 +164,16 @@ export async function fourEyesRequired(
   tx: PoolClient,
   tableName: string,
   changes: Readonly<Record<string, unknown>>,
+  rowKey?: Readonly<Record<string, unknown>>,
 ): Promise<readonly string[]> {
+  // With the row's key the database reads the value in force, which an `increase` or `decrease`
+  // rule (0230) needs to tell a raise from a cut; without it such a rule answers "two people",
+  // the direction to fail in. A row that does not exist yet is judged against the table's
+  // declared defaults, by every rule — `any_change` too, because a route cannot know whether the
+  // store will create the row or seed it and amend it.
   const { rows } = await tx.query<{ cols: string[] }>(
-    "SELECT crm.four_eyes_required($1, $2::jsonb) AS cols",
-    [tableName, JSON.stringify(changes)],
+    "SELECT crm.four_eyes_required_for($1, $3::jsonb, $2::jsonb) AS cols",
+    [tableName, JSON.stringify(changes), rowKey === undefined ? null : JSON.stringify(rowKey)],
   );
   return rows[0]?.cols ?? [];
 }
@@ -200,7 +210,7 @@ export async function proposeConfigChange(
   const { rows } = await query<{ id: string }>(
     tx,
     `WITH needed AS (
-       SELECT crm.four_eyes_required($2, $4::jsonb) AS cols
+       SELECT crm.four_eyes_required_for($2, $3::jsonb, $4::jsonb) AS cols
      )
      INSERT INTO crm.config_proposal
        (tenant_id, table_name, row_key, changes, four_eyes_columns, role,

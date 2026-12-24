@@ -376,4 +376,17 @@ describe("prescriber licences", () => {
       expect(await expiringLicences(tx, "2026-06-01", 30)).toEqual([]);
     });
   });
+
+  it("keeps a warning's subject open while the licence is still running out, and closes it on renewal (docs/ADR-0023)", async () => {
+    await inTenant(async (tx) => {
+      // The subject check asks about today, so the licence is dated from today.
+      const day = (offset: number): string => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+      const soon = await recordLicence(tx, TENANT, licence({ licenceNumber: "DHA-SOON", validFrom: day(-300), validTo: day(10) }), COMPLIANCE, WHY);
+      const open = async (): Promise<boolean> =>
+        (await tx.query<{ open: boolean }>("SELECT crm.notification_subject_open('crm.hcp_licence', $1) AS open", [soon.id])).rows[0]!.open;
+      expect(await open()).toBe(true);
+      await recordLicence(tx, TENANT, licence({ licenceNumber: "DHA-NEXT", validFrom: day(11), validTo: day(1000) }), COMPLIANCE, WHY);
+      expect(await open()).toBe(false);
+    });
+  });
 });

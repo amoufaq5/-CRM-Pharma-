@@ -1,6 +1,7 @@
 import { state } from "../../app/state.js";
 import { registerRoute } from "../../router.js";
 import { t } from "./i18n.js";
+import { loadAbsences, renderAbsences, wireAbsences } from "./absences.js";
 import { loadPolicy, loadQueue, renderPolicy, renderQueue, wirePolicy, wireQueue } from "./screens.js";
 
 /**
@@ -30,4 +31,14 @@ registerRoute({
     description: () => t("menuPolicyDescription"),
     visible: () => state.roles.includes("administrator"),
   },
+});
+
+registerRoute({
+  path: "/team/absences",
+  area: "count-approvals",
+  title: () => t("absencesHeading"),
+  render: () => renderAbsences(),
+  load: () => loadAbsences(),
+  wire: (_ctx, root) => wireAbsences(root),
+  menu: { order: 47, label: () => t("menuAbsences"), description: () => t("menuAbsencesDescription") },
 });

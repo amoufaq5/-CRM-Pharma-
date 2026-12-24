@@ -2,6 +2,8 @@ export {
   ControlledUnitsError,
   CountAdjustmentError,
   HcpLicenceError,
+  RepAbsenceError,
+  type RepAbsenceCode,
   isLicenceStandingRefusal,
   type CountAdjustmentCode,
   type HcpLicenceCode,
@@ -202,6 +204,18 @@ export {
   type QueuedAdjustment,
   type SubmitCountResult,
 } from "./count-approval.js";
+export {
+  ABSENCE_LIST_LIMIT,
+  absencePeople,
+  absencesFor,
+  cancelAbsence,
+  getAbsence,
+  mayRecordAbsenceFor,
+  recordAbsence,
+  type AbsencePerson,
+  type RecordAbsenceInput,
+  type RepAbsence,
+} from "./absence.js";
 export {
   DEFAULT_LICENCE_POLICY,
   LICENCE_CSV_COLUMNS,

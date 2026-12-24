@@ -44,6 +44,8 @@ export interface Policy {
   readonly marketingApprovalThreshold: string | null;
   readonly requireBudget: boolean;
   readonly hcpAnnualCap: string | null;
+  /** The company's functional currency, the first a pair with no direct rate converts through (docs/ADR-0023); absent from older servers. */
+  readonly functionalCurrency?: string | null;
   readonly configured: boolean;
 }
 
@@ -57,11 +59,25 @@ export interface Me {
   readonly stages: { readonly custom: boolean; readonly stages: readonly Stage[] };
 }
 
+/** One leg of a rate converted through a third currency (docs/ADR-0023). */
+export interface RateLeg {
+  readonly from: string;
+  readonly to: string;
+  readonly rate: string;
+  readonly inverse: boolean;
+  readonly source: "erp" | "company";
+  readonly rateOn: string;
+}
+
+export type RateSource = "same" | "erp" | "company" | "triangulated";
+
 export interface ThresholdQuote {
   readonly estimate: string;
   readonly rate: string;
   readonly rateOn: string;
-  readonly source: "same" | "erp" | "company";
+  readonly source: RateSource;
+  /** Both legs when `source` is `triangulated`; absent from older servers. */
+  readonly basis?: readonly RateLeg[] | null;
   readonly plannedInFuture: boolean;
   readonly nearestEarlier: boolean;
 }

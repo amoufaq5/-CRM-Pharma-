@@ -211,6 +211,11 @@ describe("two people for the dangerous ones (0062)", () => {
       expect(
         rules.map((r) => `${r.table_name}.${r.column_name}:${r.direction}:${r.role}`),
       ).toEqual([
+        // 0230 (docs/ADR-0023): letting more stock-count differences through with nobody
+        // reviewing them — raising the threshold, or the controlled check off — takes two
+        // administrators; lowering it or turning the check back on takes one.
+        "count_approval_policy.auto_approve_units:increase:administrator",
+        "count_approval_policy.controlled_always:to_false:administrator",
         "disposal_policy.auto_writeoff_promo:to_true:compliance",
         "expense_account_map.erp_ledger_account_code:any_change:administrator",
         // 0091: how long a phone may sell from a price list it has not refreshed. Loosening it

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withAttribution, withTenantContext } from "@crm/db";
-import { TENANT_SAMPLE as TENANT, testPool, registerFixtureTenant} from "@crm/db/testing";
+import { TENANT_SAMPLE as TENANT, testPool, registerFixtureTenant, withFourEyes } from "@crm/db/testing";
 
 import {
   IncompleteRecordError,
@@ -159,12 +159,23 @@ describe("sample custody", () => {
       // 0180 (docs/ADR-0018): a count's difference now waits for a manager unless the company
       // lets it through. These tests are about the ledger a commit writes, so the company lets
       // every difference through; the approval itself is count-approval.contract.test.ts.
-      await withAttribution(tx, { repProfileId: STOCKKEEPER, reason: "fixture: counts commit without approval" }, (a) =>
-        a.query(
-          `INSERT INTO crm.count_approval_policy (tenant_id, auto_approve_units, controlled_always)
-           VALUES ($1, 1000000, false) ON CONFLICT (tenant_id) DO NOTHING`,
-          [TENANT],
-        ),
+      // Letting differences through takes two administrators since 0230 (docs/ADR-0023), so the
+      // fixture goes the whole way round with `withFourEyes`.
+      await withFourEyes(
+        tx,
+        TENANT,
+        {
+          tableName: "count_approval_policy",
+          rowKey: { tenant_id: TENANT },
+          changes: { auto_approve_units: 1000000, controlled_always: false },
+          role: "administrator",
+        },
+        (a) =>
+          a.query(
+            `INSERT INTO crm.count_approval_policy (tenant_id, auto_approve_units, controlled_always)
+             VALUES ($1, 1000000, false) ON CONFLICT (tenant_id) DO NOTHING`,
+            [TENANT],
+          ),
       );
     });
   });

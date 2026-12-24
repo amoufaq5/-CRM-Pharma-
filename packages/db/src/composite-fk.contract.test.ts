@@ -332,6 +332,11 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   // 0226: a doctor's specialty names an entry of the company's own list. RESTRICT: an entry is
   // retired, not deleted, while a doctor is filed under it.
   contact_specialty_specialty_id_fkey: { table: "contact_specialty", column: "specialty_id", parent: "doctor_specialty", onDelete: "RESTRICT" },
+  // 0230 (docs/ADR-0023): the absence calendar.
+  rep_absence_rep_profile_id_fkey: { table: "rep_absence", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  rep_absence_delegate_rep_profile_id_fkey: { table: "rep_absence", column: "delegate_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  rep_absence_recorded_by_fkey: { table: "rep_absence", column: "recorded_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  rep_absence_cancelled_by_fkey: { table: "rep_absence", column: "cancelled_by", parent: "rep_profile", onDelete: "RESTRICT" },
 };
 
 /**
@@ -491,6 +496,11 @@ const tovd = (approver: string, discarder: string, supersedes: string): string =
            ${approver}, ${approver !== "NULL" ? "now()" : "NULL"}, ${discarder}, ${discarder !== "NULL" ? "now()" : "NULL"},
            ${discarder !== "NULL" ? "'fk probe discard reason'" : "NULL"},
            ${supersedes}, ${supersedes !== "NULL" ? "'fk probe supersede reason'" : "NULL"}, 0, 'fk probe R&D source')`;
+
+/** A whole `crm.rep_absence` row for the probes (0230): the person, the delegate, the recorder. */
+const ABS = (rep: string, delegate: string, recorder: string): string =>
+  `INSERT INTO crm.rep_absence (tenant_id, rep_profile_id, starts_on, ends_on, delegate_rep_profile_id, reason, recorded_by)
+   VALUES ($1, ${rep}, DATE '2026-03-01', DATE '2026-03-02', ${delegate}, 'fk probe absence', ${recorder})`;
 
 /** A whole `crm.sample_count_adjustment` row for the probes (0180): count, rep, requester. */
 const sca = (count: string, rep: string, requester: string): string =>
@@ -1568,6 +1578,29 @@ const PROBES: Readonly<Record<string, Probe>> = {
           VALUES ($1, $2, 'prepared', $3, repeat('c', 64))`,
     params: [TENANT_FK_B, B.tovd, A.rep1],
   },
+  // 0230 (docs/ADR-0023). Triggers are off for the probe, so each row is written whole.
+  rep_absence_rep_profile_id_fkey: {
+    what: "an absence of another tenant's rep",
+    sql: ABS("$2", "NULL", "$3"),
+    params: [TENANT_FK_B, A.rep1, B.rep1],
+  },
+  rep_absence_delegate_rep_profile_id_fkey: {
+    what: "an absence handing approvals to another tenant's rep",
+    sql: ABS("$2", "$3", "$2"),
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  rep_absence_recorded_by_fkey: {
+    what: "an absence recorded by another tenant's rep",
+    sql: ABS("$2", "NULL", "$3"),
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  rep_absence_cancelled_by_fkey: {
+    what: "an absence cancelled by another tenant's rep",
+    sql: `INSERT INTO crm.rep_absence (tenant_id, rep_profile_id, starts_on, ends_on, reason, recorded_by,
+                                       cancelled_by, cancelled_at, cancel_reason)
+          VALUES ($1, $2, DATE '2026-03-01', DATE '2026-03-02', 'fk probe absence', $2, $3, now(), 'fk probe cancel')`,
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
 };
 
 /** Thrown when a probe's row was NOT refused, to force the probe transaction to roll back. */
@@ -1872,6 +1905,8 @@ describe("a cross-tenant reference is refused by the database", () => {
     "sample_count_adjustment", "hcp_licence_event", "hcp_licence", "hcp_licence_import",
     // 0210: an export refuses deletion and its history and consent are append-only.
     "tov_disclosure_event", "tov_disclosure", "tov_consent",
+    // 0230: an absence is cancelled, never deleted.
+    "rep_absence",
   ];
 
   const unseed = async (tenant: string): Promise<void> => {
@@ -1887,6 +1922,8 @@ describe("a cross-tenant reference is refused by the database", () => {
         "sample_count_adjustment", "hcp_licence_event", "hcp_licence", "hcp_licence_import",
         // 0210: the export's history before the export; consent names a rep.
         "tov_disclosure_event", "tov_disclosure", "tov_consent",
+        // 0230: an absence names reps.
+        "rep_absence",
         // 0135-0137, children before parents: the links and the checks name the pin and the
         // pharmacy, and the pin names the pharmacy.
         "visit_place_check", "prescriber_pharmacy_link", "place_location_change", "place_location",

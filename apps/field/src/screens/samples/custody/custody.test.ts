@@ -151,6 +151,14 @@ describe("issues", () => {
     expect(findingLine({ kind: "issue_disputed", erp_item_id: null, detail: "x" })).toBe("Dispute not resolved");
     // A kind this build has never heard of keeps the server's own words rather than nothing.
     expect(findingLine({ kind: "something_new", erp_item_id: null, detail: "said by the server" })).toContain("said by the server");
+    // docs/ADR-0023: a count adjustment that never reached the ERP is named in the app's own words.
+    const dead = findingLine({ kind: "count_adjustment_not_delivered", erp_item_id: "ITEM-AMOX", detail: "English", transaction_id: "t1" } as never);
+    expect(dead).toContain("A count adjustment did not reach the ERP");
+    expect(dead).toContain("until it is sent again");
+    expect(dead).not.toContain("English");
+    const differs = findingLine({ kind: "count_adjustment_differs", erp_item_id: "ITEM-AMOX", detail: "English", erp_quantity: "-4.000", crm_quantity: "-3.000", pending_quantity: "0" });
+    expect(differs).toContain("Count adjustments differ");
+    expect(differs).not.toContain("English");
   });
 
   it("renders in Arabic", () => {

@@ -122,6 +122,17 @@ export type FindingKind =
    * promotional material past its date (docs/ADR-0019) — differs from what the CRM wrote off there.
    */
   | "write_off_differs"
+  /**
+   * The net of the approved stock-count adjustments the CRM mirrored at the location differs from
+   * what the ERP recorded for them (docs/ADR-0023 §3).
+   */
+  | "count_adjustment_differs"
+  /**
+   * A stock-count adjustment the CRM sent to the ERP and the ERP never accepted: the outbox gave up
+   * on it. Its own line, so the difference it leaves is named rather than left to look like drift
+   * (docs/ADR-0023 §3).
+   */
+  | "count_adjustment_not_delivered"
   /** A disbursement, destruction or accepted transfer the CRM could not tell the ERP about. */
   | "exit_not_mirrored"
   /** An administrator's override names one location and the ERP's custody record another. */
@@ -142,8 +153,10 @@ export interface Finding {
   readonly subject_id?: string;
   /** `erp_refused_stock_insufficient`: what the ERP said was short, when it said so in fields. */
   readonly shortfall?: FindingShortfall;
-  /** `erp_refused_stock_movement`: the ERP's refusal code. */
+  /** `erp_refused_stock_movement` and `count_adjustment_not_delivered`: the ERP's refusal code, when it gave one. */
   readonly refusal_code?: string;
+  /** `count_adjustment_not_delivered`: the CRM movement whose mirror was dead-lettered. */
+  readonly transaction_id?: string;
   /** `exit_not_mirrored`: why. */
   readonly unmirrored_reason?: string;
   /** `location_disagrees`: the two locations. */
@@ -181,9 +194,13 @@ const MIRROR_PREFIX = "crm-sm-";
  *
  * `erpSign` turns the ERP's stored quantity into units LEAVING the location: a disbursement and a
  * destruction are stored positive, an adjustment is signed and the write-off's is negative.
- * `crmMirrorsOnly` narrows the ERP side to the CRM's own mirrors: an adjustment at a custody location
- * the ERP made itself (a stock count) is already in the balance comparison above, and counting it
- * again here would report one fact twice.
+ * `crmMirrorsOnly` narrows the ERP side to the CRM's own mirrors OF THIS KIND: an adjustment at a
+ * custody location the ERP made itself is already in the balance comparison above, and counting it
+ * again here would report one fact twice. "Of this kind" matters because an approved stock-count
+ * adjustment is mirrored as an `adjustment` too (0180): before docs/ADR-0023 a count that found
+ * units missing reached the ERP as a negative adjustment and was counted on the ERP side of
+ * `write_off_differs`, so every approved count showed up as a write-off nobody made. Count
+ * adjustments have their own comparison below.
  */
 const EXITS = [
   { crmKind: "disbursement", erpType: "sample_disbursement", finding: "disbursement_differs", word: "disbursed", erpSign: 1, crmMirrorsOnly: false },
@@ -286,7 +303,9 @@ export async function compareRep(
          SELECT erp_item_id::text AS item, SUM(quantity * $8::int) AS qty
            FROM crm.sample_erp_movement
           WHERE erp_warehouse_id = $2 AND movement_type = $3
-            AND (NOT $9::boolean OR (erp_movement_id LIKE $7 || '%' AND quantity * $8::int > 0))
+            AND (NOT $9::boolean OR (erp_movement_id LIKE $7 || '%' AND quantity * $8::int > 0
+                 AND EXISTS (SELECT 1 FROM crm.sample_transaction x
+                              WHERE $7 || x.id::text = erp_movement_id AND x.kind = $4)))
           GROUP BY erp_item_id),
        crm AS (
          SELECT l.erp_item_id::text AS item, SUM(t.quantity) AS qty,
@@ -320,6 +339,97 @@ export async function compareRep(
           (Number(r.pending_qty) > 0 ? `, ${r.pending_qty} of it still on its way` : ""),
       });
     }
+  }
+
+  // THE COUNT ADJUSTMENTS (docs/ADR-0023 §3). An approved count's adjustments are mirrored at the
+  // rep's location as signed `adjustment` movements (0180). Compared net per item: what the ERP
+  // recorded for the CRM's count mirrors against what the CRM applied, mirrors on their way held
+  // aside exactly as for the exits. A mirror the outbox gave up on is left out of the CRM side and
+  // reported on its own line below — that is a known, named fact, not a difference to hunt for.
+  const { rows: counted } = await tx.query<{ erp_item_id: string; erp_qty: string; crm_qty: string; pending_qty: string }>(
+    `WITH mirrors AS (
+       SELECT t.id, l.erp_item_id::text AS item,
+              CASE t.kind WHEN 'adjustment_in' THEN t.quantity ELSE -t.quantity END AS qty
+         FROM crm.sample_transaction t
+         JOIN crm.sample_lot l ON l.id = t.lot_id
+        WHERE t.rep_profile_id = $1 AND t.count_id IS NOT NULL AND t.kind IN ('adjustment_in', 'adjustment_out')),
+     erp AS (
+       SELECT m.item, SUM(e.quantity) AS qty
+         FROM mirrors m
+         JOIN crm.sample_erp_movement e ON e.erp_movement_id = $3 || m.id::text
+        WHERE e.erp_warehouse_id = $2 AND e.movement_type = 'adjustment'
+        GROUP BY m.item),
+     crm AS (
+       SELECT m.item, SUM(m.qty) AS qty,
+              COALESCE(SUM(m.qty) FILTER (
+                WHERE e.erp_movement_id IS NULL AND o.created_at > $4::timestamptz - make_interval(days => $5)), 0) AS pending
+         FROM mirrors m
+         JOIN crm.outbox o ON o.source_table = 'crm.sample_transaction' AND o.source_id = m.id
+                          AND o.target_record_id = $3 || m.id::text AND o.state <> 'dead'
+                          -- Sent to THIS location: a rep whose location changed has older count
+                          -- mirrors at the old one, which this location's ERP side never holds.
+                          AND o.payload ->> 'warehouse_id' = $2
+         LEFT JOIN crm.sample_erp_movement e ON e.erp_movement_id = o.target_record_id
+        GROUP BY m.item),
+     items AS (SELECT item FROM erp UNION SELECT item FROM crm)
+     SELECT i.item AS erp_item_id, COALESCE(erp.qty, 0)::text AS erp_qty, COALESCE(crm.qty, 0)::text AS crm_qty,
+            COALESCE(crm.pending, 0)::text AS pending_qty
+       FROM items i LEFT JOIN erp ON erp.item = i.item LEFT JOIN crm ON crm.item = i.item
+      WHERE COALESCE(erp.qty, 0) <> COALESCE(crm.qty, 0) - COALESCE(crm.pending, 0)
+      ORDER BY i.item`,
+    [repProfileId, erpLocationId, MIRROR_PREFIX, now, MIRROR_GRACE_DAYS],
+  );
+  for (const r of counted) {
+    findings.push({
+      kind: "count_adjustment_differs",
+      erp_item_id: r.erp_item_id,
+      erp_quantity: r.erp_qty,
+      crm_quantity: r.crm_qty,
+      pending_quantity: r.pending_qty,
+      detail:
+        `the ERP records a net ${r.erp_qty} of item ${r.erp_item_id} adjusted by the CRM's approved stock counts at the location; ` +
+        `the CRM applied ${r.crm_qty}` +
+        (Number(r.pending_qty) !== 0 ? `, ${r.pending_qty} of it still on its way` : ""),
+    });
+  }
+
+  const { rows: undelivered } = await tx.query<{
+    id: string;
+    source_id: string;
+    dead_reason: string | null;
+    dead_facts: unknown;
+    erp_item_id: string;
+    kind: string;
+    quantity: string;
+  }>(
+    `SELECT b.id, b.source_id, b.dead_reason, b.dead_facts, l.erp_item_id::text AS erp_item_id,
+            t.kind, t.quantity::text AS quantity
+       FROM crm.outbox b
+       JOIN crm.sample_transaction t ON t.id = b.source_id
+       JOIN crm.sample_lot l ON l.id = t.lot_id
+      WHERE b.source_table = 'crm.sample_transaction' AND b.state = 'dead'
+        AND t.rep_profile_id = $1 AND t.count_id IS NOT NULL AND t.kind IN ('adjustment_in', 'adjustment_out')
+      ORDER BY b.dead_at, b.id`,
+    [repProfileId],
+  );
+  for (const u of undelivered) {
+    const reason = u.dead_reason ?? "";
+    const colon = reason.indexOf(":");
+    const code = /^[a-z_]+:/.test(reason) ? reason.slice(0, colon) : null;
+    const shortfall = code === "stock_insufficient" ? shortfallOf(u.dead_facts) : null;
+    const direction = u.kind === "adjustment_in" ? "found" : "missing";
+    findings.push({
+      kind: "count_adjustment_not_delivered",
+      erp_item_id: u.erp_item_id,
+      subject_id: u.id,
+      transaction_id: u.source_id,
+      ...(code === null ? {} : { refusal_code: code }),
+      ...(shortfall === null ? {} : { shortfall }),
+      detail:
+        `an approved stock count's adjustment (${u.quantity} ${direction}) never reached the ERP` +
+        (reason === "" ? "" : `: ${(code === null ? reason : reason.slice(colon + 1)).trim()}`).slice(0, 400) +
+        "; until it is sent again the ERP's balance for this item differs by that much",
+    });
   }
 
   const { rows: issues } = await tx.query<{
@@ -385,6 +495,9 @@ export async function compareRep(
        JOIN crm.sample_lot l ON l.id = t.lot_id
       WHERE b.source_table = 'crm.sample_transaction' AND b.state = 'dead'
         AND t.rep_profile_id = $1 AND b.dead_reason ~ '^stock_[a-z_]+:'
+        -- A count adjustment's dead mirror has its own line above, with the shortfall when the
+        -- ERP named one; listing it here too would report one fact twice.
+        AND NOT (t.count_id IS NOT NULL AND t.kind IN ('adjustment_in', 'adjustment_out'))
       ORDER BY b.dead_at, b.id`,
     [repProfileId],
   );

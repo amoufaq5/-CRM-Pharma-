@@ -151,6 +151,8 @@ const KNOWN_FINDINGS: ReadonlySet<string> = new Set([
   "disbursement_differs",
   "destruction_differs",
   "write_off_differs",
+  "count_adjustment_differs",
+  "count_adjustment_not_delivered",
   "exit_not_mirrored",
   "location_disagrees",
   "tracking_disagrees",
@@ -168,7 +170,10 @@ export function findingLine(f: Reconciliation["findings"][number]): string {
     })}`;
   }
   if (
-    (f.kind === "disbursement_differs" || f.kind === "destruction_differs" || f.kind === "write_off_differs") &&
+    (f.kind === "disbursement_differs" ||
+      f.kind === "destruction_differs" ||
+      f.kind === "write_off_differs" ||
+      f.kind === "count_adjustment_differs") &&
     f.erp_quantity !== undefined
   ) {
     return `${label} — ${th("findingExit", {
@@ -179,6 +184,11 @@ export function findingLine(f: Reconciliation["findings"][number]): string {
   }
   if (f.kind === "erp_refused_stock_insufficient" && f.shortfall !== undefined) {
     return `${label} — ${shortfallLine(f.shortfall)}`;
+  }
+  if (f.kind === "count_adjustment_not_delivered") {
+    if (f.shortfall !== undefined) return `${label} — ${shortfallLine(f.shortfall)}`;
+    const refusal = f.refusal_code !== undefined ? stockRefusalText(f.refusal_code) : null;
+    return `${label} — ${escapeHtml(refusal ?? tk("countAdjustmentNotDelivered"))}`;
   }
   if (f.kind === "erp_refused_stock_movement" && f.refusal_code !== undefined) {
     return `${label} — ${escapeHtml(stockRefusalText(f.refusal_code) ?? f.detail)}`;

@@ -1200,8 +1200,10 @@ export const ReconciliationFinding = z
     subject_id: z.string().optional(),
     /** `erp_refused_stock_insufficient`: what the ERP said was short (docs/ADR-0009). */
     shortfall: StockShortfall.optional(),
-    /** `erp_refused_stock_movement`: the ERP's refusal code. */
+    /** `erp_refused_stock_movement` and `count_adjustment_not_delivered`: the ERP's refusal code. */
     refusal_code: z.string().optional(),
+    /** `count_adjustment_not_delivered`: the CRM movement whose mirror never reached the ERP (docs/ADR-0023). */
+    transaction_id: z.string().optional(),
     /** `exit_not_mirrored`: why. */
     unmirrored_reason: z.string().optional(),
     /** `location_disagrees`. */

@@ -217,6 +217,52 @@ const ADJUSTMENT_CODES: Readonly<Record<string, CountAdjustmentCode>> = {
   "count-adjustment-frozen": "frozen",
 };
 
+/**
+ * An absence the calendar refuses (0230, docs/ADR-0023). `code` names which rule, so the API can
+ * tell "you may not record somebody else's absence" (403) from "it overlaps another" (409).
+ */
+export type RepAbsenceCode =
+  | "not_allowed"
+  | "delegate_inactive"
+  | "overlap"
+  | "frozen"
+  | "cancelled"
+  | "born_cancelled"
+  | "dates"
+  | "too_long"
+  | "own_delegate"
+  | "reason"
+  | "unknown_person"
+  | "not_found";
+
+export class RepAbsenceError extends Error {
+  readonly code: RepAbsenceCode;
+  constructor(code: RepAbsenceCode, message: string) {
+    super(message);
+    this.name = "RepAbsenceError";
+    this.code = code;
+  }
+}
+
+const ABSENCE_CODES: Readonly<Record<string, RepAbsenceCode>> = {
+  "rep-absence-not-allowed": "not_allowed",
+  "rep-absence-delegate-inactive": "delegate_inactive",
+  "rep-absence-overlap": "overlap",
+  "rep-absence-frozen": "frozen",
+  "rep-absence-cancelled": "cancelled",
+  "rep-absence-born-cancelled": "born_cancelled",
+};
+
+const ABSENCE_CONSTRAINTS: Readonly<Record<string, { code: RepAbsenceCode; message: string }>> = {
+  rep_absence_dates: { code: "dates", message: "an absence ends on or after the day it starts" },
+  rep_absence_at_most_a_year: { code: "too_long", message: "an absence is at most a year; somebody away longer has left" },
+  rep_absence_not_own_delegate: { code: "own_delegate", message: "a person cannot take over their own approvals while they are away" },
+  rep_absence_reason_check: { code: "reason", message: "an absence says why, in 3 to 500 characters" },
+  rep_absence_cancel_reason_check: { code: "reason", message: "a cancellation says why, in 3 to 500 characters" },
+  rep_absence_rep_profile_id_fkey: { code: "unknown_person", message: "there is no such person in this company" },
+  rep_absence_delegate_rep_profile_id_fkey: { code: "unknown_person", message: "the person named to take over is not in this company" },
+};
+
 /** The prefix before the first colon, when it is one of ours. Prefixes are matched whole, never by substring. */
 function prefixed<T>(message: string, table: Readonly<Record<string, T>>): { code: T; rest: string } | null {
   const colon = message.indexOf(":");
@@ -304,6 +350,12 @@ export function translateSampleError(err: unknown): Error {
   if (licence !== null) return new HcpLicenceError(licence.code, licence.rest);
   const adjustment = prefixed(message, ADJUSTMENT_CODES);
   if (adjustment !== null) return new CountAdjustmentError(adjustment.code, adjustment.rest);
+  const absence = prefixed(message, ABSENCE_CODES);
+  if (absence !== null) return new RepAbsenceError(absence.code, absence.rest);
+  if (e?.constraint !== undefined && e.constraint in ABSENCE_CONSTRAINTS) {
+    const known = ABSENCE_CONSTRAINTS[e.constraint]!;
+    return new RepAbsenceError(known.code, known.message);
+  }
 
   if (message.startsWith("sample-unit-serial-case:")) {
     return new ControlledUnitsError(message.slice("sample-unit-serial-case:".length).trim());

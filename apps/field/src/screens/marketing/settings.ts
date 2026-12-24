@@ -4,8 +4,22 @@ import { render } from "../../shell/render.js";
 import { actions, button, errorState, field, list, listItem, loadingState, notice, offlineState, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
 import { say } from "../../ui/toast.js";
-import { call, currentMe, date, knownProducts, loadMe, loadProducts, money, productLabel, type Policy, type Stage } from "./api.js";
+import {
+  call,
+  currentMe,
+  date,
+  knownProducts,
+  loadMe,
+  loadProducts,
+  money,
+  productLabel,
+  type Policy,
+  type RateLeg,
+  type RateSource,
+  type Stage,
+} from "./api.js";
 import { t, th } from "./i18n.js";
+import { rateBasisLine } from "./requests.js";
 
 /**
  * Marketing settings (docs/ADR-0015): the approval rules, the marketing approvers, exchange rates
@@ -43,7 +57,10 @@ export interface Budget {
     readonly currency: string;
     readonly rate: string | null;
     readonly rateOn: string | null;
-    readonly source: "same" | "erp" | "company" | null;
+    readonly source: RateSource | null;
+    /** The third currency and both legs, for a rate converted through one (docs/ADR-0023). */
+    readonly via?: string | null;
+    readonly legs?: readonly RateLeg[] | null;
     readonly amount: string | null;
     readonly committed: string | null;
     readonly remaining: string | null;
@@ -130,6 +147,7 @@ function renderPolicy(p: Policy): string {
       ${field(th("threshold"), `<input type="text" inputmode="decimal" name="mkt-p-threshold" dir="ltr" value="${escapeHtml(p.marketingApprovalThreshold ?? "")}" />`)}
       ${check("mkt-p-budget", th("requireBudget"), p.requireBudget)}
       ${field(th("hcpCap"), `<input type="text" inputmode="decimal" name="mkt-p-cap" dir="ltr" value="${escapeHtml(p.hcpAnnualCap ?? "")}" />`)}
+      ${field(th("functionalCurrency"), `<input type="text" name="mkt-p-functional" maxlength="3" dir="ltr" value="${escapeHtml(p.functionalCurrency ?? "")}" />`)}
       ${reasonField("mkt-p-reason")}
       ${actions(button({ label: th("savePolicy"), id: "mkt-p-save", disabled: !state.online }))}
     </form>`,
@@ -299,6 +317,7 @@ export function wireSettings(root: HTMLElement): void {
       marketingApprovalThreshold: orNull(value(root, "mkt-p-threshold")),
       requireBudget: checked(root, "mkt-p-budget"),
       hcpAnnualCap: orNull(value(root, "mkt-p-cap")),
+      functionalCurrency: orNull(value(root, "mkt-p-functional").toUpperCase()),
       reason: value(root, "mkt-p-reason"),
     });
   });
@@ -373,6 +392,7 @@ export function budgetInReportingCurrency(b: Budget): readonly string[] {
       date: date(r.rateOn),
       source: t(`rateSource_${r.source}`),
     }),
+    ...(r.legs === undefined || r.legs === null ? [] : [rateBasisLine(r.legs)]),
   ];
 }
 
