@@ -79,6 +79,8 @@ export const en = {
   direction_any_change: "any change",
   direction_to_true: "turning it on",
   direction_to_false: "turning it off",
+  direction_increase: "raising it",
+  direction_decrease: "lowering it",
 
   chooseRep: "Choose who to grant the role to.",
   sayWhy: "Say why in a sentence — at least ten characters. It is recorded with your name.",

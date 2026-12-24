@@ -631,7 +631,7 @@ describe("marketing requests, adoption stages and cost per doctor, through the A
     expect(past.status).toBe(201);
     expect(past.body.requiredSteps).toEqual(["manager"]);
     expect(past.body.threshold).toEqual({
-      estimate: "810.00", rate: "0.2700000000", rateOn: "2026-11-01", source: "erp", plannedInFuture: false, nearestEarlier: true,
+      estimate: "810.00", rate: "0.2700000000", rateOn: "2026-11-01", source: "erp", plannedInFuture: false, nearestEarlier: true, basis: null,
     });
 
     // Planned in the future: the latest rate there is, of 12-01, and the request says so.
@@ -668,15 +668,16 @@ describe("marketing requests, adoption stages and cost per doctor, through the A
     const list = await call("GET", "/v1/marketing/budgets", { sub: MARKETER });
     expect(list.status).toBe(200);
     const b = list.body.data.find((x: { id: string }) => x.id === eur.body.id);
-    // Kept in EUR. The AED request under it has no rate into EUR (no triangulation), so it is listed,
-    // not counted. Shown in USD at the rate for the period's end or today if earlier — the ERP's
-    // 1.08 of 11-01 for any day before a later rate: 1000.00 × 1.08 = 1080.00.
-    expect(b).toMatchObject({ amount: "1000.00", currency: "EUR", committed: "0.00", unconvertible: ["AED"] });
-    expect(b.reporting).toMatchObject({ currency: "USD", rate: "1.0800000000", rateOn: "2026-11-01", source: "erp", amount: "1080.00", committed: "0.00", remaining: "1080.00" });
+    // Kept in EUR. The AED request under it has no direct rate into EUR, so it converts through USD
+    // (0231, docs/ADR-0023): AED→USD 0.27 and EUR→USD 1.08 both quoted on 11-01, so 0.25 a dirham,
+    // and the 3000 AED request of 11-20 commits 750.00 EUR. Shown in USD at the rate for the
+    // period's end or today if earlier — the ERP's 1.08 of 11-01: 1000.00 × 1.08 = 1080.00.
+    expect(b).toMatchObject({ amount: "1000.00", currency: "EUR", committed: "750.00", unconvertible: [] });
+    expect(b.reporting).toMatchObject({ currency: "USD", rate: "1.0800000000", rateOn: "2026-11-01", source: "erp", amount: "1080.00", committed: "810.00", remaining: "270.00" });
     const usd = list.body.data.find((x: { currency: string }) => x.currency === "USD");
     expect(usd.reporting).toMatchObject({ source: "same", amount: "3000.00", committed: "1800.00", remaining: "1200.00" });
-    // 3000.00 + 1080.00 = 4080.00; committed 1800.00; left 2280.00.
-    expect(list.body.totals).toEqual({ currency: "USD", amount: "4080.00", committed: "1800.00", remaining: "2280.00", budgets: 2, unconverted: [] });
+    // 3000.00 + 1080.00 = 4080.00; committed 1800.00 + 810.00 = 2610.00; left 1470.00.
+    expect(list.body.totals).toEqual({ currency: "USD", amount: "4080.00", committed: "2610.00", remaining: "1470.00", budgets: 2, unconverted: [] });
 
     // A budget no rate converts is left out of the totals, by name.
     const sek = await call("POST", "/v1/admin/marketing/budgets", {
@@ -687,6 +688,75 @@ describe("marketing requests, adoption stages and cost per doctor, through the A
     const after = await call("GET", "/v1/marketing/budgets", { sub: MARKETER });
     expect(after.body.totals.unconverted).toEqual([{ currency: "SEK", amount: "500.00", budgets: 1 }]);
     expect(after.body.totals.amount).toBe("4080.00");
+  });
+
+  it("converts a pair with no direct rate through a third currency on one date, and records both legs (docs/ADR-0023)", async () => {
+    await sql(
+      `INSERT INTO crm.currency_snapshot (tenant_id, erp_currency_id, code) VALUES ($1, 'cur_gbp', 'GBP'), ($1, 'cur_sar', 'SAR'), ($1, 'cur_kwd', 'KWD')`,
+      [TENANT],
+    );
+    await sql(
+      `INSERT INTO crm.exchange_rate_snapshot (tenant_id, erp_exchange_rate_id, from_currency_id, to_currency_id, rate_type, rate_date, rate, source)
+       VALUES ($1, 'fx_t1', 'cur_gbp', 'cur_usd', 'spot', '2026-12-01', 1.25, 'central_bank'),
+              ($1, 'fx_t2', 'cur_gbp', 'cur_eur', 'spot', '2026-12-01', 1.15, 'central_bank'),
+              ($1, 'fx_t3', 'cur_sar', 'cur_usd', 'spot', '2026-12-01', 0.2667, 'central_bank'),
+              ($1, 'fx_t4', 'cur_sar', 'cur_eur', 'spot', '2026-12-01', 0.245, 'central_bank'),
+              ($1, 'fx_t5', 'cur_kwd', 'cur_eur', 'spot', '2026-11-01', 3.0, 'central_bank')`,
+      [TENANT],
+    );
+
+    // AED→EUR asked on 12-05: AED→USD has 12-01 (0.2723) and 11-01 (0.27), EUR→USD only 11-01
+    // (1.08) and the company's 01-01. The latest date BOTH legs were quoted is 11-01, so
+    // 0.27 / 1.08 = 0.25 — never 0.2723 / 1.08, which combines two days' rates.
+    const [aedEur] = await sql("SELECT rate::text, source, rate_on::text, via, legs FROM crm.fx_quote('AED', 'EUR', '2026-12-05')");
+    expect(aedEur).toMatchObject({ rate: "0.2500000000", source: "triangulated", rate_on: "2026-11-01", via: "USD" });
+    expect(aedEur!.legs).toMatchObject([
+      { from: "AED", to: "USD", rate: "0.2700000000", inverse: false, source: "erp", rateOn: "2026-11-01" },
+      { from: "USD", to: "EUR", inverse: true, source: "erp", rateOn: "2026-11-01" },
+    ]);
+
+    // GBP→SAR has two paths on 12-01. With no functional currency, USD comes first:
+    // 1.25 / 0.2667, at numeric precision, rounded to ten places.
+    expect(await sql("SELECT rate::text, via FROM crm.fx_quote('GBP', 'SAR', '2026-12-05')")).toEqual([
+      { rate: "4.6869141357", via: "USD" },
+    ]);
+    // The company names EUR as its functional currency: EUR is tried first. 1.15 / 0.245.
+    const policy = {
+      reportingCurrency: "USD",
+      requireManagerApproval: true,
+      requireMarketingApproval: true,
+      marketingApprovalThreshold: "1000.00",
+      requireBudget: false,
+      hcpAnnualCap: "2500.00",
+      reason: WHY,
+    };
+    const eur = await call("PUT", "/v1/admin/marketing/policy", { body: { ...policy, functionalCurrency: "EUR" } });
+    expect(eur.status).toBe(200);
+    expect(eur.body).toMatchObject({ functionalCurrency: "EUR" });
+    expect(await sql("SELECT rate::text, via FROM crm.fx_quote('GBP', 'SAR', '2026-12-05')")).toEqual([
+      { rate: "4.6938775510", via: "EUR" },
+    ]);
+    // Omitting it leaves it; null removes it.
+    expect((await call("PUT", "/v1/admin/marketing/policy", { body: policy })).body).toMatchObject({ functionalCurrency: "EUR" });
+    expect((await call("PUT", "/v1/admin/marketing/policy", { body: { ...policy, functionalCurrency: null } })).body)
+      .toMatchObject({ functionalCurrency: null });
+
+    // A pair with no path at all stays unconverted: one hop only, and nothing rates the yen.
+    expect(await sql("SELECT * FROM crm.fx_quote('JPY', 'SAR', '2026-12-05')")).toEqual([]);
+
+    // A request in KWD, whose threshold is judged in USD: no KWD→USD rate, so through EUR on 11-01,
+    // 3.0 × 1.08 = 3.24. 50 KWD = 162.00 USD, and the stamp carries both legs, frozen.
+    const kwd = await call("POST", "/v1/marketing/requests", {
+      sub: REP,
+      body: fileBody({ erpContactId: DOCTOR_2, hcpName: "Dr Two", erpItemId: ITEM_UNCOSTED, estimatedCost: "50.00", currency: "KWD", plannedOn: "2026-11-20", requestType: "materials" }),
+    });
+    expect(kwd.status).toBe(201);
+    expect(kwd.body.threshold).toMatchObject({ estimate: "162.00", rate: "3.2400000000", rateOn: "2026-11-01", source: "triangulated" });
+    expect(kwd.body.threshold.basis).toMatchObject([
+      { from: "KWD", to: "EUR", rate: "3.0000000000", inverse: false, source: "erp", rateOn: "2026-11-01" },
+      { from: "EUR", to: "USD", rate: "1.0800000000", inverse: false, source: "erp", rateOn: "2026-11-01" },
+    ]);
+    await expect(sql("UPDATE crm.marketing_request SET threshold_rate_basis = NULL WHERE id = $1", [kwd.body.id])).rejects.toThrow(/marketing-request-frozen/);
   });
 
   it("lets an administrator replace the stage list, keeping exactly one converted stage", async () => {

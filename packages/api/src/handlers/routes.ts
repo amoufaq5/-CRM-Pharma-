@@ -202,7 +202,7 @@ import { registerPlaceRoutes } from "./places-routes.js";
 import { registerContentRoutes } from "./content-routes.js";
 import { registerMarketingRoutes } from "./marketing-routes.js";
 import { registerDoctorRoutes } from "./doctors.js";
-import { registerCountApprovalRoutes } from "./count-approval-routes.js";
+import { applyCountApprovalPolicyProposal, registerCountApprovalRoutes } from "./count-approval-routes.js";
 import { registerLicenceRoutes } from "./licence-routes.js";
 import { registerDisclosureRoutes } from "./disclosure-routes.js";
 import { ApiError, forbidden, notFound, validationFailed } from "../problems.js";
@@ -342,6 +342,9 @@ async function applyProposal(
         ...(centre === null || typeof centre === "string" ? { erpCostCenterCode: centre } : {}),
       });
     }
+    case "count_approval_policy":
+      // docs/ADR-0023: raising the threshold or turning the controlled check off (0230).
+      return applyCountApprovalPolicyProposal(tx, p.tenantId, changes);
     case "offline_policy":
       // docs/ADR-0006: the phone app's staleness thresholds; the block is four-eyed (0091).
       return applyOfflinePolicyProposal(tx, p.tenantId, changes);

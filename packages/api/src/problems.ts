@@ -309,6 +309,18 @@ export function toProblem(err: unknown): ApiError {
       if (code === "reason" || code === "decision") return new ApiError("validation_failed", message, { approval: code });
       return new ApiError("conflict", message, { approval: code });
     }
+    case "RepAbsenceError": {
+      const code = (err as { code?: string }).code ?? "";
+      // Recording somebody else's absence without standing is refused as who the caller is;
+      // an overlap or an already-cancelled absence is a conflict with what is recorded; the
+      // rest are a form to correct.
+      if (code === "not_allowed") return new ApiError("forbidden", message, { absence: code });
+      if (code === "not_found") return new ApiError("not_found", message);
+      if (code === "overlap" || code === "cancelled" || code === "frozen" || code === "delegate_inactive") {
+        return new ApiError("conflict", message, { absence: code });
+      }
+      return new ApiError("validation_failed", message, { absence: code });
+    }
     case "InsufficientHoldingError":
       return new ApiError("insufficient_stock", message);
     case "IncompleteRecordError":

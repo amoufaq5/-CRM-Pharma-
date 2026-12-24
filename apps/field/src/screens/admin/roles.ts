@@ -59,7 +59,11 @@ function directionLabel(direction: string): string {
       ? t("direction_to_true")
       : direction === "to_false"
         ? t("direction_to_false")
-        : direction;
+        : direction === "increase"
+          ? t("direction_increase")
+          : direction === "decrease"
+            ? t("direction_decrease")
+            : direction;
 }
 
 /** The register's rules that cover granting a role, if any. Exported for the test. */

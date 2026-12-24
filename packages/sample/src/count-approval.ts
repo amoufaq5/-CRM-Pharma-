@@ -18,7 +18,12 @@ import { TX_COLUMNS, getCount, getLot, type SampleTransaction } from "./store.js
 
 export type AdjustmentStatus = "pending" | "approved" | "rejected" | "withdrawn";
 export type ApprovalReason = "over_threshold" | "controlled_lot";
-export type ApproverStanding = "supervisor" | "escalated" | "administrator";
+/**
+ * Why an approver is asked: the rep's supervisor; a level further up, by escalation or because
+ * the level below is away (0230); an administrator; or a `delegate`, named by an approver who is
+ * absent to decide in their place (0230, docs/ADR-0023).
+ */
+export type ApproverStanding = "supervisor" | "escalated" | "administrator" | "delegate";
 
 export interface CountAdjustmentLine {
   readonly lotId: string;
@@ -284,6 +289,10 @@ export async function decideCountAdjustment(
       ? `The difference on your stock count was approved and ${written} adjustment(s) were applied.`
       : `The difference on your stock count was rejected: ${adjustment.rejection_reason ?? ""}. Recount and submit it again.`,
     dedupKey: `sample_count_adjustment:${adjustmentId}:${adjustment.status}`,
+    // The request is the subject (0232): an approval settles it, a rejection stays open until
+    // the rep recounts — which is what retention asks before pruning the notice.
+    subjectTable: "crm.sample_count_adjustment",
+    subjectId: adjustmentId,
     payload: { countId: adjustment.count_id, adjustmentId, status: adjustment.status },
   });
   return { adjustment, adjustments: written, mirrors };
@@ -310,8 +319,12 @@ export async function notifyApprovers(tx: PoolClient, tenantId: string, adjustme
       body:
         approver.standing === "supervisor"
           ? `A stock count found a difference on ${adjustment.lines.length} lot(s) and needs your approval before it is applied.`
-          : `A stock count has waited for approval past the company's limit and is now with you (${approver.standing}).`,
+          : approver.standing === "delegate"
+            ? `A stock count found a difference on ${adjustment.lines.length} lot(s). The approver is away and named you to decide in their place.`
+            : `A stock count is waiting for approval and is now with you (${approver.standing}): it waited past the company's limit, or the approver before you is away.`,
       dedupKey: `sample_count_adjustment:${adjustmentId}:approver:${approver.rep_profile_id}`,
+      subjectTable: "crm.sample_count_adjustment",
+      subjectId: adjustmentId,
       payload: { countId: adjustment.count_id, adjustmentId, standing: approver.standing, countedAt: count?.counted_at ?? null },
     });
     if (result.created) told += 1;

@@ -245,6 +245,29 @@ describe("the marketing screens", () => {
     expect(budgetInReportingCurrency({ ...base, currency: "USD" })).toEqual([]);
   });
 
+  it("names both legs of a rate converted through a third currency (docs/ADR-0023)", async () => {
+    transport({ "/v1/marketing/me": { kind: "ok", status: 200, body: ME } });
+    await (await import("./api.js")).loadMe();
+    const legs = [
+      { from: "KWD", to: "EUR", rate: "3.0000000000", inverse: false, source: "erp", rateOn: "2026-11-01" },
+      { from: "EUR", to: "USD", rate: "0.9259259259", inverse: true, source: "company", rateOn: "2026-11-01" },
+    ];
+    const r = { ...REQUEST, threshold: { estimate: "162.00", rate: "3.2400000000", rateOn: "2026-11-01", source: "triangulated", plannedInFuture: false, nearestEarlier: true, basis: legs } };
+    const line = thresholdLine(r as never);
+    expect(line).toContain("converted through a third currency");
+    expect(line).toContain("<bdi>KWD</bdi>→<bdi>EUR</bdi> 3.0000000000");
+    expect(line).toContain("the inverse of the company&#39;s rate");
+    const budget = budgetInReportingCurrency({
+      id: "b2", erpItemId: "item_a", productName: "Product A", territoryId: null, territoryName: null,
+      periodStart: "2026-10-01", periodEnd: "2026-11-30", amount: "1000.00", currency: "KWD", active: true,
+      committed: "0.00", remaining: "1000.00", unconvertible: [],
+      reporting: { currency: "USD", rate: "3.2400000000", rateOn: "2026-11-01", source: "triangulated", amount: "3240.00", committed: "0.00", remaining: "3240.00", legs } as never,
+    }).join(" ");
+    expect(budget).toContain("Through");
+    setLocale("ar");
+    expect(thresholdLine(r as never)).toContain("محوَّل عبر عملة ثالثة");
+  });
+
   it("defaults the report to this quarter, and draws rows and definitions", async () => {
     const q = reportQuery(new URLSearchParams(), new Date(Date.UTC(2026, 10, 20)));
     expect(q.toString()).toBe("from=2026-10-01&to=2026-12-31");

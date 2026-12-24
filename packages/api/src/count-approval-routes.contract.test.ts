@@ -232,13 +232,49 @@ describe("count approval and the licence register, through the API", () => {
     await call("POST", `/v1/samples/counts/${countId}/cancel`, { sub: REP, body: {} });
   });
 
-  it("only an administrator sets the thresholds, with a reason", async () => {
+  it("only an administrator sets the thresholds; letting more through takes two of them (docs/ADR-0023)", async () => {
     expect((await call("GET", "/v1/admin/samples/count-approval-policy", { sub: REP })).status).toBe(403);
-    const set = await call("PUT", "/v1/admin/samples/count-approval-policy", {
+    const before = (await call("GET", "/v1/admin/samples/count-approval-policy")).body;
+
+    // Raising the threshold lets differences through with nobody looking: proposed, not written.
+    const raise = await call("PUT", "/v1/admin/samples/count-approval-policy", {
       body: { autoApproveUnits: 2, controlledAlways: true, escalateAfterHours: 24, reason: "small differences are noise" },
     });
-    expect(set.status).toBe(200);
-    expect(set.body).toMatchObject({ auto_approve_units: "2.000", controlled_always: true, escalate_after_hours: 24, configured: true });
+    expect(raise.status).toBe(202);
+    expect(raise.body).toMatchObject({ table_name: "count_approval_policy", four_eyes_columns: ["auto_approve_units"], decision: null });
+    expect((await call("GET", "/v1/admin/samples/count-approval-policy")).body).toEqual(before);
+
+    // The proposer cannot approve their own proposal.
+    const self = await call("POST", `/v1/admin/four-eyes/${raise.body.id}/approve`, { body: { reason: "approving my own change" } });
+    expect(self.status).toBe(409);
+    expect(self.body.detail).toMatch(/four-eyes-same-person|same person|somebody else/i);
+    expect((await call("GET", "/v1/admin/samples/count-approval-policy")).body).toEqual(before);
+
+    // A second administrator approves, and the whole policy as proposed is written.
+    const approved = await call("POST", `/v1/admin/four-eyes/${raise.body.id}/approve`, {
+      sub: "fixture-four-eyes-administrator-approver",
+      body: { reason: "agreed: two units is noise" },
+    });
+    expect(approved.status).toBe(200);
+    const after = (await call("GET", "/v1/admin/samples/count-approval-policy")).body;
+    expect(after).toMatchObject({ auto_approve_units: "2.000", controlled_always: true, escalate_after_hours: 24, configured: true });
+
+    // Lowering it makes more counts wait, which is safe: one signature, written at once.
+    const lower = await call("PUT", "/v1/admin/samples/count-approval-policy", {
+      body: { autoApproveUnits: 1, controlledAlways: true, escalateAfterHours: 12, reason: "tighter after the audit" },
+    });
+    expect(lower.status).toBe(200);
+    expect(lower.body).toMatchObject({ auto_approve_units: "1.000", escalate_after_hours: 12 });
+
+    // Turning the controlled check off lets a short controlled lot through: proposed again.
+    const off = await call("PUT", "/v1/admin/samples/count-approval-policy", {
+      body: { autoApproveUnits: 1, controlledAlways: false, escalateAfterHours: 12, reason: "controlled lots counted separately" },
+    });
+    expect(off.status).toBe(202);
+    expect(off.body.four_eyes_columns).toEqual(["controlled_always"]);
+    expect(
+      (await call("POST", `/v1/admin/four-eyes/${off.body.id}/withdraw`, { body: { reason: "not needed after all" } })).status,
+    ).toBe(200);
   });
 
   it("a disbursement is refused for an expired licence and allowed for a valid one", async () => {

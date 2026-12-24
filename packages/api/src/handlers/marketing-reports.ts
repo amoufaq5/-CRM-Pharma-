@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 
-import { REPORTABLE_CLAIM_STATES } from "./marketing.js";
+import { REPORTABLE_CLAIM_STATES, type RateLeg, type RateSource } from "./marketing.js";
 
 /**
  * What the company spends on a doctor, and what it costs to convert one (docs/ADR-0015 §4–§5).
@@ -54,6 +54,13 @@ export interface SpendLine {
    * marketing line, and for an uncosted sample.
    */
   readonly costBasis: SampleCostBasis | null;
+  /**
+   * Where `converted`'s rate came from (0191, 0231), null when unconverted or uncosted. For a
+   * `triangulated` line, `rateVia` names the third currency and `rateLegs` both legs.
+   */
+  readonly rateSource: RateSource | null;
+  readonly rateVia: string | null;
+  readonly rateLegs: readonly RateLeg[] | null;
 }
 
 export type SampleCostBasis = "at_disbursement" | "current";
@@ -82,14 +89,24 @@ export async function spendLines(tx: PoolClient, q: SpendQuery): Promise<readonl
     quantity: string | null;
     label: string;
     cost_basis: SampleCostBasis | null;
+    rate_source: RateSource | null;
+    rate_via: string | null;
+    rate_legs: RateLeg[] | null;
   }>(
-    `SELECT 'sample' AS source, st.id::text, st.rep_profile_id, st.erp_contact_id::text, l.erp_item_id::text,
-            (st.occurred_at AT TIME ZONE 'UTC')::date::text AS on_date,
+    // Each line's rate is asked once, in the outer query, so its basis travels with it: a line
+    // converted through a third currency says so and names both legs (0231, docs/ADR-0023).
+    `SELECT x.source, x.id, x.rep_profile_id, x.erp_contact_id, x.erp_item_id, x.on_date::text AS on_date,
+            x.amount, x.currency, (x.exact * fx.rate)::numeric(14,2)::text AS converted,
+            x.quantity, x.label, x.cost_basis,
+            fx.source AS rate_source, fx.via AS rate_via, fx.legs AS rate_legs
+       FROM (
+     SELECT 'sample' AS source, st.id::text AS id, st.rep_profile_id, st.erp_contact_id::text AS erp_contact_id,
+            l.erp_item_id::text AS erp_item_id,
+            (st.occurred_at AT TIME ZONE 'UTC')::date AS on_date,
             (st.quantity * c.unit_cost)::numeric(14,2)::text AS amount,
             c.currency,
-            (st.quantity * c.unit_cost
-               * crm.marketing_fx(c.currency, $1, (st.occurred_at AT TIME ZONE 'UTC')::date))::numeric(14,2)::text AS converted,
-            st.quantity::text,
+            st.quantity * c.unit_cost AS exact,
+            st.quantity::text AS quantity,
             COALESCE(ps.name, l.erp_item_id::text) || ' · ' || l.lot_number AS label,
             c.cost_basis
        FROM crm.sample_transaction st
@@ -107,8 +124,7 @@ export async function spendLines(tx: PoolClient, q: SpendQuery): Promise<readonl
         AND ($5::text[] IS NULL OR st.erp_contact_id::text = ANY ($5::text[]))
      UNION ALL
      SELECT 'expense', c.id::text, c.rep_profile_id, c.erp_contact_id::text, NULL,
-            c.incurred_on::text, c.amount::text, c.currency::text,
-            (c.amount * crm.marketing_fx(c.currency, $1, c.incurred_on))::numeric(14,2)::text,
+            c.incurred_on, c.amount::text, c.currency::text, c.amount,
             NULL, c.crm_category, NULL
        FROM crm.expense_claim c
       WHERE c.erp_contact_id IS NOT NULL AND c.state = ANY ($6::text[])
@@ -118,14 +134,15 @@ export async function spendLines(tx: PoolClient, q: SpendQuery): Promise<readonl
         AND NOT EXISTS (SELECT 1 FROM crm.marketing_request x WHERE x.tenant_id = c.tenant_id AND x.expense_claim_id = c.id)
      UNION ALL
      SELECT 'marketing', r.id::text, r.rep_profile_id, r.erp_contact_id::text, r.erp_item_id::text,
-            r.actual_on::text, r.actual_cost::text, r.actual_currency::text,
-            (r.actual_cost * crm.marketing_fx(r.actual_currency, $1, r.actual_on))::numeric(14,2)::text,
+            r.actual_on, r.actual_cost::text, r.actual_currency::text, r.actual_cost,
             NULL, r.request_type, NULL
        FROM crm.marketing_request r
       WHERE r.state = 'completed' AND r.actual_on BETWEEN $2::date AND $3::date
         AND ($4::uuid[] IS NULL OR r.rep_profile_id = ANY ($4::uuid[]))
         AND ($5::text[] IS NULL OR r.erp_contact_id::text = ANY ($5::text[]))
-      ORDER BY 6, 1, 2`,
+       ) x
+       LEFT JOIN LATERAL crm.fx_quote(x.currency, $1, x.on_date) fx ON true
+      ORDER BY x.on_date, x.source, x.id`,
     [q.reportingCurrency, q.from, q.to, q.reps, q.contacts, REPORTABLE_CLAIM_STATES],
   );
   return rows.map((r) => ({
@@ -141,6 +158,9 @@ export async function spendLines(tx: PoolClient, q: SpendQuery): Promise<readonl
     quantity: r.quantity,
     label: r.label,
     costBasis: r.cost_basis,
+    rateSource: r.amount === null ? null : r.rate_source,
+    rateVia: r.rate_via,
+    rateLegs: r.rate_legs,
   }));
 }
 

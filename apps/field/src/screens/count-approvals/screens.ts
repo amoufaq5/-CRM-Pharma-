@@ -16,13 +16,13 @@ import { t, th } from "./i18n.js";
  * no longer names. The screen says "no network" and sends nothing instead.
  */
 
-type Reply<T> = { readonly ok: true; readonly body: T } | { readonly ok: false; readonly message: string };
+type Reply<T> = { readonly ok: true; readonly status: number; readonly body: T } | { readonly ok: false; readonly message: string };
 
 export async function call<T>(method: string, path: string, body?: unknown): Promise<Reply<T>> {
   const transport = runtime.transport;
   if (transport === null) return { ok: false, message: t("offline") };
   const result = body === undefined ? await transport.request(method, path) : await transport.request(method, path, body);
-  if (result.kind === "ok") return { ok: true, body: result.body as T };
+  if (result.kind === "ok") return { ok: true, status: result.status, body: result.body as T };
   if (result.kind === "network") return { ok: false, message: t("noNetwork") };
   return { ok: false, message: t("serverSaid", { detail: result.detail ?? String(result.status) }) };
 }
@@ -44,7 +44,7 @@ export interface QueuedAdjustment {
   readonly requested_at: string;
   readonly reasons: readonly ("over_threshold" | "controlled_lot")[];
   readonly lines: readonly AdjustmentLine[];
-  readonly standing: "supervisor" | "escalated" | "administrator";
+  readonly standing: "supervisor" | "escalated" | "administrator" | "delegate";
 }
 
 interface Policy {
@@ -230,7 +230,8 @@ export function wirePolicy(root: HTMLElement): void {
         return;
       }
       clearFormDraft();
-      say("good", t("saved"));
+      // 202: the change lets more through, so it waits for a second administrator (docs/ADR-0023).
+      say("good", r.status === 202 ? t("proposed") : t("saved"));
       await loadPolicy();
     })();
   });

@@ -1786,14 +1786,20 @@ describe("the API, end to end", () => {
       // the company lets their differences through without a manager; the approval has its own
       // suite (count-approval-routes.contract.test.ts).
       beforeEach(async () => {
-        await withTenantContext(admin, TENANT, (tx) =>
-          withAttribution(tx, { repProfileId: manager, reason: "fixture: counts commit without approval" }, (a) =>
-            a.query(
+        // Letting differences through takes two administrators since 0230 (docs/ADR-0023); this
+        // suite is about what a count writes, so the fixture writes with the configuration
+        // trigger off rather than seeding two administrators into a tenant other tests count.
+        await withTenantContext(admin, TENANT, async (tx) => {
+          await tx.query("ALTER TABLE crm.count_approval_policy DISABLE TRIGGER count_approval_policy_config_attribution");
+          try {
+            await tx.query(
               `INSERT INTO crm.count_approval_policy (tenant_id, auto_approve_units, controlled_always) VALUES ($1, 100, false)`,
               [TENANT],
-            ),
-          ),
-        );
+            );
+          } finally {
+            await tx.query("ALTER TABLE crm.count_approval_policy ENABLE TRIGGER count_approval_policy_config_attribution");
+          }
+        });
       });
 
       it("records a manager's count of a rep's bag and commits the variance", async () => {
@@ -4646,6 +4652,9 @@ describe("the API, end to end", () => {
           role: string;
         }[];
         expect(rules.map((r) => `${r.table_name}.${r.column_name}`)).toEqual([
+          // docs/ADR-0023: letting more stock-count differences through without a manager.
+          "count_approval_policy.auto_approve_units",
+          "count_approval_policy.controlled_always",
           "disposal_policy.auto_writeoff_promo",
           "expense_account_map.erp_ledger_account_code",
           "offline_policy.reference_block_hours",

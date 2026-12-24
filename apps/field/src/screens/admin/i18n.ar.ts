@@ -80,6 +80,8 @@ export const ar: TranslationOf<typeof en> = {
   direction_any_change: "أي تغيير",
   direction_to_true: "تفعيله",
   direction_to_false: "إيقافه",
+  direction_increase: "رفعه",
+  direction_decrease: "خفضه",
 
   chooseRep: "اختر من سيُمنح الدور.",
   sayWhy: "اذكر السبب في جملة — عشرة أحرف على الأقل. يُسجَّل باسمك.",

@@ -2,9 +2,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withAttribution, withTenantContext } from "@crm/db";
-import { TENANT_SAMPLE_CUSTODY as TENANT, registerFixtureTenant, testPool } from "@crm/db/testing";
+import { TENANT_SAMPLE_CUSTODY as TENANT, registerFixtureTenant, testPool, withFourEyes } from "@crm/db/testing";
 import { inbox } from "@crm/notify";
 
+import { submitCount } from "./count-approval.js";
 import { ControlledUnitsError, IncompleteRecordError, InsufficientHoldingError, SampleIssueError } from "./errors.js";
 import { enqueueErpMirror } from "./erp-mirror.js";
 import { pollIssues, reconcileAll, type StockMovementReader } from "./issue-poll.js";
@@ -162,12 +163,23 @@ describe("custody that starts in the ERP", () => {
       // 0180 (docs/ADR-0018): a count's difference now waits for a manager unless the company
       // lets it through. This suite is about what a commit writes, not about who approves it, so
       // the company lets every difference through; the approval is count-approval.contract.test.ts.
-      await withAttribution(tx, { repProfileId: MANAGER, reason: "fixture: counts commit without approval" }, (a) =>
-        a.query(
-          `INSERT INTO crm.count_approval_policy (tenant_id, auto_approve_units, controlled_always)
-           VALUES ($1, 1000000, false) ON CONFLICT (tenant_id) DO NOTHING`,
-          [TENANT],
-        ),
+      // Letting differences through takes two administrators since 0230 (docs/ADR-0023), so the
+      // fixture goes the whole way round with `withFourEyes`.
+      await withFourEyes(
+        tx,
+        TENANT,
+        {
+          tableName: "count_approval_policy",
+          rowKey: { tenant_id: TENANT },
+          changes: { auto_approve_units: 1000000, controlled_always: false },
+          role: "administrator",
+        },
+        (a) =>
+          a.query(
+            `INSERT INTO crm.count_approval_policy (tenant_id, auto_approve_units, controlled_always)
+             VALUES ($1, 1000000, false) ON CONFLICT (tenant_id) DO NOTHING`,
+            [TENANT],
+          ),
       );
     });
   });
@@ -1455,6 +1467,79 @@ describe("custody that starts in the ERP", () => {
         await knownItemLot(tx);
         await confirmedIssue(tx);
         expect(await compareRep(tx, REP, LOCATION, NOW)).toEqual([]);
+      });
+    });
+
+    describe("an approved count's adjustment (docs/ADR-0023 §3)", () => {
+      /** Counts 9 of the 12 a confirmed issue put in the bag, commits it, and returns the mirror. */
+      const countedShort = async (tx: PoolClient) => {
+        await locate(tx);
+        await knownItemLot(tx);
+        const issue = await confirmedIssue(tx);
+        const count = await openCount(tx, TENANT, { repProfileId: REP, countedBy: REP, countedAt: DAY("2026-11-02") });
+        await recordCountLine(tx, TENANT, { countId: count.id, lotId: issue.lot_id!, countedQuantity: 9 });
+        const submitted = await submitCount(tx, TENANT, count.id, REP);
+        expect(submitted).toMatchObject({ status: "committed", adjustments: 1 });
+        expect(submitted.mirrors[0]).toMatchObject({ enqueued: true });
+        const { rows } = await tx.query<{ target_record_id: string; source_id: string; payload: Record<string, unknown> }>(
+          `SELECT o.target_record_id, o.source_id, o.payload FROM crm.outbox o
+             JOIN crm.sample_transaction t ON t.id = o.source_id
+            WHERE t.count_id = $1`,
+          [count.id],
+        );
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.payload).toMatchObject({ movement_type: "adjustment", quantity: -3, warehouse_id: LOCATION });
+        return rows[0]!;
+      };
+      const readBack = (id: string, quantity: string): ErpStockMovementRow => ({
+        id,
+        warehouse_id: LOCATION,
+        item_id: ITEM,
+        movement_type: "adjustment",
+        quantity,
+        reference: null,
+        reason: null,
+        occurred_at: "2026-11-02T09:00:00Z",
+      });
+      const kinds = async (tx: PoolClient) => (await compareRep(tx, REP, LOCATION, NOW)).map((f) => f.kind);
+
+      it("is not a difference once the ERP recorded it, and not one while it is on its way", async () => {
+        await inTenant(async (tx) => {
+          const mirror = await countedShort(tx);
+          expect(await kinds(tx)).toEqual([]);
+          await ingest(tx, [readBack(mirror.target_record_id, "-3")]);
+          expect(await kinds(tx)).toEqual([]);
+        });
+      });
+
+      it("reports the ERP recording a different quantity as its own line, not as a write-off", async () => {
+        await inTenant(async (tx) => {
+          const mirror = await countedShort(tx);
+          await ingest(tx, [readBack(mirror.target_record_id, "-4")]);
+          const findings = await compareRep(tx, REP, LOCATION, NOW);
+          expect(findings.map((f) => f.kind)).toEqual(["count_adjustment_differs"]);
+          expect(findings[0]).toMatchObject({ erp_item_id: ITEM, erp_quantity: "-4.000", crm_quantity: "-3.000" });
+        });
+      });
+
+      it("reports a dead-lettered adjustment by name rather than as a silent difference", async () => {
+        await inTenant(async (tx) => {
+          const mirror = await countedShort(tx);
+          await tx.query(
+            `UPDATE crm.outbox SET state = 'dead', dead_at = now(),
+                    dead_reason = 'stock_lot_required: the ERP tracks this item by lot and the movement named no lot'
+              WHERE target_record_id = $1`,
+            [mirror.target_record_id],
+          );
+          const findings = await compareRep(tx, REP, LOCATION, NOW);
+          expect(findings.map((f) => f.kind)).toEqual(["count_adjustment_not_delivered"]);
+          expect(findings[0]).toMatchObject({
+            erp_item_id: ITEM,
+            transaction_id: mirror.source_id,
+            refusal_code: "stock_lot_required",
+          });
+          expect(findings[0]!.detail).toContain("3.000 missing");
+        });
       });
     });
 

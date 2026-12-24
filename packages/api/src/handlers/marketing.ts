@@ -197,6 +197,11 @@ export interface MarketingPolicy {
   readonly marketingApprovalThreshold: string | null;
   readonly requireBudget: boolean;
   readonly hcpAnnualCap: string | null;
+  /**
+   * The company's functional currency (0231, docs/ADR-0023): the first currency a pair with no
+   * direct rate is converted through, before USD and EUR. Null: none named.
+   */
+  readonly functionalCurrency: string | null;
   /** False when the tenant has never written a policy and every value is the default. */
   readonly configured: boolean;
 }
@@ -209,9 +214,11 @@ export async function getPolicy(tx: PoolClient): Promise<MarketingPolicy> {
     marketing_approval_threshold: string | null;
     require_budget: boolean;
     hcp_annual_cap: string | null;
+    functional_currency: string | null;
   }>(
     `SELECT reporting_currency, require_manager_approval, require_marketing_approval,
-            marketing_approval_threshold::text, require_budget, hcp_annual_cap::text
+            marketing_approval_threshold::text, require_budget, hcp_annual_cap::text,
+            functional_currency::text
        FROM crm.marketing_policy`,
   );
   const r = rows[0];
@@ -223,6 +230,7 @@ export async function getPolicy(tx: PoolClient): Promise<MarketingPolicy> {
       marketingApprovalThreshold: null,
       requireBudget: false,
       hcpAnnualCap: null,
+      functionalCurrency: null,
       configured: false,
     };
   }
@@ -233,6 +241,7 @@ export async function getPolicy(tx: PoolClient): Promise<MarketingPolicy> {
     marketingApprovalThreshold: r.marketing_approval_threshold,
     requireBudget: r.require_budget,
     hcpAnnualCap: r.hcp_annual_cap,
+    functionalCurrency: r.functional_currency,
     configured: true,
   };
 }
@@ -244,6 +253,8 @@ export interface PolicyInput {
   readonly marketingApprovalThreshold: string | null;
   readonly requireBudget: boolean;
   readonly hcpAnnualCap: string | null;
+  /** Omitted: left as it is. */
+  readonly functionalCurrency?: string | null | undefined;
 }
 
 /** The whole policy, replaced. Runs inside the route's attribution block (0061). */
@@ -251,8 +262,9 @@ export async function setPolicy(tx: PoolClient, tenantId: string, input: PolicyI
   await db(() =>
     tx.query(
       `INSERT INTO crm.marketing_policy (tenant_id, reporting_currency, require_manager_approval,
-              require_marketing_approval, marketing_approval_threshold, require_budget, hcp_annual_cap)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+              require_marketing_approval, marketing_approval_threshold, require_budget, hcp_annual_cap,
+              functional_currency)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8::boolean THEN $9::char(3) END)
        ON CONFLICT (tenant_id) DO UPDATE
           SET reporting_currency = EXCLUDED.reporting_currency,
               require_manager_approval = EXCLUDED.require_manager_approval,
@@ -260,6 +272,8 @@ export async function setPolicy(tx: PoolClient, tenantId: string, input: PolicyI
               marketing_approval_threshold = EXCLUDED.marketing_approval_threshold,
               require_budget = EXCLUDED.require_budget,
               hcp_annual_cap = EXCLUDED.hcp_annual_cap,
+              functional_currency = CASE WHEN $8::boolean THEN EXCLUDED.functional_currency
+                                         ELSE crm.marketing_policy.functional_currency END,
               updated_at = now()`,
       [
         tenantId,
@@ -269,6 +283,8 @@ export async function setPolicy(tx: PoolClient, tenantId: string, input: PolicyI
         input.marketingApprovalThreshold,
         input.requireBudget,
         input.hcpAnnualCap,
+        input.functionalCurrency !== undefined,
+        input.functionalCurrency ?? null,
       ],
     ),
   );
@@ -376,11 +392,30 @@ export interface Budget {
   readonly reporting: BudgetInReportingCurrency | null;
 }
 
+/** Where a conversion's rate came from: 0191's three, and `triangulated` through a third currency (0231). */
+export type RateSource = "same" | "erp" | "company" | "triangulated";
+
+/**
+ * One leg of a triangulated rate, as `crm.fx_quote` used it (0231, docs/ADR-0023): `rate` converts
+ * `from` into `to` and is the inverse of the stored rate when `inverse` is true.
+ */
+export interface RateLeg {
+  readonly from: string;
+  readonly to: string;
+  readonly rate: string;
+  readonly inverse: boolean;
+  readonly source: "erp" | "company";
+  readonly rateOn: string;
+}
+
 export interface BudgetInReportingCurrency {
   readonly currency: string;
   readonly rate: string | null;
   readonly rateOn: string | null;
-  readonly source: "same" | "erp" | "company" | null;
+  readonly source: RateSource | null;
+  /** For a triangulated rate: the third currency and both legs. Null otherwise. */
+  readonly via: string | null;
+  readonly legs: readonly RateLeg[] | null;
   readonly amount: string | null;
   readonly committed: string | null;
   readonly remaining: string | null;
@@ -403,7 +438,9 @@ interface BudgetRow {
   reporting_currency: string | null;
   rep_rate: string | null;
   rep_rate_on: string | null;
-  rep_source: "same" | "erp" | "company" | null;
+  rep_source: RateSource | null;
+  rep_via: string | null;
+  rep_legs: RateLeg[] | null;
 }
 
 /**
@@ -418,7 +455,8 @@ const BUDGET_SELECT = `
          (b.amount - COALESCE(u.committed, 0))::numeric(14,2)::text AS remaining,
          u.unconvertible,
          pol.reporting_currency::text AS reporting_currency,
-         q.rate::text AS rep_rate, q.rate_on::text AS rep_rate_on, q.source AS rep_source
+         q.rate::text AS rep_rate, q.rate_on::text AS rep_rate_on, q.source AS rep_source,
+         q.via AS rep_via, q.legs AS rep_legs
     FROM crm.marketing_budget b
     LEFT JOIN crm.product_snapshot ps ON ps.tenant_id = b.tenant_id AND ps.erp_item_id = b.erp_item_id
     LEFT JOIN crm.territory t ON t.tenant_id = b.tenant_id AND t.id = b.territory_id
@@ -459,6 +497,8 @@ function toBudget(r: BudgetRow): Budget {
             rate: r.rep_rate,
             rateOn: r.rep_rate_on,
             source: r.rep_source,
+            via: r.rep_via,
+            legs: r.rep_legs,
             amount: convertMoney(r.amount, r.rep_rate),
             committed: convertMoney(r.committed, r.rep_rate),
             remaining: convertMoney(r.remaining, r.rep_rate),
@@ -668,7 +708,12 @@ export interface ThresholdQuote {
   readonly rate: string;
   /** The date of the rate used. Before `plannedOn` when no rate existed on the planned date itself. */
   readonly rateOn: string;
-  readonly source: "same" | "erp" | "company";
+  readonly source: RateSource;
+  /**
+   * For a `triangulated` rate, both legs as used (0231, docs/ADR-0023), frozen with the request so
+   * the basis of the decision can always be shown. Null for any other source.
+   */
+  readonly basis: readonly RateLeg[] | null;
   /** The planned date was after the day of filing, so the latest rate then was used. */
   readonly plannedInFuture: boolean;
   /** The rate is older than the planned date: the nearest earlier rate was used. */
@@ -695,6 +740,7 @@ const REQUEST_SELECT = `
          r.actual_cost::text, r.actual_currency::text, r.actual_on::text, r.actual_recorded_by,
          r.actual_recorded_at, r.expense_claim_id, r.actual_reference, r.created_at,
          r.threshold_estimate::text, r.threshold_rate::text, r.threshold_rate_on::text, r.threshold_rate_source,
+         r.threshold_rate_basis,
          (r.planned_on > (r.created_at AT TIME ZONE 'UTC')::date) AS planned_in_future
     FROM crm.marketing_request r
     JOIN crm.rep_profile rp ON rp.tenant_id = r.tenant_id AND rp.id = r.rep_profile_id
@@ -747,6 +793,7 @@ function toRequest(r: RequestRow): MarketingRequest {
             rate: String(r["threshold_rate"]),
             rateOn: String(r["threshold_rate_on"]),
             source: r["threshold_rate_source"] as ThresholdQuote["source"],
+            basis: (r["threshold_rate_basis"] as RateLeg[] | null | undefined) ?? null,
             plannedInFuture: r["planned_in_future"] === true,
             nearestEarlier: String(r["threshold_rate_on"]) < String(r["planned_on"]),
           },
