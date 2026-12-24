@@ -23,6 +23,19 @@ import {
   setLineClassification,
   setRecipientDetail,
 } from "./disclosure-store.js";
+import {
+  CODE_DEADLINE,
+  CODE_TEMPLATE,
+  clearCountryDeadline,
+  countryDeadlineFor,
+  countryTemplateFor,
+  DISCLOSURE_TEMPLATES,
+  DISCLOSURE_WARNING_DAYS,
+  disclosureYearStatus,
+  isRealDeadline,
+  listCountryDeadlines,
+  setCountryDeadline,
+} from "./disclosure-deadline.js";
 import { getPolicy } from "./marketing.js";
 import type { RouteHelpers } from "./taxonomy-routes.js";
 
@@ -100,6 +113,19 @@ const RecipientBody = z
     reason: REASON,
   })
   .strict();
+
+const DeadlineBody = z
+  .object({
+    month: z.number().int().min(1).max(12),
+    day: z.number().int().min(1).max(31),
+    template: z.enum(DISCLOSURE_TEMPLATES).optional(),
+    reason: REASON,
+  })
+  .strict()
+  .refine((b) => isRealDeadline(b.month, b.day), {
+    message: "not a day every year has: 29 February and day 31 of a 30-day month are refused",
+    path: ["day"],
+  });
 
 const TreatmentBody = z.object({ treatment: z.enum(EXPENSE_TREATMENTS), reason: REASON }).strict();
 
@@ -275,6 +301,74 @@ export function registerDisclosureRoutes(router: Router<Principal>, h: RouteHelp
         }),
       );
       return { status: 200, body: { source, id, treatment: input.treatment, recipient: input.recipient ?? null } };
+    },
+  });
+
+  // ---- deadlines per country (0270, docs/ADR-0027) ------------------------------------------
+
+  /**
+   * The code's deadline, the company's own per country, and — for a `year` — where each of that
+   * year's countries stands against its deadline, whatever the reminder's window.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/disclosure/deadlines",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      requireAnyRole(ctx.principal, KEEPERS);
+      const q = h.parse(z.object({ year: YEAR.optional() }).strict(), Object.fromEntries(ctx.query.entries()));
+      const today = new Date().toISOString().slice(0, 10);
+      const body = await h.inTenant(ctx.principal, async (tx) => {
+        const countries = await listCountryDeadlines(tx);
+        const base = { code: { ...CODE_DEADLINE, template: CODE_TEMPLATE }, warningDays: DISCLOSURE_WARNING_DAYS, countries };
+        if (q.year === undefined) return { ...base, year: null };
+        const s = await disclosureYearStatus(tx, q.year, today, countries, { whateverTheWindow: true });
+        return {
+          ...base,
+          year: {
+            year: s.year,
+            stage: s.stage,
+            unplaced: s.unplaced,
+            countries: s.countries.map((c) => ({
+              country: c,
+              deadline: countryDeadlineFor(q.year!, c, countries),
+              template: countryTemplateFor(c, countries),
+              national: countries.some((x) => x.country === c),
+              final: s.finalCountries.includes(c),
+            })),
+            groups: s.groups,
+          },
+        };
+      });
+      return { status: 200, body };
+    },
+  });
+
+  router.add({
+    method: "PUT",
+    pattern: "/v1/disclosure/deadlines/:country",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      requireAnyRole(ctx.principal, KEEPERS);
+      const country = h.parse(COUNTRY, ctx.params["country"]);
+      const input = h.parse(DeadlineBody, ctx.body);
+      const template = input.template ?? CODE_TEMPLATE;
+      await h.asChange(ctx.principal, input.reason, (tx) =>
+        setCountryDeadline(tx, ctx.principal.tenantId, { country, month: input.month, day: input.day, template }),
+      );
+      return { status: 200, body: { country, month: input.month, day: input.day, template } };
+    },
+  });
+
+  /** Returns a country to the code's date. The reason travels in the body, never the query string. */
+  router.add({
+    method: "DELETE",
+    pattern: "/v1/disclosure/deadlines/:country",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      requireAnyRole(ctx.principal, KEEPERS);
+      const country = h.parse(COUNTRY, ctx.params["country"]);
+      const input = h.parse(z.object({ reason: REASON }).strict(), ctx.body);
+      const cleared = await h.asChange(ctx.principal, input.reason, (tx) => clearCountryDeadline(tx, country));
+      if (!cleared) throw new ApiError("not_found", `${country} has no deadline of its own; it is due on the code's date`);
+      return { status: 200, body: { country, cleared: true } };
     },
   });
 

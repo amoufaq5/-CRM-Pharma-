@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import type { NotificationKind, Severity } from "./kinds.js";
+import type { NoticeLocale } from "./notice-text.js";
 
 /**
  * The channel seam, and the webhook channel behind it.
@@ -25,6 +26,11 @@ export interface WebhookPayload {
   readonly severity: Severity;
   readonly subject: string;
   readonly body: string;
+  /**
+   * The language `subject` and `body` are written in: the recipient's choice, else the company's
+   * default (0270, docs/ADR-0027). Optional only so a payload claimed before 0270 still reads.
+   */
+  readonly locale?: NoticeLocale;
   readonly recipient: { readonly repProfileId: string; readonly displayName: string };
   readonly subjectRef: { readonly table: string | null; readonly id: string | null };
   readonly payload: Readonly<Record<string, unknown>>;

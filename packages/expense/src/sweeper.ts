@@ -1,5 +1,5 @@
 import { withTenantContext } from "@crm/db";
-import { raiseForSupervisors, raiseNotification, type NotificationKind } from "@crm/notify";
+import { noticeText, raiseForSupervisors, raiseNotification, type NotificationKind } from "@crm/notify";
 import type { PoolClient } from "pg";
 
 import {
@@ -331,7 +331,15 @@ async function raiseDeadErpWrite(
   err: ErpWriteDeadLetteredError,
 ): Promise<number> {
   const money = `${claim.currency} ${claim.amount}`;
-  const why = err.deadReason !== null ? ` Reason: ${err.deadReason.slice(0, 300)}` : "";
+  const dead = {
+    case: "dead_write",
+    money,
+    incurredOn: String(claim.incurred_on),
+    operation: err.operation,
+    entity: err.entity,
+    outboxId: err.outboxId,
+    reason: err.deadReason,
+  } as const;
   const detail = blockedDetail(
     claim,
     `expense-post:${claim.id}:erp-write-dead:${err.outboxId}:${err.reviveCount}`,
@@ -353,12 +361,7 @@ async function raiseDeadErpWrite(
     // the same dead row — correctly, because that signal is about a write they believe
     // landed. This one is about a claim they know is only approved.
     severity: "warning",
-    subject: `Approved expense still not sent to the ERP: ${money}`,
-    body:
-      `Your ${money} claim from ${claim.incurred_on} is approved and nothing is lost, but the ` +
-      `${err.operation} ${err.entity} it needs was refused by the ERP and will not be retried ` +
-      `on its own.${why} Your manager has been told. Once the write is retried the claim will ` +
-      `be sent automatically.`,
+    text: noticeText("expense_post_blocked", { ...dead, audience: "rep" }),
   });
 
   const escalations = await raiseForSupervisors(tx, tenantId, claim.rep_profile_id, {
@@ -367,14 +370,7 @@ async function raiseDeadErpWrite(
     // unlike the unmapped rep, this one will not resolve by reconciling a column. Somebody
     // has to fix the ERP side and then press retry.
     severity: "urgent",
-    subject: `Reimbursement blocked by a dead ERP write (${money})`,
-    body:
-      `An approved ${money} expense claim from ${claim.incurred_on} cannot be posted: its ` +
-      `${err.operation} ${err.entity} is in crm.outbox as row ${err.outboxId} and the ERP ` +
-      `refused it permanently.${why} The claim stays approved, so it is not lost and no later ` +
-      `sweep will mark it sent. Fix the cause at the ERP, then retry the write ` +
-      `(POST /v1/erp-writes/${err.outboxId}/retry, or GET /v1/team/erp-writes/failed to find ` +
-      `it); the next sweep posts the claim with nobody pressing anything else.`,
+    text: noticeText("expense_post_blocked", { ...dead, audience: "supervisor" }),
   });
 
   return (told.created ? 1 : 0) + escalations.filter((e) => e.created).length;
@@ -396,11 +392,7 @@ async function raiseUnmappedRep(
     // an ERP Employee record, and an urgent notification whose only possible response is
     // to wait for somebody else is how urgent stops meaning anything.
     severity: "warning",
-    subject: `Approved expense not yet sent to the ERP: ${money}`,
-    body:
-      `Your ${money} claim from ${claim.incurred_on} is approved and nothing is lost, but it ` +
-      `cannot be sent to the ERP yet: your profile is not linked to an ERP employee record. ` +
-      `Your manager has been told. It will be sent automatically once the link is made.`,
+    text: noticeText("expense_post_blocked", { case: "unmapped_rep", audience: "rep", money, incurredOn: String(claim.incurred_on) }),
   });
 
   const escalations = await raiseForSupervisors(tx, tenantId, claim.rep_profile_id, {
@@ -408,12 +400,7 @@ async function raiseUnmappedRep(
     // URGENT up the chain, inverting the dead-letter pattern for the same reason the rep's
     // is only a warning: this is where the fix is, and it is blocking a payment.
     severity: "urgent",
-    subject: `Reimbursement blocked: a rep has no ERP employee link (${money})`,
-    body:
-      `An approved ${money} expense claim from ${claim.incurred_on} cannot be posted because ` +
-      `the rep's crm.rep_profile row has no erp_employee_id. Reconcile it against the ERP's ` +
-      `Employee records (0003: employee_number is the join key); the next sweep will post the ` +
-      `claim without anyone pressing anything.`,
+    text: noticeText("expense_post_blocked", { case: "unmapped_rep", audience: "supervisor", money, incurredOn: String(claim.incurred_on) }),
   });
 
   // Only what was actually raised. Every pass after the first deduplicates against the

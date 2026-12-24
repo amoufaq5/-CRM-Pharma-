@@ -40,6 +40,9 @@ export const InboxItem = z
     subject_id: z.string().nullish(),
     created_at: z.string(),
     read_at: z.string().nullish(),
+    /** The language the server wrote this notice in: the reader's own choice, else the company's
+     * default (ADR-0027). Absent from a server older than that, which wrote English. */
+    locale: z.enum(["en", "ar"]).nullish(),
   })
   .passthrough();
 export type InboxItem = z.infer<typeof InboxItem>;
@@ -106,9 +109,16 @@ function severityChip(severity: string): string {
 
 /**
  * One notice. The subject and body are the server's sentences and are shown as written — a
- * translated screen with an English notice in it is honest; a client paraphrasing a regulated
- * signal is not.
+ * client paraphrasing a regulated signal is not honest. They are written in the language the
+ * server chose for this reader, which can differ from the screen's (a notice raised before the
+ * reader switched), so the two spans carry their own `lang` and `dir` and an English sentence
+ * is laid out left to right inside an Arabic screen.
  */
+function textAttrs(item: InboxItem): string {
+  const code = item.locale ?? "en";
+  return ` lang="${code}" dir="${code === "ar" ? "rtl" : "ltr"}"`;
+}
+
 function renderItem(item: InboxItem, now: number): string {
   const unread = item.read_at === null || item.read_at === undefined;
   const when = Date.parse(item.created_at);
@@ -116,12 +126,12 @@ function renderItem(item: InboxItem, now: number): string {
   const action = unread
     ? `<span class="actions">${button({ label: th("markRead"), variant: "secondary", data: { markRead: item.id }, disabled: !state.online })}</span>`
     : "";
-  return `<li${unread ? ` class="unread"` : ""} id="notice-${escapeHtml(item.id)}"><span class="grow"><span class="name">${escapeHtml(item.subject)}</span>
+  return `<li${unread ? ` class="unread"` : ""} id="notice-${escapeHtml(item.id)}"><span class="grow"><span class="name"${textAttrs(item)}>${escapeHtml(item.subject)}</span>
     <span class="meta">${severityChip(item.severity)}<span title="${escapeHtml(Number.isNaN(when) ? item.created_at : formatDateTime(when))}">${th(
       "receivedAgo",
       { ago: ago(Number.isNaN(when) ? null : when, now) },
     )}</span>${read}</span>
-    <span class="meta">${escapeHtml(item.body)}</span></span>${action}</li>`;
+    <span class="meta"${textAttrs(item)}>${escapeHtml(item.body)}</span></span>${action}</li>`;
 }
 
 export function renderInboxPage(now: number): string {

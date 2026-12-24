@@ -1658,6 +1658,25 @@ describe("custody that starts in the ERP", () => {
         expect(rows[0]!.open).toBe(false);
       });
     });
+
+    it("does not call a run notified when the rep has nobody to tell", async () => {
+      await inTenant(async (tx) => {
+        // MANAGER holds the territory's manager role and answers to nobody, so a difference at a
+        // location of theirs has no supervisor to reach. The run still records it.
+        const MGR_LOCATION = "REP-LOC-MGR";
+        await locate(tx, MANAGER, MGR_LOCATION);
+        await knownItemLot(tx);
+        await ingest(tx, [issued({ warehouse_id: MGR_LOCATION, reference: "UNPAIRED-MGR" })]);
+        const run = await reconcileRep(tx, TENANT, MANAGER, MGR_LOCATION, NOW);
+        expect(run.differences).toBeGreaterThan(0);
+        expect(run.notified).toBe(false);
+        const { rows } = await tx.query<{ n: number }>(
+          "SELECT count(*)::int AS n FROM crm.notification WHERE kind = 'sample_reconciliation_difference' AND subject_id = $1",
+          [run.runId],
+        );
+        expect(rows[0]!.n).toBe(0);
+      });
+    });
   });
 
   describe("the poll", () => {

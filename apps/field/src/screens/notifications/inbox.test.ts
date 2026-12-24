@@ -32,6 +32,23 @@ beforeEach(() => {
 afterEach(() => removeFakeServer());
 
 describe("the inbox", () => {
+  it("lays out each notice in the language the server wrote it in, not the screen's", async () => {
+    const server = installFakeServer();
+    server.answer("GET", "/v1/notifications?limit=100", {
+      status: 200,
+      body: { data: [{ ...item(A, null), locale: "ar", subject: "تعذّر حفظ زيارة" }, { ...item(B, null), locale: "en" }, { ...item("88888888-8888-4888-8888-888888888883", null) }] },
+    });
+    server.answer("GET", "/v1/notifications/unread-count", { status: 200, body: { count: 3 } });
+    await loadInbox();
+    const html = renderInboxPage(Date.now());
+    expect(html).toContain('<span class="name" lang="ar" dir="rtl">تعذّر حفظ زيارة</span>');
+    expect(html).toContain('<span class="name" lang="en" dir="ltr">Subject 2</span>');
+    // A server older than ADR-0027 sends no locale; what it wrote was English.
+    expect(html).toContain('<span class="name" lang="en" dir="ltr">Subject 3</span>');
+    setLocale("ar");
+    expect(renderInboxPage(Date.now())).toContain('<span class="name" lang="en" dir="ltr">Subject 2</span>');
+  });
+
   it("lists notices, marks the unread ones, and offers mark-all", async () => {
     const server = installFakeServer();
     server.answer("GET", "/v1/notifications?limit=100", { status: 200, body: { data: [item(A, null, "urgent"), item(B, "2026-11-02T00:00:00.000Z")] } });

@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 
+import { noticeText, type MarketingRequestType } from "./notice-text.js";
 import { raiseNotification } from "./raise.js";
 
 /**
@@ -35,7 +36,8 @@ interface Row {
   readonly rep_name: string;
   readonly estimated_cost: string;
   readonly currency: string;
-  readonly request_type: string;
+  /** One of the CHECK's six (0146), which is what the notice text names. */
+  readonly request_type: MarketingRequestType;
   readonly hcp_name: string;
   readonly planned_on: string;
   readonly recipient: string;
@@ -74,19 +76,21 @@ export async function notifyPendingMarketingApprovals(
   const { rows } = await tx.query<Row>(SQL, [tenantId, opts.onlyRequestId ?? null, opts.asOf ?? new Date()]);
   let told = 0;
   for (const n of rows) {
-    const what = `${n.rep_name} asks for ${n.estimated_cost} ${n.currency} (${n.request_type.replaceAll("_", " ")}) for ${n.hcp_name}, planned ${n.planned_on}.`;
-    const body =
-      n.standing === "delegate"
-        ? `${what} ${n.on_behalf_of_name ?? "A colleague"} is away and named you to decide their marketing approvals, so you can decide the ${n.step} step in their place.`
-        : n.away
-          ? `${what} You are recorded as away, and so is everybody else who can decide the ${n.step} step, so it waits for one of you.`
-          : what;
     const result = await raiseNotification(tx, tenantId, {
       recipientRepProfileId: n.recipient,
       kind: "marketing_request_awaiting_decision",
       severity: "info",
-      subject: `Marketing request waiting for your ${n.step} approval`,
-      body,
+      text: noticeText("marketing_request_awaiting_decision", {
+        step: n.step,
+        standing: n.standing === "delegate" ? "delegate" : n.away ? "away" : "decider",
+        repName: n.rep_name,
+        estimatedCost: n.estimated_cost,
+        currency: n.currency,
+        requestType: n.request_type,
+        hcpName: n.hcp_name,
+        plannedOn: n.planned_on,
+        onBehalfOf: n.on_behalf_of_name,
+      }),
       dedupKey: `marketing_request:${n.request_id}:${n.step}`,
       payload: { marketingRequestId: n.request_id, step: n.step, standing: n.standing },
     });

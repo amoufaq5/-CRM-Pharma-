@@ -98,10 +98,14 @@ describe("whether the free month still governs the line", () => {
 describe("what the administrators and the operator are told", () => {
   it("does not say a move inside the free month is invoiced now", () => {
     const t = bandNoticeText({ event: "moved_up_in_free_month", itemId: "si_1", fromBand: "u10", toBand: "u25", users: 11, freeUntil: "2027-01-15T09:00:00.000Z" });
-    expect(t.subject).toBe("The CRM plan moved up to the 25-user band");
-    expect(t.body).toContain("Your first CRM month is free until 2027-01-15");
-    expect(t.body).toContain("nothing is charged for the move now");
-    expect(t.body).not.toContain("invoiced now");
+    const en = t.text.copies.en;
+    expect(en.subject).toBe("The CRM plan moved up to the 25-user band");
+    expect(en.body).toContain("Your first CRM month is free until 2027-01-15");
+    expect(en.body).toContain("nothing is charged for the move now");
+    expect(en.body).not.toContain("invoiced now");
+    // The same facts in Arabic (docs/ADR-0027): the band and the date the free month ends.
+    expect(t.text.copies.ar.subject).toContain("شريحة 25 مستخدم");
+    expect(t.text.copies.ar.body).toContain("2027-01-15");
   });
 
   it("logs the receipt and the settlement, and stays quiet otherwise", () => {

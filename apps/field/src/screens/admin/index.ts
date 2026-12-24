@@ -5,6 +5,7 @@ import { notice, section } from "../../ui/components.js";
 import { renderHub } from "./hub.js";
 import { t, th } from "./i18n.js";
 import { renderIntegrityPage } from "./integrity.js";
+import { loadCompanyLanguage, renderLanguagePage, wireLanguagePage } from "./language.js";
 import { renderRolesPage, wireRoles } from "./roles.js";
 import { admin, loadIntegrity, loadRoles } from "./state.js";
 
@@ -50,5 +51,18 @@ registerRoute({
   wire: (_ctx, root) => {
     if (isAdministrator()) startIfIdle(admin.references, loadIntegrity);
     root.querySelector<HTMLButtonElement>("#integrity-refresh")?.addEventListener("click", () => void loadIntegrity());
+  },
+});
+
+registerRoute({
+  path: "/admin/language",
+  area: "admin",
+  title: () => t("languageTitle"),
+  render: () => (isAdministrator() ? renderLanguagePage() : section({ body: notice("note", th("forAdministrators")) })),
+  load: async () => {
+    if (isAdministrator()) await loadCompanyLanguage();
+  },
+  wire: (_ctx, root) => {
+    if (isAdministrator()) wireLanguagePage(root);
   },
 });

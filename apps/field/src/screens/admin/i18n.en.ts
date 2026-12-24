@@ -117,4 +117,22 @@ export const en = {
   selfTest_mismatch: "Does not reproduce",
   selfTest_threw: "Failed",
   formatVersion: "Format {version}",
+
+  // The company's notice language (0270, docs/ADR-0027).
+  languageMenu: "Notice language",
+  languageMenuDescription: "The language the server writes its notices in for people who have not chosen their own.",
+  languageTitle: "Notice language",
+  languageHeading: "The company's notice language",
+  languageIntro:
+    "The server writes each notice in the language its reader chose on the More screen. For everyone who has not chosen, it uses this one. A change applies to notices raised from now on; a notice already sent keeps its language.",
+  languageCurrent: "Now: {language}.",
+  languageCurrentUnset: "Now: {language} — no administrator has chosen yet.",
+  languageDefault: "Language for people who have not chosen",
+  languageReason: "Your reason (recorded with your name)",
+  languageSave: "Save",
+  languageSaved: "Saved. Notices raised from now on use this language for people who have not chosen.",
+  languageSayWhy: "Say why, in a sentence of at least ten characters: the change is recorded with your name.",
+  languageNoNetwork: "This needs the network. Nothing was changed.",
+  languageServerSaid: "The server refused: {detail}",
+  languageMismatch: "The server's answer was not the shape this app expects. Update the app, or tell an administrator.",
 } satisfies Catalog;

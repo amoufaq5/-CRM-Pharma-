@@ -208,6 +208,8 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   // delivery row is part of the device it was addressed to. What was sent is on the
   // notification, which neither reference touches.
   push_device_rep_profile_id_fkey: { table: "push_device", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
+  // 0270, docs/ADR-0027: the language a person reads.
+  rep_language_rep_profile_id_fkey: { table: "rep_language", column: "rep_profile_id", parent: "rep_profile", onDelete: "CASCADE" },
   push_delivery_device_id_fkey: { table: "push_delivery", column: "device_id", parent: "push_device", onDelete: "CASCADE" },
   // 0100–0102, the CRM's own sign-in. CASCADE throughout, and the reason is the one above for
   // `rep_notify_address`: none of these is an audit record OF the rep, they are the rep's own
@@ -1183,6 +1185,11 @@ const PROBES: Readonly<Record<string, Probe>> = {
     what: "a phone registered to another tenant's rep",
     sql: `INSERT INTO crm.push_device (tenant_id, rep_profile_id, installation_id, platform, token)
           VALUES ($1, $2, 'fk-probe-install', 'ios', 'fk-probe-token-0123456789')`,
+    params: [TENANT_FK_B, A.rep1],
+  },
+  rep_language_rep_profile_id_fkey: {
+    what: "a language choice recorded against another tenant's rep",
+    sql: `INSERT INTO crm.rep_language (tenant_id, rep_profile_id, locale) VALUES ($1, $2, 'ar')`,
     params: [TENANT_FK_B, A.rep1],
   },
   push_delivery_device_id_fkey: {

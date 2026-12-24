@@ -209,8 +209,8 @@ and, since no owner was recorded before, clears them once.
 - **Three candidate intermediates, two hops at most.** A pair needing a currency other than the
   functional currency, USD or EUR in between, or three intermediates, stays unconverted and is named
   as such, as before.
-- **Notice bodies are English.** The `place_link_redirected` push title is in both languages; the
-  notification body, like every other body the server writes, is English.
+- ~~**Notice bodies are English.** The `place_link_redirected` push title is in both languages; the
+  notification body, like every other body the server writes, is English.~~ Closed by ADR-0027 §1.
 - **An import is recorded even when it changes nothing.** A rerun of the same file is a recorded
   import with every line unchanged. That records who ran it; it is not deduplicated by the file's
   digest.

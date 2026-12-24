@@ -19,6 +19,7 @@ import {
   repNotifyAddress,
   setRepNotifyAddress,
 } from "./notify-address.js";
+import { noticeText } from "./notice-text.js";
 import { raiseNotification } from "./raise.js";
 import { deliveryHistory } from "./delivery-history.js";
 import { PER_RECIPIENT_MARKER_URL } from "./smtp.js";
@@ -563,8 +564,14 @@ describe("where a person's notifications go (0065)", () => {
     const signal = {
       kind: "config_change_approval_overdue",
       severity: "urgent",
-      subject: "A change has been waiting too long",
-      body: "Somebody has to decide it.",
+      text: noticeText("config_change_approval_overdue", {
+        proposedBy: "Ada",
+        columns: ["enabled"],
+        table: "crm.notification_policy",
+        reason: "the suite needs a reason",
+        role: "compliance",
+        waitingDays: 9,
+      }),
     } as const;
 
     it("addresses the delivery to the recipient's own mailbox", async () => {
@@ -665,8 +672,13 @@ describe("where a person's notifications go (0065)", () => {
         const raised = await raiseNotification(tx, TENANT, {
           kind: "disposal_obligation_raised",
           severity: "info",
-          subject: "Something minor",
-          body: "Not urgent.",
+          text: noticeText("disposal_obligation_raised", {
+            continuation: false,
+            lotNumber: "LOT-M",
+            quantity: "1",
+            expiryDate: "2026-03-31",
+            dueBy: "2026-04-30",
+          }),
           recipientRepProfileId: omar,
           dedupKey: "addr:omar:filtered",
         });

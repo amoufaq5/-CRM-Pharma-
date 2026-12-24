@@ -1,61 +1,165 @@
-import { raiseNotification } from "@crm/notify";
+import { noticeText, raiseNotification } from "@crm/notify";
 import type { PoolClient } from "pg";
 
 import { disclosureCountries } from "./disclosure.js";
 import { loadDisclosureInput } from "./disclosure-store.js";
-import { getPolicy } from "./marketing.js";
+import { getPolicy, REPORTABLE_CLAIM_STATES } from "./marketing.js";
 
 /**
- * The disclosure deadline reminder (docs/ADR-0024).
+ * The disclosure deadline reminder (docs/ADR-0024, widened by docs/ADR-0027).
  *
  * THE DEADLINE. The EFPIA HCP/HCO Disclosure Code, Section 2.02: disclosure is made within six
  * months after the end of the reporting period, which is the calendar year (Section 2.01). So the
  * disclosure of the transfers made in year Y is due by 30 June of year Y + 1. National codes that
- * transpose it can be stricter; the CRM states the code's date and nothing it has not read.
+ * transpose it can set their own date, so a company may set one per country
+ * (`crm.tov_country_deadline`, a month and day of year Y + 1). A country with no setting is due on
+ * the code's date. Transfers that cannot yet be placed in a country are due on the earliest date any
+ * of the year's countries is due, or the code's date if that is earlier: they could belong to any of
+ * them.
  *
- * WHAT IT DOES, nightly in the scheduler's `expiry_sweep` pass (the other dates this product
- * watches), for the year whose deadline falls in the current calendar year:
+ * WHICH YEARS. Every year the company has transfers in that is not finished, however old — a year
+ * still unfinished more than a year after its deadline is still late — plus the previous and the
+ * current year, so the log line always says where the year at hand stands. A year whose every
+ * possible deadline is more than `DISCLOSURE_WARNING_DAYS` away is not read at all.
  *
- *   * more than `DISCLOSURE_WARNING_DAYS` before the deadline: nothing, and no query;
- *   * from then until the deadline: if the year is not finished, a WARNING to every compliance
- *     officer and administrator (`disclosure_deadline_approaching`);
- *   * after the deadline: if the year is still not finished, an URGENT notice to the same people
- *     (`disclosure_deadline_passed`).
+ * WHAT IT DOES, nightly in the scheduler's `expiry_sweep` pass, per year and per deadline the
+ * year's unfinished countries fall on:
  *
- * Each is raised ONCE per person per year (the dedup key is the year and the stage, never a date),
- * so the nightly pass may run as often as it likes. That follows `config_change_approval_overdue`:
- * escalation is a change of state, not a cadence, because a notice that arrives every night is one a
- * reader learns to ignore. Someone appointed to compliance later is told on the next pass.
+ *   * more than `DISCLOSURE_WARNING_DAYS` before the deadline: nothing;
+ *   * from then until the deadline: a WARNING to every compliance officer and administrator
+ *     (`disclosure_deadline_approaching`), naming the countries due then;
+ *   * after the deadline: an URGENT notice to the same people (`disclosure_deadline_passed`).
+ *
+ * Each is raised ONCE per person, year, deadline and stage (the dedup key, never the date the pass
+ * ran on), so the nightly pass may run as often as it likes. For the code's own 30 June the key is
+ * `disclosure_deadline:<year>:<stage>`, the one ADR-0024 used, so a deployment upgraded mid-year is
+ * not told again what it was already told; a national date adds itself to the key.
  *
  * "FINISHED" is measured, not asked: every country the year's disclosable transfers belong to — by
  * the disclosure's own classification and placement (`disclosureCountries`) — has a CURRENT final
- * export (final, and superseded by no later final one), and no transfer is left that cannot yet be
- * placed in a country or a category. A year with no disclosable transfers at all raises nothing: a
- * company with nothing to disclose, or one that does not use the disclosure, is not nagged.
+ * export (final, and superseded by no later final one) IN THE TEMPLATE THAT COUNTRY PUBLISHES IN
+ * (its setting, or the code's), and no transfer is left that cannot yet be placed. A year with no
+ * disclosable transfers raises nothing.
  */
 
-/** How long before the deadline the first reminder goes out. Sixty days is two months to prepare, approve and publish. */
+/** How long before a deadline the first reminder goes out. Sixty days is two months to prepare, approve and publish. */
 export const DISCLOSURE_WARNING_DAYS = 60;
 
-/** The deadline for the disclosure of year `year`: 30 June of the next year (Section 2.02). */
-export function disclosureDeadline(year: number): string {
-  return `${String(year + 1)}-06-30`;
+/** The EFPIA code's deadline: 30 June of the year after the reporting year (Section 2.02). */
+export const CODE_DEADLINE = { month: 6, day: 30 } as const;
+
+/** The template a country publishes in when the company has not said: the one the CRM writes. */
+export const CODE_TEMPLATE: DisclosureTemplate = "efpia";
+
+/** The templates an export may be prepared in; the same vocabulary as `crm.tov_disclosure.template`. */
+export const DISCLOSURE_TEMPLATES = ["efpia"] as const;
+export type DisclosureTemplate = (typeof DISCLOSURE_TEMPLATES)[number];
+
+/** A company's own deadline for a country (`crm.tov_country_deadline`). */
+export interface CountryDeadline {
+  readonly country: string;
+  readonly month: number;
+  readonly day: number;
+  readonly template: DisclosureTemplate;
+  readonly updatedAt: string;
+}
+
+function pad(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/**
+ * The deadline for the disclosure of year `year`: the given month and day of the next year, or the
+ * code's 30 June when none is given.
+ */
+export function disclosureDeadline(year: number, at: { readonly month: number; readonly day: number } = CODE_DEADLINE): string {
+  return `${String(year + 1)}-${pad(at.month)}-${pad(at.day)}`;
+}
+
+/** Whether a month and day name a deadline that exists in every year (29 February does not). */
+export function isRealDeadline(month: number, day: number): boolean {
+  if (!Number.isInteger(month) || !Number.isInteger(day) || month < 1 || month > 12 || day < 1) return false;
+  const last = month === 2 ? 28 : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  return day <= last;
+}
+
+/** The deadline of one country's disclosure of `year`: its company setting, else the code's. */
+export function countryDeadlineFor(year: number, country: string, settings: readonly CountryDeadline[]): string {
+  const s = settings.find((x) => x.country === country);
+  return s === undefined ? disclosureDeadline(year) : disclosureDeadline(year, s);
+}
+
+/** The template one country publishes in: its company setting, else the code's. */
+export function countryTemplateFor(country: string, settings: readonly CountryDeadline[]): DisclosureTemplate {
+  return settings.find((x) => x.country === country)?.template ?? CODE_TEMPLATE;
+}
+
+export async function listCountryDeadlines(tx: PoolClient): Promise<readonly CountryDeadline[]> {
+  const { rows } = await tx.query<{ country: string; deadline_month: number; deadline_day: number; template: DisclosureTemplate; updated_at: Date }>(
+    `SELECT country::text AS country, deadline_month, deadline_day, template, updated_at
+       FROM crm.tov_country_deadline ORDER BY country`,
+  );
+  return rows.map((r) => ({
+    country: r.country,
+    month: r.deadline_month,
+    day: r.deadline_day,
+    template: r.template,
+    updatedAt: r.updated_at.toISOString(),
+  }));
+}
+
+/** Sets a country's deadline. Must run inside an attributed change (`asChange`): the table carries 0061's trigger. */
+export async function setCountryDeadline(
+  tx: PoolClient,
+  tenantId: string,
+  input: { readonly country: string; readonly month: number; readonly day: number; readonly template: DisclosureTemplate },
+): Promise<void> {
+  await tx.query(
+    `INSERT INTO crm.tov_country_deadline (tenant_id, country, deadline_month, deadline_day, template)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (tenant_id, country) DO UPDATE
+        SET deadline_month = EXCLUDED.deadline_month, deadline_day = EXCLUDED.deadline_day,
+            template = EXCLUDED.template, updated_at = now()`,
+    [tenantId, input.country, input.month, input.day, input.template],
+  );
+}
+
+/** Returns a country to the code's date. False when it had no setting. Attributed, as above. */
+export async function clearCountryDeadline(tx: PoolClient, country: string): Promise<boolean> {
+  const { rowCount } = await tx.query("DELETE FROM crm.tov_country_deadline WHERE country = $1", [country]);
+  return (rowCount ?? 0) > 0;
 }
 
 export type DisclosureDeadlineStage =
-  /** More than the warning window before the deadline; nothing was read. */
+  /** More than the warning window before every deadline the year could have; nothing was read. */
   | "not_yet"
   /** No disclosable transfer in the year: nothing to remind about. */
   | "nothing_to_disclose"
-  /** Every country has a current final export and nothing is unplaced. */
+  /** Every country has a current final export in its template and nothing is unplaced. */
   | "finished"
-  /** Within the window and not finished: the warning was raised (to whoever had not had it). */
+  /** Within the window of some deadline and not finished; the warning was raised for it. */
   | "approaching"
-  /** Past the deadline and not finished: the urgent notice was raised (likewise). */
+  /** Past some deadline and not finished; the urgent notice was raised for it. */
   | "passed";
 
-export interface DisclosureDeadlineResult {
+/** The countries of a year that fall due on one date. */
+export interface DisclosureDeadlineGroup {
+  readonly deadline: string;
+  readonly daysLeft: number;
+  readonly stage: "not_yet" | "approaching" | "passed";
+  /** Countries due on this date with no current final export yet. */
+  readonly outstanding: readonly string[];
+  /** Transfers not yet placed, counted on the group whose date they are due on. */
+  readonly unplaced: number;
+  /** The countries whose company-set date this is; empty for the code's 30 June. */
+  readonly nationalFor: readonly string[];
+  /** Notices created for this group on this pass. */
+  readonly notified: number;
+}
+
+export interface DisclosureYearResult {
   readonly year: number;
+  /** The earliest deadline with work outstanding; the code's date when there is none. */
   readonly deadline: string;
   readonly daysLeft: number;
   readonly stage: DisclosureDeadlineStage;
@@ -63,7 +167,14 @@ export interface DisclosureDeadlineResult {
   readonly finalCountries: readonly string[];
   readonly outstanding: readonly string[];
   readonly unplaced: number;
-  /** Notices created on this pass; zero on every pass after the first for the same stage. */
+  readonly groups: readonly DisclosureDeadlineGroup[];
+  /** Notices created on this pass for the year; zero on every pass after the first for the same stage. */
+  readonly notified: number;
+}
+
+export interface DisclosureDeadlineResult {
+  readonly on: string;
+  readonly years: readonly DisclosureYearResult[];
   readonly notified: number;
 }
 
@@ -74,79 +185,230 @@ export function daysUntil(on: string, deadline: string): number {
   return Math.round((Date.parse(`${deadline}T00:00:00Z`) - Date.parse(`${on}T00:00:00Z`)) / DAY_MS);
 }
 
-export async function remindDisclosureDeadline(tx: PoolClient, tenantId: string, on: string): Promise<DisclosureDeadlineResult> {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(on)) throw new Error(`not a date: ${JSON.stringify(on)}`);
-  const year = Number(on.slice(0, 4)) - 1;
-  const deadline = disclosureDeadline(year);
-  const daysLeft = daysUntil(on, deadline);
-  const base = { year, deadline, daysLeft, countries: [], finalCountries: [], outstanding: [], unplaced: 0, notified: 0 };
-  if (daysLeft > DISCLOSURE_WARNING_DAYS) return { ...base, stage: "not_yet" };
+function stageOf(daysLeft: number): "not_yet" | "approaching" | "passed" {
+  return daysLeft > DISCLOSURE_WARNING_DAYS ? "not_yet" : daysLeft >= 0 ? "approaching" : "passed";
+}
+
+const STAGE_RANK: Readonly<Record<DisclosureDeadlineStage, number>> = {
+  nothing_to_disclose: 0,
+  finished: 0,
+  not_yet: 1,
+  approaching: 2,
+  passed: 3,
+};
+
+/**
+ * The years with disclosable records, read cheaply: an over-approximation (each year's records are
+ * then classified properly), never an under-one — the same sources and filters `loadDisclosureInput`
+ * reads.
+ */
+async function yearsWithTransfers(tx: PoolClient, upTo: number): Promise<readonly number[]> {
+  const { rows } = await tx.query<{ y: number }>(
+    `SELECT DISTINCT y::int AS y FROM (
+       SELECT extract(year FROM r.actual_on) AS y FROM crm.marketing_request r
+        WHERE r.state = 'completed' AND r.actual_on IS NOT NULL
+       UNION
+       SELECT extract(year FROM c.incurred_on) FROM crm.expense_claim c
+        WHERE c.erp_contact_id IS NOT NULL AND c.state = ANY ($1::text[])
+     ) t
+     WHERE y BETWEEN 2015 AND $2
+     ORDER BY 1`,
+    [REPORTABLE_CLAIM_STATES, upTo],
+  );
+  return rows.map((r) => r.y);
+}
+
+/**
+ * Where one year stands: its countries, which are final in their template, and the deadlines the
+ * rest fall due on. Reads nothing when every possible deadline is outside the window, and no
+ * transfers when the year has none.
+ */
+export async function disclosureYearStatus(
+  tx: PoolClient,
+  year: number,
+  on: string,
+  settings: readonly CountryDeadline[],
+  opts: {
+    /** False when the year is known to hold no transfer, so nothing needs reading. */
+    readonly hasTransfers?: boolean;
+    /** Read the year even when every deadline is outside the window: the screen asks this. */
+    readonly whateverTheWindow?: boolean;
+  } = {},
+): Promise<DisclosureYearResult> {
+  const codeDeadline = disclosureDeadline(year);
+  const deadlineOf = (country: string): string => countryDeadlineFor(year, country, settings);
+  const templateOf = (country: string): string => countryTemplateFor(country, settings);
+  const quiet = (stage: DisclosureDeadlineStage): DisclosureYearResult => ({
+    year,
+    deadline: codeDeadline,
+    daysLeft: daysUntil(on, codeDeadline),
+    stage,
+    countries: [],
+    finalCountries: [],
+    outstanding: [],
+    unplaced: 0,
+    groups: [],
+    notified: 0,
+  });
+
+  // The earliest any country of this year could be due: the code's date or any company setting.
+  const earliestPossible = [codeDeadline, ...settings.map((s) => disclosureDeadline(year, s))].sort()[0]!;
+  if (opts.whateverTheWindow !== true && daysUntil(on, earliestPossible) > DISCLOSURE_WARNING_DAYS) return quiet("not_yet");
+  if (opts.hasTransfers === false) return quiet("nothing_to_disclose");
 
   // The currency only feeds conversions, which placement does not need; the reporting currency is
   // used when there is one so the read is the one the disclosure screens make.
   const currency = (await getPolicy(tx)).reportingCurrency ?? "XXX";
   const input = await loadDisclosureInput(tx, { year, country: null, currency, rd: null });
   const { countries, unplaced } = disclosureCountries(input);
-  if (countries.length === 0 && unplaced === 0) return { ...base, stage: "nothing_to_disclose" };
+  if (countries.length === 0 && unplaced === 0) return quiet("nothing_to_disclose");
 
-  const { rows: finals } = await tx.query<{ country: string }>(
-    `SELECT DISTINCT d.country::text AS country
+  // Current finals per country AND template: a final export in another template does not finish a
+  // country whose disclosure is published in this one.
+  const { rows: finals } = await tx.query<{ country: string; template: string }>(
+    `SELECT DISTINCT d.country::text AS country, d.template
        FROM crm.tov_disclosure d
       WHERE d.reporting_year = $1 AND d.status = 'final'
         AND NOT EXISTS (SELECT 1 FROM crm.tov_disclosure s
-                         WHERE s.tenant_id = d.tenant_id AND s.supersedes_id = d.id AND s.status = 'final')
-      ORDER BY 1`,
+                         WHERE s.tenant_id = d.tenant_id AND s.supersedes_id = d.id
+                           AND s.template = d.template AND s.status = 'final')
+      ORDER BY 1, 2`,
     [year],
   );
-  const finalCountries = finals.map((r) => r.country);
+  const finalCountries = [...new Set(finals.filter((f) => f.template === templateOf(f.country)).map((f) => f.country))];
   const outstanding = countries.filter((c) => !finalCountries.includes(c));
-  const facts = { ...base, countries, finalCountries, outstanding, unplaced };
-  if (outstanding.length === 0 && unplaced === 0) return { ...facts, stage: "finished" };
-
-  const stage: "approaching" | "passed" = daysLeft >= 0 ? "approaching" : "passed";
-  const { rows: people } = await tx.query<{ rep_profile_id: string }>(
-    `SELECT rep_profile_id FROM crm.role_holders('compliance', $1::date)
-     UNION
-     SELECT rep_profile_id FROM crm.role_holders('administrator', $1::date)`,
-    [on],
-  );
-  const missing: string[] = [];
-  if (outstanding.length > 0) missing.push(`no final export yet for ${outstanding.join(", ")}`);
-  if (unplaced > 0) missing.push(`${String(unplaced)} transfer(s) cannot yet be placed in a country or a disclosure category`);
-  const when =
-    stage === "approaching"
-      ? `is due by ${deadline}, in ${String(daysLeft)} day(s)`
-      : `was due by ${deadline} and is ${String(-daysLeft)} day(s) late`;
-  const subject =
-    stage === "approaching"
-      ? `The ${String(year)} transfers-of-value disclosure is due by ${deadline}`
-      : `The ${String(year)} transfers-of-value disclosure is past its deadline`;
-  const body =
-    `The disclosure of ${String(year)}'s transfers of value to healthcare professionals and organisations ${when} ` +
-    `(EFPIA Disclosure Code, Section 2.02: within six months of the year's end). Still to do: ${missing.join("; ")}. ` +
-    (finalCountries.length > 0 ? `Final exports exist for ${finalCountries.join(", ")}. ` : "") +
-    "Prepare and approve them under Disclosure.";
-
-  let notified = 0;
-  for (const p of people) {
-    const r = await raiseNotification(tx, tenantId, {
-      recipientRepProfileId: p.rep_profile_id,
-      kind: stage === "approaching" ? "disclosure_deadline_approaching" : "disclosure_deadline_passed",
-      severity: stage === "approaching" ? "warning" : "urgent",
-      subject,
-      body,
-      dedupKey: `disclosure_deadline:${String(year)}:${stage}`,
-      payload: { year, deadline, outstanding, finalCountries, unplaced },
-    });
-    if (r.created) notified += 1;
+  if (outstanding.length === 0 && unplaced === 0) {
+    return { ...quiet("finished"), countries, finalCountries };
   }
-  return { ...facts, stage, notified };
+
+  // Unplaced transfers could belong to any country: due on the earliest of the year's dates.
+  const unplacedDeadline = [codeDeadline, ...countries.map(deadlineOf)].sort()[0]!;
+  const byDeadline = new Map<string, { outstanding: string[]; unplaced: number }>();
+  for (const c of outstanding) {
+    const d = deadlineOf(c);
+    const g = byDeadline.get(d) ?? { outstanding: [], unplaced: 0 };
+    g.outstanding.push(c);
+    byDeadline.set(d, g);
+  }
+  if (unplaced > 0) {
+    const g = byDeadline.get(unplacedDeadline) ?? { outstanding: [], unplaced: 0 };
+    g.unplaced = unplaced;
+    byDeadline.set(unplacedDeadline, g);
+  }
+  const groups: DisclosureDeadlineGroup[] = [...byDeadline.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([deadline, g]) => {
+      const daysLeft = daysUntil(on, deadline);
+      return {
+        deadline,
+        daysLeft,
+        stage: stageOf(daysLeft),
+        outstanding: g.outstanding,
+        unplaced: g.unplaced,
+        nationalFor: deadline === codeDeadline ? [] : countries.filter((c) => deadlineOf(c) === deadline),
+        notified: 0,
+      };
+    });
+  const worst = groups.reduce<DisclosureDeadlineStage>((acc, g) => (STAGE_RANK[g.stage] > STAGE_RANK[acc] ? g.stage : acc), "not_yet");
+  const first = groups[0]!;
+  return { year, deadline: first.deadline, daysLeft: first.daysLeft, stage: worst, countries, finalCountries, outstanding, unplaced, groups, notified: 0 };
 }
 
-/** The scheduler's log fragment for one pass. */
+/** The dedup key of one group's notice: ADR-0024's for the code's date, the date added for a national one. */
+export function disclosureDedupKey(
+  year: number,
+  group: Pick<DisclosureDeadlineGroup, "deadline" | "nationalFor">,
+  stage: "approaching" | "passed",
+): string {
+  return group.nationalFor.length === 0
+    ? `disclosure_deadline:${String(year)}:${stage}`
+    : `disclosure_deadline:${String(year)}:${group.deadline}:${stage}`;
+}
+
+export async function remindDisclosureDeadline(tx: PoolClient, tenantId: string, on: string): Promise<DisclosureDeadlineResult> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(on) || Number.isNaN(Date.parse(`${on}T00:00:00Z`))) throw new Error(`not a date: ${JSON.stringify(on)}`);
+  const current = Number(on.slice(0, 4));
+  const settings = await listCountryDeadlines(tx);
+  const withTransfers = await yearsWithTransfers(tx, current);
+  const years = [...new Set([...withTransfers, current - 1, current])].sort((a, b) => a - b);
+
+  // Who is told, read once and only when somebody is to be told.
+  let people: readonly string[] | null = null;
+  const recipients = async (): Promise<readonly string[]> => {
+    if (people !== null) return people;
+    const { rows } = await tx.query<{ rep_profile_id: string }>(
+      `SELECT rep_profile_id FROM crm.role_holders('compliance', $1::date)
+       UNION
+       SELECT rep_profile_id FROM crm.role_holders('administrator', $1::date)`,
+      [on],
+    );
+    people = rows.map((r) => r.rep_profile_id);
+    return people;
+  };
+
+  const out: DisclosureYearResult[] = [];
+  let total = 0;
+  for (const year of years) {
+    const status = await disclosureYearStatus(tx, year, on, settings, { hasTransfers: withTransfers.includes(year) });
+    const groups: DisclosureDeadlineGroup[] = [];
+    let yearNotified = 0;
+    for (const g of status.groups) {
+      if (g.stage === "not_yet") {
+        groups.push(g);
+        continue;
+      }
+      const stage = g.stage;
+      const text = noticeText(stage === "approaching" ? "disclosure_deadline_approaching" : "disclosure_deadline_passed", {
+        year,
+        deadline: g.deadline,
+        daysLeft: g.daysLeft,
+        outstanding: g.outstanding,
+        unplaced: g.unplaced,
+        finalCountries: status.finalCountries,
+        nationalFor: g.nationalFor,
+      });
+      let notified = 0;
+      for (const person of await recipients()) {
+        const r = await raiseNotification(tx, tenantId, {
+          recipientRepProfileId: person,
+          kind: text.kind,
+          severity: stage === "approaching" ? "warning" : "urgent",
+          text,
+          dedupKey: disclosureDedupKey(year, g, stage),
+          payload: {
+            year,
+            deadline: g.deadline,
+            outstanding: g.outstanding,
+            finalCountries: status.finalCountries,
+            unplaced: g.unplaced,
+            nationalFor: g.nationalFor,
+          },
+        });
+        if (r.created) notified += 1;
+      }
+      groups.push({ ...g, notified });
+      yearNotified += notified;
+    }
+    out.push({ ...status, groups, notified: yearNotified });
+    total += yearNotified;
+  }
+  return { on, years: out, notified: total };
+}
+
+/**
+ * The scheduler's log fragment for one pass: the previous year always, and any other year that is
+ * approaching or past a deadline. A finished old year is not news every night.
+ */
 export function summariseDisclosureDeadline(r: DisclosureDeadlineResult): string {
-  return (
-    `disclosure${String(r.year)}=${r.stage} due=${r.deadline}` +
-    (r.stage === "not_yet" ? "" : ` outstanding=${r.outstanding.join("+") || "none"} unplaced=${String(r.unplaced)} disclosureNotices=${String(r.notified)}`)
-  );
+  const previous = Number(r.on.slice(0, 4)) - 1;
+  return r.years
+    .filter((y) => y.year === previous || y.stage === "approaching" || y.stage === "passed")
+    .map(
+      (y) =>
+        `disclosure${String(y.year)}=${y.stage} due=${y.deadline}` +
+        (y.stage === "not_yet"
+          ? ""
+          : ` outstanding=${y.outstanding.join("+") || "none"} unplaced=${String(y.unplaced)} disclosureNotices=${String(y.notified)}`),
+    )
+    .join(" ");
 }

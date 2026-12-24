@@ -299,6 +299,19 @@ describe("chooseEncoding", () => {
     expect(chooseEncoding(arabicName.body, { eightBitMime: true })).toBe("7bit");
   });
 
+  it("writes the footer in the notice's language, and says which in a header (docs/ADR-0027)", () => {
+    const ar: WebhookPayload = { ...PAYLOAD, locale: "ar", subject: "متأخر: مخزون منتهي الصلاحية", body: "كان على التشغيلة LOT-A أن تُتلف" };
+    const composed = composeBody(ar);
+    expect(composed).toContain("الأهمية:  عاجل");
+    expect(composed).toContain("الإشارة:    disposal_obligation_overdue");
+    expect(composed).toContain("أرسله نظام إدارة علاقات العملاء. لا تُقرأ الردود.");
+    expect(composed).not.toContain("Sent by the CRM");
+    expect(buildMessage(ar, { from: RELAY.from, to: "rep@crm.example", nowMs: NOW_MS, encoding: "base64" })).toContain("\r\nContent-Language: ar\r\n");
+    // A payload from before 0270 carries no locale: English, as it always was.
+    expect(composeBody(PAYLOAD)).toContain("Severity:  urgent");
+    expect(buildMessage(PAYLOAD, { from: RELAY.from, to: "rep@crm.example", nowMs: NOW_MS, encoding: "7bit" })).toContain("\r\nContent-Language: en\r\n");
+  });
+
   it("notices a long subjectRef too, not only the name", () => {
     // Every footer line is composed text: the signal kind, the subject table and id, the
     // created-at. None of them can carry high bytes today, but all of them are measured

@@ -1,9 +1,11 @@
+import { send } from "../../app/remote.js";
 import { state } from "../../app/state.js";
-import { LOCALE_CODES, LOCALES, locale, setLocale } from "../../i18n/index.js";
+import { LOCALE_CODES, LOCALES, locale, setLocale, type LocaleCode } from "../../i18n/index.js";
 import { href, menuRoutes, registerRoute } from "../../router.js";
 import { list, notice, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
 import { icons } from "../../ui/icons.js";
+import { say } from "../../ui/toast.js";
 import { t, th } from "./i18n.js";
 
 /**
@@ -57,6 +59,23 @@ function renderServer(): string {
   return section({ heading: th("serverHeading"), body: `<p class="meta">${shown}</p>` });
 }
 
+/**
+ * Tells the server the language this person just chose, so the notices it raises for them are
+ * written in it (`PUT /v1/me/language`).
+ *
+ * Only an EXPLICIT choice is sent, never the language a device happened to boot in: a person who
+ * never chose keeps the company's default, which an administrator can change for everyone. A
+ * failed send leaves the device's choice in place and says the server's notices are unchanged —
+ * the two are separate facts and only one of them happened.
+ */
+export async function sendLanguageChoice(code: LocaleCode): Promise<"sent" | "skipped" | "failed"> {
+  if (state.phase !== "ready" || state.session === null) return "skipped";
+  const outcome = await send("PUT", "/v1/me/language", { locale: code });
+  if (outcome.kind === "ok") return "sent";
+  say("warn", t("languageNotSent"));
+  return "failed";
+}
+
 registerRoute({
   path: "/more",
   area: "settings",
@@ -66,7 +85,10 @@ registerRoute({
     for (const el of root.querySelectorAll<HTMLButtonElement>("button[data-set-locale]")) {
       el.addEventListener("click", () => {
         const code = el.dataset["setLocale"];
-        if (code === "en" || code === "ar") setLocale(code);
+        if (code === "en" || code === "ar") {
+          setLocale(code);
+          void sendLanguageChoice(code);
+        }
       });
     }
   },

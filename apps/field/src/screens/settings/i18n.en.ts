@@ -5,7 +5,9 @@ export const en = {
   title: "More",
   sectionsHeading: "Other screens",
   languageHeading: "Language",
-  languageNote: "Saved on this device. Names, lot numbers and the server's own messages are shown as they are recorded.",
+  languageNote:
+    "Saved on this device and, when you are signed in, sent to the server, which writes the notices it sends you in this language. Names and lot numbers are shown as they are recorded.",
+  languageNotSent: "Language changed on this device. The server could not be told, so its notices stay in the language it had.",
   current: "in use",
   signedInHeading: "Signed in",
   territoryCount: "{count} territory(ies)",
