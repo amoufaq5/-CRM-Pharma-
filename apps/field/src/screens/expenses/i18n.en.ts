@@ -173,6 +173,13 @@ export const en = {
   teamHeading: "My team's claims",
   teamEmpty: "Nobody on your team has a claim in this state.",
   teamNote: "Only the reps you supervise are listed. You cannot decide your own claims.",
+  // ---- the decision queue (0280, docs/ADR-0028) ----
+  queueHeading: "Waiting for your decision",
+  queueEmpty: "Nothing is waiting for your decision.",
+  queueDelegate: "You decide it for {name}, who is away",
+  queueAway: "Everybody who could decide it is away, so it waits for you although you are recorded as away too",
+  queueNote:
+    "While a supervisor is away, the claims waiting for them go to the person they named for expense claims, and they are told. Claims you would decide yourself go elsewhere while you are away.",
   filterSubmitted: "To approve",
   filterApproved: "To send to Finance",
   filterPosted: "With Finance",

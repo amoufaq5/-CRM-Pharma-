@@ -234,6 +234,7 @@ export type RepAbsenceCode =
   | "reason"
   | "unknown_person"
   | "time_zone"
+  | "kind"
   | "not_found";
 
 export class RepAbsenceError extends Error {
@@ -255,6 +256,11 @@ const ABSENCE_CODES: Readonly<Record<string, RepAbsenceCode>> = {
   // 0250 (docs/ADR-0025): both ends, in days or in times, and the end after the start.
   "rep-absence-times": "dates",
   "company-calendar-zone": "time_zone",
+  // 0280 (docs/ADR-0028): a kind left with nobody, and a person's own time zone.
+  "rep-absence-kind": "kind",
+  "rep-absence-kind-named-and-nobody": "kind",
+  "rep-calendar-zone": "time_zone",
+  "rep-calendar-not-allowed": "not_allowed",
 };
 
 const ABSENCE_CONSTRAINTS: Readonly<Record<string, { code: RepAbsenceCode; message: string }>> = {
@@ -274,6 +280,13 @@ const ABSENCE_CONSTRAINTS: Readonly<Record<string, { code: RepAbsenceCode; messa
   rep_absence_delegate_stock_count_rep_profile_id_fkey: { code: "unknown_person", message: "the person named to take over stock counts is not in this company" },
   rep_absence_delegate_marketing_rep_profile_id_fkey: { code: "unknown_person", message: "the person named to take over marketing requests is not in this company" },
   rep_absence_delegate_four_eyes_rep_profile_id_fkey: { code: "unknown_person", message: "the person named to take over four-eyes proposals is not in this company" },
+  // 0280 (docs/ADR-0028): expense claims, and a kind left with nobody.
+  rep_absence_not_own_expense_delegate: { code: "own_delegate", message: "a person cannot take over their own approvals while they are away" },
+  rep_absence_delegate_expense_rep_profile_id_fkey: { code: "unknown_person", message: "the person named to take over expense claims is not in this company" },
+  rep_absence_no_delegate_kinds_known: { code: "kind", message: "only a kind of approval can be left with nobody" },
+  rep_absence_kind_named_and_nobody: { code: "kind", message: "a kind of approval is given to a person or to nobody, not both" },
+  rep_calendar_rep_profile_id_fkey: { code: "unknown_person", message: "there is no such person in this company" },
+  rep_calendar_time_zone_check: { code: "time_zone", message: "a time zone is an IANA name of 1 to 64 characters" },
 };
 
 /** The prefix before the first colon, when it is one of ours. Prefixes are matched whole, never by substring. */

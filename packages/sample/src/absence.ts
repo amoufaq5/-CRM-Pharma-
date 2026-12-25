@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { notifyPendingApprovals, notifyPendingMarketingApprovals } from "@crm/notify";
+import { notifyPendingApprovals, notifyPendingExpenseApprovals, notifyPendingMarketingApprovals } from "@crm/notify";
 
 import { notifyPendingCountApprovals } from "./count-approval.js";
 import { RepAbsenceError, translateSampleError } from "./errors.js";
@@ -9,17 +9,25 @@ import { RepAbsenceError, translateSampleError } from "./errors.js";
  *
  * A person, their manager or an administrator records when somebody is away — whole days, or part
  * of a day with times read in the company's time zone (0250, docs/ADR-0025) — and optionally who
- * takes their approvals meanwhile: one default delegate, and somebody else per kind of approval
- * (stock counts, marketing requests, four-eyes proposals). While an approver is away,
- * `crm.count_adjustment_approvers`, `crm.marketing_request_deciders` and
- * `crm.config_proposal_deciders` pass their requests to that delegate, or on to whoever else can
+ * takes their approvals meanwhile: one default delegate, and somebody else — or nobody — per kind
+ * of approval (stock counts, marketing requests, four-eyes proposals, expense claims; 0280,
+ * docs/ADR-0028). While an approver is away, `crm.count_adjustment_approvers`,
+ * `crm.marketing_request_deciders`, `crm.config_proposal_deciders` and
+ * `crm.expense_claim_deciders` pass their requests to that delegate, or on to whoever else can
  * decide — at once, not after the escalation period. The rules (who may record one, no overlaps, an active
  * delegate, never edited, only cancelled) are a trigger's, so this module and the API cannot
  * apply different ones; it only writes, reads and tells the people a change now reaches.
  *
  * The row is the audit: who recorded it, when, why, and who cancelled it, when and why. It is
  * never edited and never deleted.
+ *
+ * A part-day absence's times are read in the absent person's own time zone, else the company's
+ * (0280, `crm.rep_time_zone`).
  */
+
+/** The kinds of approval an absence can name a delegate for, or leave with nobody (`crm.approval_kinds()`). */
+export const APPROVAL_KINDS = ["stock_count", "marketing", "four_eyes", "expense"] as const;
+export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
 
 export interface RepAbsence {
   readonly id: string;
@@ -47,6 +55,10 @@ export interface RepAbsence {
   readonly delegate_marketing_name: string | null;
   readonly delegate_four_eyes_rep_profile_id: string | null;
   readonly delegate_four_eyes_name: string | null;
+  readonly delegate_expense_rep_profile_id: string | null;
+  readonly delegate_expense_name: string | null;
+  /** The kinds this absence deliberately hands to nobody, not even the default delegate (0280). */
+  readonly no_delegate_kinds: readonly ApprovalKind[];
   readonly reason: string;
   readonly recorded_by: string;
   readonly recorded_by_name: string;
@@ -64,8 +76,8 @@ export interface RecordAbsenceInput {
   readonly startsOn?: string;
   readonly endsOn?: string;
   /**
-   * Part of a day: wall-clock times `YYYY-MM-DDTHH:MM`, read in the company's time zone by the
-   * database, `startsAt` inclusive and `endsAt` exclusive. Given together, and instead of the days.
+   * Part of a day: wall-clock times `YYYY-MM-DDTHH:MM`, read in the absent person's time zone (else
+   * the company's) by the database, `startsAt` inclusive and `endsAt` exclusive. Given together, and instead of the days.
    */
   readonly startsAt?: string;
   readonly endsAt?: string;
@@ -74,6 +86,9 @@ export interface RecordAbsenceInput {
   readonly stockCountDelegateRepProfileId?: string | null;
   readonly marketingDelegateRepProfileId?: string | null;
   readonly fourEyesDelegateRepProfileId?: string | null;
+  readonly expenseDelegateRepProfileId?: string | null;
+  /** Kinds left with nobody: their requests go to whoever else can decide (0280). */
+  readonly noDelegateFor?: readonly ApprovalKind[];
   readonly reason: string;
   /** From the authenticated principal, never from a request body. */
   readonly recordedBy: string;
@@ -93,6 +108,8 @@ const COLUMNS = `
   a.delegate_stock_count_rep_profile_id::text AS delegate_stock_count_rep_profile_id, dsc.display_name AS delegate_stock_count_name,
   a.delegate_marketing_rep_profile_id::text AS delegate_marketing_rep_profile_id, dmk.display_name AS delegate_marketing_name,
   a.delegate_four_eyes_rep_profile_id::text AS delegate_four_eyes_rep_profile_id, dfe.display_name AS delegate_four_eyes_name,
+  a.delegate_expense_rep_profile_id::text AS delegate_expense_rep_profile_id, dex.display_name AS delegate_expense_name,
+  a.no_delegate_kinds,
   a.reason, a.recorded_by::text AS recorded_by, rb.display_name AS recorded_by_name,
   a.recorded_at::text AS recorded_at, a.cancelled_by::text AS cancelled_by,
   a.cancelled_at::text AS cancelled_at, a.cancel_reason,
@@ -105,7 +122,8 @@ const FROM = `
   LEFT JOIN crm.rep_profile dp ON dp.id = a.delegate_rep_profile_id
   LEFT JOIN crm.rep_profile dsc ON dsc.id = a.delegate_stock_count_rep_profile_id
   LEFT JOIN crm.rep_profile dmk ON dmk.id = a.delegate_marketing_rep_profile_id
-  LEFT JOIN crm.rep_profile dfe ON dfe.id = a.delegate_four_eyes_rep_profile_id`;
+  LEFT JOIN crm.rep_profile dfe ON dfe.id = a.delegate_four_eyes_rep_profile_id
+  LEFT JOIN crm.rep_profile dex ON dex.id = a.delegate_expense_rep_profile_id`;
 
 export async function getAbsence(tx: PoolClient, id: string): Promise<RepAbsence | null> {
   const { rows } = await tx.query<RepAbsence>(`SELECT ${COLUMNS} ${FROM} WHERE a.id = $1`, [id]);
@@ -160,15 +178,22 @@ export async function recordAbsence(
     if (byDays === byTimes) {
       throw new RepAbsenceError("dates", "an absence gives either its first and last day, or the time it starts and the time it ends");
     }
+    const kinds = input.noDelegateFor ?? [];
+    for (const k of kinds) {
+      if (!(APPROVAL_KINDS as readonly string[]).includes(k)) {
+        throw new RepAbsenceError("kind", `${k} is not a kind of approval; one of ${APPROVAL_KINDS.join(", ")}`);
+      }
+    }
+    // The person's own zone, else the company's: the one the trigger stamps (0280).
     const { rows } = await tx.query<{ id: string }>(
       `INSERT INTO crm.rep_absence
          (tenant_id, rep_profile_id, starts_on, ends_on, starts_at, ends_at, delegate_rep_profile_id,
           delegate_stock_count_rep_profile_id, delegate_marketing_rep_profile_id, delegate_four_eyes_rep_profile_id,
-          reason, recorded_by)
+          reason, recorded_by, delegate_expense_rep_profile_id, no_delegate_kinds)
        VALUES ($1, $2, $3::date, $4::date,
-               $5::timestamp AT TIME ZONE crm.company_time_zone($1),
-               $6::timestamp AT TIME ZONE crm.company_time_zone($1),
-               $7, $8, $9, $10, $11, $12)
+               $5::timestamp AT TIME ZONE crm.rep_time_zone($2),
+               $6::timestamp AT TIME ZONE crm.rep_time_zone($2),
+               $7, $8, $9, $10, $11, $12, $13, $14::text[])
        RETURNING id::text AS id`,
       [
         tenantId,
@@ -183,6 +208,8 @@ export async function recordAbsence(
         input.fourEyesDelegateRepProfileId ?? null,
         input.reason.trim(),
         input.recordedBy,
+        input.expenseDelegateRepProfileId ?? null,
+        [...kinds],
       ],
     );
     id = rows[0]!.id;
@@ -194,14 +221,15 @@ export async function recordAbsence(
 }
 
 /**
- * Re-asks who may decide every waiting request of the three kinds an absence routes, and tells
+ * Re-asks who may decide every waiting request of the four kinds an absence routes, and tells
  * whoever is newly named. The number is the notices raised.
  */
 export async function reaskApprovers(tx: PoolClient, tenantId: string): Promise<number> {
   const counts = await notifyPendingCountApprovals(tx, tenantId);
   const marketing = await notifyPendingMarketingApprovals(tx, tenantId);
   const fourEyes = await notifyPendingApprovals(tx, tenantId);
-  return counts.told + marketing.told + fourEyes.notified;
+  const expenses = await notifyPendingExpenseApprovals(tx, tenantId);
+  return counts.told + marketing.told + marketing.adminsTold + fourEyes.notified + expenses.told;
 }
 
 /** Cancels an absence, once, with a reason. Whoever recorded it may cancel it, as may anybody who could have. */
@@ -233,16 +261,79 @@ export interface AbsencePerson {
   readonly display_name: string;
   /** Whether `actor` may record this person's absence (themself, somebody they supervise, or anybody for an administrator). */
   readonly may_record: boolean;
+  /**
+   * The zone a part-day absence of theirs is read in (0280): their own when they keep one, else the
+   * company's. Given only for the people `actor` may record for, which is who the form needs it for.
+   */
+  readonly time_zone: string | null;
+  /** True when that zone is their own rather than the company's. */
+  readonly own_time_zone: boolean;
 }
 
 /** Every active person in the company, by name: who a delegate can be, and whose absence `actor` may record. */
 export async function absencePeople(tx: PoolClient, actor: string): Promise<readonly AbsencePerson[]> {
   const { rows } = await tx.query<AbsencePerson>(
-    `SELECT id::text AS rep_profile_id, display_name, crm.may_record_absence_for($1, id) AS may_record
-       FROM crm.rep_profile WHERE status = 'active' ORDER BY display_name, id`,
+    `SELECT x.rep_profile_id, x.display_name, x.may_record,
+            CASE WHEN x.may_record THEN crm.rep_time_zone(x.id) END AS time_zone,
+            (x.may_record AND EXISTS (SELECT 1 FROM crm.rep_calendar c WHERE c.rep_profile_id = x.id)) AS own_time_zone
+       FROM (SELECT id, id::text AS rep_profile_id, display_name, crm.may_record_absence_for($1, id) AS may_record
+               FROM crm.rep_profile WHERE status = 'active') x
+      ORDER BY x.display_name, x.id`,
     [actor],
   );
   return rows;
+}
+
+// ---- a person's own time zone (0280, docs/ADR-0028) ---------------------------------------------
+
+export interface PersonCalendar {
+  readonly rep_profile_id: string;
+  /** The zone their part-day absences are read in: their own, else the company's. */
+  readonly time_zone: string;
+  /** True when they keep their own; false when it is the company's. */
+  readonly own: boolean;
+  readonly company_time_zone: string;
+}
+
+export async function personCalendar(tx: PoolClient, repProfileId: string): Promise<PersonCalendar> {
+  const { rows } = await tx.query<PersonCalendar>(
+    `SELECT $1::text AS rep_profile_id, crm.rep_time_zone($1::uuid) AS time_zone,
+            EXISTS (SELECT 1 FROM crm.rep_calendar c WHERE c.rep_profile_id = $1::uuid) AS own,
+            crm.company_time_zone((SELECT tenant_id FROM crm.rep_profile WHERE id = $1::uuid)) AS company_time_zone`,
+    [repProfileId],
+  );
+  return rows[0]!;
+}
+
+/**
+ * Sets a person's own zone, or clears it (`null`) so their absences are read in the company's again.
+ * Who may: the person, a manager over them, an administrator — the trigger's rule, which is the
+ * absence rule. An absence already recorded keeps the zone it was read in.
+ */
+export async function setPersonTimeZone(
+  tx: PoolClient,
+  tenantId: string,
+  repProfileId: string,
+  timeZone: string | null,
+  setBy: string,
+): Promise<PersonCalendar> {
+  try {
+    if (timeZone === null) {
+      if (!(await mayRecordAbsenceFor(tx, setBy, repProfileId))) {
+        throw new RepAbsenceError("not_allowed", "only the person, a manager over them or an administrator sets their time zone");
+      }
+      await tx.query("DELETE FROM crm.rep_calendar WHERE rep_profile_id = $1", [repProfileId]);
+    } else {
+      await tx.query(
+        `INSERT INTO crm.rep_calendar (tenant_id, rep_profile_id, time_zone, set_by) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant_id, rep_profile_id) DO UPDATE SET time_zone = EXCLUDED.time_zone, set_by = EXCLUDED.set_by`,
+        [tenantId, repProfileId, timeZone.trim(), setBy],
+      );
+    }
+  } catch (err) {
+    throw err instanceof RepAbsenceError ? err : translateSampleError(err);
+  }
+  return personCalendar(tx, repProfileId);
 }
 
 // ---- the company's time zone (0250, docs/ADR-0025) ----------------------------------------------

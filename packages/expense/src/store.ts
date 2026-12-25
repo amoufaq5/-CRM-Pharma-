@@ -57,6 +57,13 @@ export interface ExpenseClaim {
   readonly approved_by: string | null;
   readonly rejected_at: Date | null;
   readonly rejected_by: string | null;
+  /**
+   * On whose behalf the decision was taken, when a delegate took it: an absent supervisor who named
+   * the decider as their expense delegate (0280, docs/ADR-0028). Null when the decider acted in their
+   * own right.
+   */
+  readonly approved_for: string | null;
+  readonly rejected_for: string | null;
   readonly posted_at: Date | null;
   /**
    * When the CRM saw a person in the ERP approve the record (0078, docs/ADR-0003). Null on
@@ -133,6 +140,8 @@ const CLAIM_FIELDS = [
   "approved_by",
   "rejected_at",
   "rejected_by",
+  "approved_for",
+  "rejected_for",
   "posted_at",
   "erp_approved_at",
   "erp_account_id::text AS erp_account_id",
@@ -422,16 +431,18 @@ export async function approveClaim(
   claimId: string,
   approvedBy: string,
   now: Date,
+  /** An absent supervisor the approver decides for as their expense delegate (0280). */
+  approvedFor: string | null = null,
 ): Promise<ExpenseClaim> {
   const claim = await requireClaim(tx, tenantId, claimId);
   assertExpenseClaimTransition(claim.state, "approved");
   try {
     const { rows } = await tx.query<ExpenseClaim>(
       `UPDATE crm.expense_claim
-          SET state = 'approved', approved_at = $4, approved_by = $3, updated_at = now()
+          SET state = 'approved', approved_at = $4, approved_by = $3, approved_for = $5, updated_at = now()
         WHERE tenant_id = $1 AND id = $2 AND state = 'submitted'
         RETURNING ${CLAIM_COLUMNS}`,
-      [tenantId, claimId, approvedBy, now],
+      [tenantId, claimId, approvedBy, now, approvedFor],
     );
     if (rows[0] === undefined) throw await staleTransition(tx, tenantId, claimId, "approved");
     return rows[0];
@@ -460,16 +471,18 @@ export async function rejectClaim(
   claimId: string,
   rejectedBy: string,
   now: Date,
+  /** An absent supervisor the rejecter decides for as their expense delegate (0280). */
+  rejectedFor: string | null = null,
 ): Promise<ExpenseClaim> {
   const claim = await requireClaim(tx, tenantId, claimId);
   assertExpenseClaimTransition(claim.state, "rejected");
   try {
     const { rows } = await tx.query<ExpenseClaim>(
       `UPDATE crm.expense_claim
-          SET state = 'rejected', rejected_at = $4, rejected_by = $3, updated_at = now()
+          SET state = 'rejected', rejected_at = $4, rejected_by = $3, rejected_for = $5, updated_at = now()
         WHERE tenant_id = $1 AND id = $2 AND state = 'submitted'
         RETURNING ${CLAIM_COLUMNS}`,
-      [tenantId, claimId, rejectedBy, now],
+      [tenantId, claimId, rejectedBy, now, rejectedFor],
     );
     if (rows[0] === undefined) throw await staleTransition(tx, tenantId, claimId, "rejected");
     return rows[0];

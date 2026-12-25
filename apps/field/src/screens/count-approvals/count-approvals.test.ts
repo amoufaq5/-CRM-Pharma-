@@ -196,4 +196,57 @@ describe("the absence calendar (docs/ADR-0023)", () => {
     expect(ar).toContain("من 13:00 إلى 18:00 (Asia/Riyadh)");
     expect(ar).toContain("يقرّر Kim Keeper في طلبات التسويق");
   });
+
+  it("sends a kind left with nobody, an expense delegate, and refuses neither (docs/ADR-0028)", () => {
+    const f = (o: Partial<Parameters<typeof absenceBody>[0]>) =>
+      absenceBody({ subject: ME, from: "2026-12-01", to: "2026-12-02", delegate: KEEPER, reason: "annual leave", self: ME, ...o });
+    expect(f({ fourEyesDelegate: "none", expenseDelegate: "none" })).toEqual({
+      body: { startsOn: "2026-12-01", endsOn: "2026-12-02", delegateRepProfileId: KEEPER, noDelegateFor: ["four_eyes", "expense"], reason: "annual leave" },
+    });
+    expect(f({ expenseDelegate: REP })).toEqual({
+      body: { startsOn: "2026-12-01", endsOn: "2026-12-02", delegateRepProfileId: KEEPER, expenseDelegateRepProfileId: REP, reason: "annual leave" },
+    });
+    expect(f({ expenseDelegate: ME })).toEqual({ error: expect.stringContaining("their own approvals") });
+  });
+
+  it("names the subject's own time zone, lists nobody-for and expense delegates, in English and Arabic (docs/ADR-0028)", async () => {
+    transport({
+      "/v1/absences/people": {
+        kind: "ok",
+        status: 200,
+        body: {
+          data: [{ rep_profile_id: ME, display_name: "Me", may_record: true, time_zone: "Asia/Dubai", own_time_zone: true }],
+          timeZone: "Asia/Riyadh",
+        },
+      },
+      "/v1/absences": {
+        kind: "ok",
+        status: 200,
+        body: {
+          data: [
+            {
+              id: "88888888-8888-4888-8888-888888888888", rep_profile_id: ME, rep_name: "Me", starts_on: "2026-12-01", ends_on: "2026-12-02",
+              delegate_rep_profile_id: KEEPER, delegate_name: "Kim Keeper", delegate_expense_name: "Ezra Expense",
+              no_delegate_kinds: ["four_eyes"], reason: "annual leave", recorded_by_name: "Me",
+              recorded_at: "2026-11-20T09:00:00Z", cancelled_at: null, cancel_reason: null, current: false,
+            },
+          ],
+        },
+      },
+    });
+    await loadAbsences();
+    const html = renderAbsences();
+    expect(html).toContain("time zone (Asia/Dubai)");
+    expect(html).toContain("read in Asia/Dubai, their own time zone");
+    expect(html).toContain('id="ab-zone-clear"');
+    expect(html).toContain("Ezra Expense decides expense claims");
+    expect(html).toContain("Nobody stands in for changes that take two people");
+    expect(html).toContain('<option value="none">');
+    expect(html).toContain('name="ab-delegate-expense"');
+    setLocale("ar");
+    const ar = renderAbsences();
+    expect(ar).toContain("يقرّر Ezra Expense في مطالبات المصروفات");
+    expect(ar).toContain("لا ينوب أحد في التغييرات التي تتطلب شخصين");
+    expect(ar).toContain("وهو توقيته الخاص");
+  });
 });

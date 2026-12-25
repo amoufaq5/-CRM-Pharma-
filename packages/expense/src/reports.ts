@@ -52,6 +52,60 @@ export async function listTeamClaims(
 }
 
 // ---------------------------------------------------------------------------
+// The claims waiting for THIS person's decision (0280, docs/ADR-0028)
+// ---------------------------------------------------------------------------
+
+/** How the caller stands on a claim they may decide now (`crm.expense_claim_deciders`). */
+export interface DecisionQueueClaim extends TeamClaim {
+  /** `supervisor` in their own right, or `delegate` for an absent supervisor. */
+  readonly queue_standing: "supervisor" | "delegate";
+  readonly queue_on_behalf_of: string | null;
+  readonly queue_on_behalf_of_name: string | null;
+  /** True when the caller is away too and is asked only because everybody else who could decide is. */
+  readonly queue_away: boolean;
+}
+
+/**
+ * The submitted claims the caller may approve or reject right now, absence applied: the ones they
+ * supervise and nobody has passed elsewhere, and the ones an absent supervisor's expense delegate
+ * (themself) now decides. The same function the approve route enforces, so the queue and the
+ * refusal cannot disagree.
+ *
+ * Narrowed before the decider function is asked to the claims the caller supervises or could be a
+ * delegate for — an absence current now naming them — so a company with many claims waiting asks
+ * the function for this person's candidates only.
+ */
+export async function listDecisionQueue(
+  tx: PoolClient,
+  tenantId: string,
+  repProfileId: string,
+  options: { readonly limit?: number } = {},
+): Promise<readonly DecisionQueueClaim[]> {
+  const columns = CLAIM_COLUMNS.split(", ")
+    .map((c) => `c.${c}`)
+    .join(", ");
+  const { rows } = await tx.query<DecisionQueueClaim>(
+    `SELECT ${columns}, r.display_name AS rep_display_name,
+            d.standing AS queue_standing, d.on_behalf_of::text AS queue_on_behalf_of,
+            ob.display_name AS queue_on_behalf_of_name, d.away AS queue_away
+       FROM crm.expense_claim c
+       JOIN crm.rep_profile r ON r.tenant_id = c.tenant_id AND r.id = c.rep_profile_id
+       CROSS JOIN LATERAL crm.expense_claim_deciders(c.id) d
+       LEFT JOIN crm.rep_profile ob ON ob.id = d.on_behalf_of
+      WHERE c.tenant_id = $1 AND c.state = 'submitted' AND c.rep_profile_id <> $2
+        AND (c.rep_profile_id IN (SELECT m.rep_profile_id FROM crm.managed_rep_ids($2, CURRENT_DATE) m)
+             OR EXISTS (SELECT 1 FROM crm.rep_absence a
+                         WHERE a.cancelled_at IS NULL AND a.starts_at <= now() AND a.ends_at > now()
+                           AND $2 IN (a.delegate_expense_rep_profile_id, a.delegate_rep_profile_id)))
+        AND d.rep_profile_id = $2
+      ORDER BY c.submitted_at, c.id
+      LIMIT $3`,
+    [tenantId, repProfileId, Math.max(1, Math.min(options.limit ?? 200, 500))],
+  );
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
 // Spend per healthcare professional (0079)
 // ---------------------------------------------------------------------------
 

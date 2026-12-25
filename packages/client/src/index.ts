@@ -207,6 +207,8 @@ export {
   ExpenseClaimList,
   ExpenseMappingBody,
   ExpenseMappingSuggestion,
+  ExpenseQueueClaim,
+  ExpenseQueueList,
   ExpenseReceipt,
   ExpenseReceiptBody,
   ExpenseReceiptList,

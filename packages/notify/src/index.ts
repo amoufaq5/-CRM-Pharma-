@@ -7,6 +7,10 @@ export {
   type MarketingApprovalSweep,
 } from "./marketing-approvals.js";
 export {
+  notifyPendingExpenseApprovals,
+  type ExpenseApprovalSweep,
+} from "./expense-approvals.js";
+export {
   NOTIFICATION_KINDS,
   SEVERITIES,
   meetsSeverity,

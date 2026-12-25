@@ -235,6 +235,27 @@ export interface NoticeParams {
   disclosure_deadline_approaching: DisclosureDeadlineParams;
   disclosure_deadline_passed: DisclosureDeadlineParams;
   place_link_redirected: { readonly doctor: string; readonly queuedPharmacyName: string; readonly pharmacyName: string; readonly reason: string };
+  expense_claim_awaiting_decision: {
+    readonly standing: "decider" | "delegate" | "away";
+    readonly repName: string;
+    readonly amount: string;
+    readonly currency: string;
+    readonly category: string;
+    readonly incurredOn: string;
+    readonly onBehalfOf: string | null;
+  };
+  marketing_deciders_all_away: {
+    readonly step: MarketingStep;
+    readonly repName: string;
+    readonly estimatedCost: string;
+    readonly currency: string;
+    readonly requestType: MarketingRequestType;
+    readonly hcpName: string;
+    readonly plannedOn: string;
+    readonly deciders: number;
+    /** When the first of them is back, in their absence's own zone. */
+    readonly backAt: string | null;
+  };
 }
 
 export interface DisclosureDeadlineParams {
@@ -1179,6 +1200,65 @@ export const NOTICE_TEXT: { readonly [K in NotificationKind]: Render<NoticeParam
       subject: "رابط صيدلية سجّلته دون اتصال رُبط بالصيدلية الموجودة في السجل",
       body: `سُجّل ربطك من ${p.doctor} إلى «${p.queuedPharmacyName}» مع ${p.pharmacyName}، لأن الصيدلية التي أضفتها رُفضت: ${p.reason}`,
     }),
+  },
+  expense_claim_awaiting_decision: {
+    en: (p) => {
+      const what = `${p.repName} claims ${p.amount} ${p.currency} (${p.category}) spent on ${p.incurredOn}.`;
+      return {
+        subject: "An expense claim is waiting for your decision",
+        body:
+          p.standing === "delegate"
+            ? `${what} ${p.onBehalfOf ?? "A colleague"} is away and named you to decide their expense claims, so you can approve or reject it in their place.`
+            : p.standing === "away"
+              ? `${what} You are recorded as away, and so is everybody else who can decide it, so it waits for one of you.`
+              : `${what} You supervise them, so you can approve or reject it.`,
+      };
+    },
+    ar: (p) => {
+      const what = `يطالب ${p.repName} بمبلغ ${p.amount} ${p.currency} (${p.category}) أُنفق في ${p.incurredOn}.`;
+      return {
+        subject: "مطالبة مصروفات بانتظار قرارك",
+        body:
+          p.standing === "delegate"
+            ? `${what} ${p.onBehalfOf ?? "أحد الزملاء"} غائب وسمّاك لتقرّر مطالبات مصروفاته، فيمكنك اعتمادها أو رفضها بدلًا منه.`
+            : p.standing === "away"
+              ? `${what} أنت مسجَّل غائبًا، وكذلك كل من يستطيع تقريرها، فهي تنتظر أحدكم.`
+              : `${what} أنت مشرف عليه، فيمكنك اعتمادها أو رفضها.`,
+      };
+    },
+  },
+  marketing_deciders_all_away: {
+    en: (p) => ({
+      subject: `A marketing request waits: everybody who can decide its ${p.step} step is away`,
+      body:
+        `${p.repName} asks for ${p.estimatedCost} ${p.currency} (${p.requestType.replaceAll("_", " ")}) for ${p.hcpName}, planned ${p.plannedOn}. ` +
+        (p.deciders === 1
+          ? `The one person who can decide the ${p.step} step is recorded as away` +
+            (p.backAt === null ? "" : ` until ${p.backAt}`) +
+            `, so nobody is expected to decide it until then. They can still decide it if they choose. `
+          : `All ${String(p.deciders)} people who can decide the ${p.step} step are recorded as away` +
+            (p.backAt === null ? "" : ` (the first is back at ${p.backAt})`) +
+            `, so nobody is expected to decide it until then. They can still decide it if they choose. `) +
+        (p.step === "marketing"
+          ? `Naming another marketing approver who is here, or one of them recording a delegate or cancelling their absence, moves it sooner.`
+          : `The requester's manager recording a delegate or cancelling their absence moves it sooner.`),
+    }),
+    ar: (p) => {
+      const step = MARKETING_STEP_AR[p.step];
+      return {
+        subject: `طلب تسويقي ينتظر: كل من يستطيع تقرير خطوة «${step}» غائب`,
+        body:
+          `يطلب ${p.repName} ${p.estimatedCost} ${p.currency} (${REQUEST_TYPE_AR[p.requestType]}) لـ ${p.hcpName}، بتاريخ مخطط ${p.plannedOn}. ` +
+          (p.deciders === 1
+            ? `الشخص الوحيد الذي يستطيع تقرير خطوة «${step}» مسجَّل غائبًا` + (p.backAt === null ? "" : ` حتى ${p.backAt}`)
+            : `جميع من يستطيعون تقرير خطوة «${step}»، وعددهم ${String(p.deciders)}، مسجَّلون غائبين` +
+              (p.backAt === null ? "" : ` (أولهم يعود في ${p.backAt})`)) +
+          `، فلا يُتوقع أن يقرّره أحد حتى ذلك الحين. ما زال بإمكانهم تقريره إن شاؤوا. ` +
+          (p.step === "marketing"
+            ? `تسمية معتمد تسويق آخر حاضر، أو تسجيل أحدهم مفوَّضًا أو إلغاء غيابه، هو ما يعجّل به.`
+            : `تسجيل مدير مقدّم الطلب مفوَّضًا أو إلغاء غيابه هو ما يعجّل به.`),
+      };
+    },
   },
 };
 

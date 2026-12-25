@@ -170,6 +170,16 @@ export const NOTIFICATION_KINDS = [
    * duplicate. To that rep, once per link. Information: nothing waits on it.
    */
   "place_link_redirected",
+  /**
+   * 0280 (docs/ADR-0028): a submitted expense claim waits for this person's decision — a supervisor
+   * of the claimant, or the expense delegate of one who is away. Once per claim and recipient.
+   */
+  "expense_claim_awaiting_decision",
+  /**
+   * 0280: every person who could decide a marketing request's pending step is away. To the
+   * administrators, once per episode: a second spell of everybody-away on the same step is told again.
+   */
+  "marketing_deciders_all_away",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

@@ -512,6 +512,9 @@ export function toProblem(err: unknown): ApiError {
     // different things and a rejection reported as "cannot be approved by the rep who
     // submitted it" sends the reader looking for an approval nobody attempted.
     case "RejectionFourEyesViolationError":
+    // 0280 (docs/ADR-0028): a delegate decision the trigger refused — the absence it relied on is
+    // gone, or the absent person could not have decided it. Who the caller is, not the claim's state.
+    case "ExpenseDelegateError":
       return new ApiError("forbidden", message);
     // Same fact as the two above, so the same type. It answered a bare `conflict`, which
     // was not wrong — just less than the client could have been told, and inconsistent

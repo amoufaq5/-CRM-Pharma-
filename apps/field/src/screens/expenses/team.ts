@@ -1,10 +1,10 @@
-import type { ExpenseClaim } from "@crm/client";
+import type { ExpenseClaim, ExpenseQueueClaim } from "@crm/client";
 
 import { href } from "../../router.js";
 import { render } from "../../shell/render.js";
 import { list, listItem, notice, section } from "../../ui/components.js";
 import { th } from "./i18n.js";
-import { expenses, loadTeam, type ExpensesState } from "./state.js";
+import { expenses, loadQueue, loadTeam, type ExpensesState } from "./state.js";
 import { categoryName, dayText, empty, money, stateBadge, whileLoading } from "./view.js";
 
 /**
@@ -26,7 +26,16 @@ export function renderTeam(): string {
     (f) =>
       `<button type="button" class="${f.value === expenses.teamFilter ? "" : "secondary"}" data-team-filter="${f.value}" aria-pressed="${f.value === expenses.teamFilter}">${th(f.key)}</button>`,
   ).join("")}</div>`;
-  return section({
+  const queue = section({
+    heading: th("queueHeading"),
+    id: "expense-queue",
+    body: `${whileLoading(
+      expenses.queue,
+      (claims) => (claims.length === 0 ? empty(th("queueEmpty")) : list(claims.map(queueRow))),
+      "queue-retry",
+    )}${notice("note", th("queueNote"))}`,
+  });
+  return queue + section({
     heading: th("teamHeading"),
     body: `${tabs}${whileLoading(
       expenses.team,
@@ -47,7 +56,21 @@ function teamRow(c: ExpenseClaim): string {
   });
 }
 
+/** A claim this person can decide now, and in what standing (0280). */
+function queueRow(c: ExpenseQueueClaim): string {
+  return listItem({
+    name: `<a href="${href("/expenses/:id", { id: c.id })}">${money(c.amount, c.currency)}</a>`,
+    meta: [
+      th("byRep", { rep: c.rep_display_name ?? "", category: categoryName(c.crm_category), date: dayText(c.incurred_on) }),
+      ...(c.queue_standing === "delegate" ? [th("queueDelegate", { name: c.queue_on_behalf_of_name ?? "" })] : []),
+      ...(c.queue_away ? [th("queueAway")] : []),
+      ...(c.hcp_name !== null ? [th("forHcp", { name: c.hcp_name })] : []),
+    ],
+  });
+}
+
 export function wireTeam(root: HTMLElement): void {
+  root.querySelector("#queue-retry")?.addEventListener("click", () => void loadQueue().then(render));
   for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-team-filter]")) {
     b.addEventListener("click", () => {
       expenses.teamFilter = (b.dataset["teamFilter"] ?? "submitted") as ExpensesState["teamFilter"];

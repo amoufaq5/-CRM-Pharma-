@@ -348,6 +348,19 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
   marketing_request_manager_decided_for_fkey: { table: "marketing_request", column: "manager_decided_for", parent: "rep_profile", onDelete: "RESTRICT" },
   marketing_request_marketing_decided_for_fkey: { table: "marketing_request", column: "marketing_decided_for", parent: "rep_profile", onDelete: "RESTRICT" },
   marketing_request_refused_for_fkey: { table: "marketing_request", column: "refused_for", parent: "rep_profile", onDelete: "RESTRICT" },
+  // 0280 (docs/ADR-0028): a delegate for expense claims, a person's own time zone, on whose behalf
+  // a delegate decided a claim, and an episode of every marketing decider away.
+  rep_absence_delegate_expense_rep_profile_id_fkey: { table: "rep_absence", column: "delegate_expense_rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  rep_calendar_rep_profile_id_fkey: { table: "rep_calendar", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  rep_calendar_set_by_fkey: { table: "rep_calendar", column: "set_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  expense_claim_approved_for_fkey: { table: "expense_claim", column: "approved_for", parent: "rep_profile", onDelete: "RESTRICT" },
+  expense_claim_rejected_for_fkey: { table: "expense_claim", column: "rejected_for", parent: "rep_profile", onDelete: "RESTRICT" },
+  marketing_all_away_episode_marketing_request_id_fkey: {
+    table: "marketing_all_away_episode",
+    column: "marketing_request_id",
+    parent: "marketing_request",
+    onDelete: "RESTRICT",
+  },
 };
 
 /**
@@ -448,6 +461,8 @@ interface Fixture {
   readonly tovd: string;
   /** 0226's specialty-list entry, the parent a doctor's filing references. */
   readonly dsp: string;
+  /** A marketing request, the parent 0280's all-away episode references. */
+  readonly mreq: string;
 }
 
 const fixture = (p: "a" | "b"): Fixture => ({
@@ -490,6 +505,7 @@ const fixture = (p: "a" | "b"): Fixture => ({
   lic: `${p}0000000-0000-4000-8000-000000001181`,
   tovd: `${p}0000000-0000-4000-8000-000000000210`,
   dsp: `${p}0000000-0000-4000-8000-000000000226`,
+  mreq: `${p}0000000-0000-4000-8000-000000000280`,
 });
 
 const A = fixture("a");
@@ -1671,6 +1687,40 @@ const PROBES: Readonly<Record<string, Probe>> = {
                   'the composite-key probe needs a request', 'other', '{manager}', 'refused',
                   $3, now(), 'manager', 'the composite-key probe refuses it', $4)`,
     params: [TENANT_FK_B, B.rep1, B.rep2, A.rep1],
+  },  // 0280 (docs/ADR-0028). Triggers are off for the probe, so each row is written whole.
+  rep_absence_delegate_expense_rep_profile_id_fkey: {
+    what: "an absence handing expense-claim approvals to another tenant's rep",
+    sql: ABS("$2", "$3", "$2", "delegate_expense_rep_profile_id"),
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  rep_calendar_rep_profile_id_fkey: {
+    what: "a time zone kept for another tenant's rep",
+    sql: `INSERT INTO crm.rep_calendar (tenant_id, rep_profile_id, time_zone, set_by) VALUES ($1, $2, 'Asia/Dubai', $3)`,
+    params: [TENANT_FK_B, A.rep1, B.rep1],
+  },
+  rep_calendar_set_by_fkey: {
+    what: "a time zone set by another tenant's rep",
+    sql: `INSERT INTO crm.rep_calendar (tenant_id, rep_profile_id, time_zone, set_by) VALUES ($1, $2, 'Asia/Dubai', $3)`,
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  expense_claim_approved_for_fkey: {
+    what: "an expense claim approved on behalf of another tenant's rep",
+    sql: `INSERT INTO crm.expense_claim (tenant_id, rep_profile_id, crm_category, amount, currency, incurred_on,
+                                         erp_ledger_account_code, state, approved_at, approved_by, approved_for)
+          VALUES ($1, $2, 'travel', 10.00, 'USD', DATE '2026-01-10', '6000', 'approved', now(), $3, $4)`,
+    params: [TENANT_FK_B, B.rep1, B.rep2, A.rep1],
+  },
+  expense_claim_rejected_for_fkey: {
+    what: "an expense claim rejected on behalf of another tenant's rep",
+    sql: `INSERT INTO crm.expense_claim (tenant_id, rep_profile_id, crm_category, amount, currency, incurred_on,
+                                         erp_ledger_account_code, state, rejected_at, rejected_by, rejected_for)
+          VALUES ($1, $2, 'travel', 10.00, 'USD', DATE '2026-01-10', '6000', 'rejected', now(), $3, $4)`,
+    params: [TENANT_FK_B, B.rep1, B.rep2, A.rep1],
+  },
+  marketing_all_away_episode_marketing_request_id_fkey: {
+    what: "an all-away episode for another tenant's marketing request",
+    sql: `INSERT INTO crm.marketing_all_away_episode (tenant_id, marketing_request_id, step) VALUES ($1, $2, 'manager')`,
+    params: [TENANT_FK_B, A.mreq],
   },
 };
 
@@ -1788,6 +1838,18 @@ describe("a cross-tenant reference is refused by the database", () => {
         [f.dsp, tenant],
       );
       await tx.query("SELECT set_config('app.change_actor', '', true), set_config('app.change_reason', '', true)");
+      // 0280: a marketing request, the parent an all-away episode names. Its own triggers ask
+      // about coverage, budgets and approvers this fixture does not build, so they are off for it.
+      await tx.query("ALTER TABLE crm.marketing_request DISABLE TRIGGER USER");
+      await tx.query(
+        `INSERT INTO crm.marketing_request
+           (id, tenant_id, rep_profile_id, erp_account_id, erp_contact_id, hcp_name, erp_item_id, request_type, planned_on,
+            estimated_cost, currency, justification, tov_category, required_steps, state)
+         VALUES ($1, $2, $3, 'acct-fk', 'contact-fk', 'Dr FK', 'item-fk', 'other', DATE '2026-03-01', 50.00, 'USD',
+                 'the composite-key fixture needs a request', 'other', '{manager}', 'submitted')`,
+        [f.mreq, tenant, f.rep1],
+      );
+      await tx.query("ALTER TABLE crm.marketing_request ENABLE TRIGGER USER");
       await tx.query(
         `INSERT INTO crm.sample_issue (id, tenant_id, erp_movement_id, rep_profile_id, erp_location_id, erp_item_id,
                                        quantity, issued_at, lot_id, status)
@@ -1978,6 +2040,8 @@ describe("a cross-tenant reference is refused by the database", () => {
     "tov_disclosure_event", "tov_disclosure", "tov_consent",
     // 0230: an absence is cancelled, never deleted.
     "rep_absence",
+    // 0146: a marketing request refuses deletion.
+    "marketing_request",
   ];
 
   const unseed = async (tenant: string): Promise<void> => {
@@ -1993,8 +2057,10 @@ describe("a cross-tenant reference is refused by the database", () => {
         "sample_count_adjustment", "hcp_licence_event", "hcp_licence", "hcp_licence_import",
         // 0210: the export's history before the export; consent names a rep.
         "tov_disclosure_event", "tov_disclosure", "tov_consent",
-        // 0230: an absence names reps.
-        "rep_absence",
+        // 0230: an absence names reps; 0280's kept time zone does too.
+        "rep_absence", "rep_calendar",
+        // 0280: an all-away episode names its request; the request names reps and a visit.
+        "marketing_all_away_episode", "marketing_request",
         // 0135-0137, children before parents: the links and the checks name the pin and the
         // pharmacy, and the pin names the pharmacy.
         "visit_place_check", "prescriber_pharmacy_link", "place_location_change", "place_location",

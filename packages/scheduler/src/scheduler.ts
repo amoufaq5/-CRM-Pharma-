@@ -4,6 +4,7 @@ import type { OutboxRelay } from "@crm/relay";
 import {
   notifyPendingApprovals,
   notifyPendingMarketingApprovals,
+  notifyPendingExpenseApprovals,
   pruneNotifications,
   type EndpointProbeRunner,
   type NotificationDispatcher,
@@ -636,9 +637,14 @@ export class Scheduler {
         // In the stock counts' transaction rather than a third one: a transaction per tenant per
         // tick is most of this job's cost when nothing is waiting, and both sweeps are re-asked
         // in full on the next tick, so neither loses anything if the other rolls them back.
-        const { c, m } = await withTenantContext(client, tenantId, async (tx) => ({
+        //
+        // 0280 (docs/ADR-0028): expense claims are routed by the absence calendar too — a claim
+        // waiting on an away supervisor reaches their delegate — and an absence can start between
+        // ticks, so the same transaction re-asks them.
+        const { c, m, e } = await withTenantContext(client, tenantId, async (tx) => ({
           c: await notifyPendingCountApprovals(tx, tenantId),
           m: await notifyPendingMarketingApprovals(tx, tenantId, { asOf: this.now() }),
+          e: await notifyPendingExpenseApprovals(tx, tenantId, { asOf: this.now() }),
         }));
         return (
           // 0064. An escalation is the loudest thing this job can report and the rarest:
@@ -658,7 +664,11 @@ export class Scheduler {
           `countsPending=${c.pending} countApprovers=${c.told}` +
           // Only when there is something: a tenant with no marketing requests keeps its line.
           (m.pending > 0 || m.told > 0 ? ` marketingPending=${m.pending} marketingApprovers=${m.told}` : "") +
-          (m.allAway > 0 ? ` MARKETING-ALL-AWAY=${m.allAway}` : "")
+          (m.allAway > 0 ? ` MARKETING-ALL-AWAY=${m.allAway}` : "") +
+          // 0280: administrators told that every decider of a step is away, once per episode.
+          (m.adminsTold > 0 ? ` MARKETING-ADMINS-TOLD=${m.adminsTold}` : "") +
+          (e.pending > 0 || e.told > 0 ? ` expensesPending=${e.pending} expenseApprovers=${e.told}` : "") +
+          (e.allAway > 0 ? ` EXPENSES-ALL-AWAY=${e.allAway}` : "")
         );
       }
       case "referential_check": {

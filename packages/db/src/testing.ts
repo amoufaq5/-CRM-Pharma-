@@ -496,6 +496,13 @@ export const TENANT_API_COUNT_APPROVAL = "fa180002-0000-4000-8000-000000000180";
 export const TENANT_ABSENCE = "fa250000-0000-4000-8000-000000000250";
 
 /**
+ * Expense claims routed by the absence calendar, "nobody for this kind" and a person's own time
+ * zone, through the API (migration 0280, packages/api — absence-follow-ups.contract;
+ * docs/ADR-0028). Id derived from the migration number.
+ */
+export const TENANT_API_ABSENCE_FOLLOW_UPS = "fa280000-0000-4000-8000-000000000280";
+
+/**
  * The transfers-of-value disclosure (migration 0210, packages/api — disclosure.contract;
  * docs/ADR-0021). Ids derived from the migration number. One company, and one bystander the RLS
  * assertion must not reach.

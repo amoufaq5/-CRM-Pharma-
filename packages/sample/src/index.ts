@@ -206,6 +206,7 @@ export {
 } from "./count-approval.js";
 export {
   ABSENCE_LIST_LIMIT,
+  APPROVAL_KINDS,
   absencePeople,
   absencesFor,
   cancelAbsence,
@@ -215,8 +216,12 @@ export {
   reaskApprovers,
   recordAbsence,
   setCompanyTimeZone,
+  personCalendar,
+  setPersonTimeZone,
   type AbsencePerson,
+  type ApprovalKind,
   type CompanyCalendar,
+  type PersonCalendar,
   type RecordAbsenceInput,
   type RepAbsence,
 } from "./absence.js";
