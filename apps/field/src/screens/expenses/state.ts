@@ -4,6 +4,8 @@ import {
   ExpenseCategoryList,
   ExpenseClaim,
   ExpenseClaimList,
+  ExpenseQueueList,
+  type ExpenseQueueClaim,
   ExpenseReceiptList,
   HcpSpendReport,
   type TransportResult,
@@ -43,6 +45,8 @@ export interface ExpensesState {
   /** One claim by id, with its ERP progress and receipt chain. */
   detail: Record<string, Loadable<ClaimDetail>>;
   team: Loadable<readonly ExpenseClaim[]>;
+  /** 0280: the submitted claims this person can decide now, absence applied. */
+  queue: Loadable<readonly ExpenseQueueClaim[]>;
   teamFilter: "submitted" | "approved" | "posted" | "all";
   accountMap: Loadable<ExpenseAccountMap>;
   /** The category whose account is being set on the admin screen, with a code to start from. */
@@ -64,6 +68,7 @@ export const expenses: ExpensesState = {
   categories: IDLE,
   detail: {},
   team: IDLE,
+  queue: IDLE,
   teamFilter: "submitted",
   accountMap: IDLE,
   editingMapping: null,
@@ -79,6 +84,7 @@ export function resetExpensesState(): void {
   expenses.categories = IDLE;
   expenses.detail = {};
   expenses.team = IDLE;
+  expenses.queue = IDLE;
   expenses.teamFilter = "submitted";
   expenses.accountMap = IDLE;
   expenses.editingMapping = null;
@@ -122,6 +128,17 @@ export async function loadTeam(): Promise<void> {
   const q = expenses.teamFilter === "all" ? "" : `?state=${expenses.teamFilter}`;
   const out = await read(`/v1/team/expenses${q}`, ExpenseClaimList);
   expenses.team = out.status === "ready" ? { status: "ready", value: out.value.data } : out;
+  await loadQueue();
+}
+
+/**
+ * What waits for this person's decision (0280): their team's submitted claims, unless they are away
+ * and somebody else can decide, and the claims of an away supervisor who named them for expense
+ * claims. The same rule the approve route enforces.
+ */
+export async function loadQueue(): Promise<void> {
+  const out = await read("/v1/team/expenses/queue", ExpenseQueueList);
+  expenses.queue = out.status === "ready" ? { status: "ready", value: out.value.data } : out;
 }
 
 export async function loadAccountMap(): Promise<void> {

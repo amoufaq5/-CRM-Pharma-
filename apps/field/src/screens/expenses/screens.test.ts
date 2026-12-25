@@ -222,6 +222,31 @@ describe("the team's claims", () => {
     expenses.team = { status: "failed", offline: false, detail: "HTTP 500" };
     expect(renderTeam()).toContain('id="team-retry"');
   });
+
+  it("puts what waits for this person's decision first, saying for whom a delegate decides (docs/ADR-0028)", () => {
+    signIn(MANAGER);
+    expenses.team = { status: "ready", value: [] };
+    expenses.queue = {
+      status: "ready",
+      value: [
+        {
+          ...claim({ state: "submitted", rep_display_name: "Layla" }),
+          queue_standing: "delegate",
+          queue_on_behalf_of: REP,
+          queue_on_behalf_of_name: "Maya Manager",
+          queue_away: false,
+        },
+      ],
+    };
+    const html = renderTeam();
+    expect(html.indexOf("Waiting for your decision")).toBeLessThan(html.indexOf("My team's claims"));
+    expect(html).toContain("You decide it for Maya Manager, who is away");
+    setLocale("ar");
+    expect(renderTeam()).toContain("تقرّر فيها نيابةً عن Maya Manager");
+    expenses.queue = { status: "ready", value: [] };
+    setLocale("en");
+    expect(renderTeam()).toContain("Nothing is waiting for your decision.");
+  });
 });
 
 describe("the account map", () => {

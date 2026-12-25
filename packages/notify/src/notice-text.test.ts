@@ -151,6 +151,16 @@ const SAMPLES: { readonly [K in NotificationKind]: readonly NoticeParams[K][] } 
   place_link_redirected: [
     { doctor: "Dr Nour Khalil", queuedPharmacyName: "Al Noor Pharmacy", pharmacyName: "Al-Noor Pharmacy (Deira)", reason: "a pharmacy with this licence is already registered" },
   ],
+  expense_claim_awaiting_decision: [
+    { standing: "decider", repName: "Ada Lovelace", amount: "120.50", currency: "SAR", category: "meals", incurredOn: "2026-12-01", onBehalfOf: null },
+    { standing: "delegate", repName: "Ada Lovelace", amount: "120.50", currency: "SAR", category: "meals", incurredOn: "2026-12-01", onBehalfOf: "Grace Hopper" },
+    { standing: "away", repName: "Ada Lovelace", amount: "120.50", currency: "SAR", category: "meals", incurredOn: "2026-12-01", onBehalfOf: null },
+  ],
+  marketing_deciders_all_away: [
+    { step: "marketing", repName: "Ada Lovelace", estimatedCost: "900.00", currency: "AED", requestType: "cme_meeting", hcpName: "Dr Nour Khalil", plannedOn: "2027-01-10", deciders: 2, backAt: "2026-12-30 18:00 (Asia/Dubai)" },
+    { step: "manager", repName: "Ada Lovelace", estimatedCost: "900.00", currency: "AED", requestType: "materials", hcpName: "Dr Nour Khalil", plannedOn: "2027-01-10", deciders: 1, backAt: null },
+    { step: "manager", repName: "Ada Lovelace", estimatedCost: "900.00", currency: "AED", requestType: "materials", hcpName: "Dr Nour Khalil", plannedOn: "2027-01-10", deciders: 1, backAt: "2026-12-30 18:00 (Asia/Dubai)" },
+  ],
 };
 
 const ARABIC = /[\u0600-\u06FF]/;

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSign, generateKeyPairSync } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenantContext } from "@crm/db";
+import { notifyPendingMarketingApprovals } from "@crm/notify";
 import {
   appPool,
   fixtureApprovers,
@@ -49,7 +50,7 @@ const ITEM_UNCOSTED = "item_mkt_b";
 
 /** Tables this suite writes, in the order a delete must take them, and the ones whose triggers refuse it. */
 const OWN_TABLES = [
-  "rep_absence", "hcp_adoption_event", "adoption_stage", "marketing_request", "marketing_budget", "marketing_fx_rate",
+  "rep_absence", "hcp_adoption_event", "adoption_stage", "marketing_all_away_episode", "marketing_request", "marketing_budget", "marketing_fx_rate",
   "marketing_approver", "marketing_policy", "notification_delivery", "notification",
   "sample_transaction", "sample_lot", "expense_claim",
   "call_plan_product", "call_plan_target", "call_plan", "cycle",
@@ -57,7 +58,7 @@ const OWN_TABLES = [
   "exchange_rate_snapshot", "currency_snapshot",
 ];
 const SILENCED = [
-  "rep_absence", "hcp_adoption_event", "adoption_stage", "marketing_request", "marketing_budget", "marketing_fx_rate",
+  "rep_absence", "hcp_adoption_event", "adoption_stage", "marketing_all_away_episode", "marketing_request", "marketing_budget", "marketing_fx_rate",
   "marketing_approver", "marketing_policy", "sample_transaction", "sample_lot", "expense_claim", "call_plan",
   "call_plan_target", "call_plan_product",
   "config_change",
@@ -939,6 +940,40 @@ describe("marketing requests, adoption stages and cost per doctor, through the A
       queueStanding: "supervisor",
       queueAway: true,
     });
+
+    // 0280 (docs/ADR-0028): the administrators are told, once for this episode of everybody away.
+    const adminNotices = (): Promise<{ recipient: string; dedup_key: string; body: string }[]> =>
+      sql(
+        `SELECT recipient_rep_profile_id::text AS recipient, dedup_key, body FROM crm.notification
+          WHERE kind = 'marketing_deciders_all_away' AND payload->>'marketingRequestId' = $1 ORDER BY created_at, id`,
+        [second.body.id],
+      );
+    const admins = (await sql<{ id: string }>("SELECT rep_profile_id::text AS id FROM crm.role_holders('administrator')")).map((a) => a.id);
+    const firstEpisode = await adminNotices();
+    expect(admins.length).toBeGreaterThan(0);
+    expect(firstEpisode.map((n) => n.recipient).sort()).toEqual([...admins].sort());
+    expect(firstEpisode[0]!.body).toMatch(/Marketing Rep asks for 40\.00 USD .* recorded as away until .*requester's manager/);
+    const episodes = (): Promise<{ ended: boolean }[]> =>
+      sql("SELECT ended_at IS NOT NULL AS ended FROM crm.marketing_all_away_episode WHERE marketing_request_id = $1 ORDER BY started_at", [
+        second.body.id,
+      ]);
+    expect(await episodes()).toEqual([{ ended: false }]);
+    // A second sweep tells nobody again.
+    await withTenantContext(fx, TENANT, (tx) => notifyPendingMarketingApprovals(tx, TENANT));
+    expect(await adminNotices()).toHaveLength(firstEpisode.length);
+    // The outsider comes back: the episode ends. Away again: a new episode, told again.
+    const outsiderAbsence = (
+      await sql<{ id: string }>("SELECT id FROM crm.rep_absence WHERE rep_profile_id = $1 AND cancelled_at IS NULL", [ids.outsider])
+    )[0]!.id;
+    expect(
+      (await call("POST", `/v1/absences/${outsiderAbsence}/cancel`, { sub: OUTSIDER, body: { reason: "back early" } })).status,
+    ).toBe(200);
+    expect(await episodes()).toEqual([{ ended: true }]);
+    expect(
+      (await call("POST", "/v1/absences", { sub: OUTSIDER, body: { startsAt: hhmm(-20), endsAt: hhmm(90), reason: "training course again" } })).status,
+    ).toBe(201);
+    expect(await episodes()).toEqual([{ ended: true }, { ended: false }]);
+    expect(await adminNotices()).toHaveLength(firstEpisode.length * 2);
     const byManager = await call("POST", `/v1/marketing/requests/${second.body.id}/approve`, { sub: MANAGER, body: {} });
     expect(byManager.status).toBe(200);
     expect(byManager.body.manager).toMatchObject({ by: ids.manager, for: null });

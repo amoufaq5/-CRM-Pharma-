@@ -28,6 +28,7 @@
     "deploy:smoke": "./scripts/verify-deploy-smoke.sh",
     "client:build": "pnpm --filter @crm/field build",
     "client:verify": "./scripts/verify-client-live.sh",
+    "client:verify:absences": "./scripts/verify-absences-live.sh",
     "typecheck:tests": "./scripts/typecheck-tests.sh",
     "smtp:crosscheck": "./scripts/crosscheck-smtp.sh"
   },

@@ -11,7 +11,7 @@ import {
 import { TENANT_ABSENCE as TENANT, registerFixtureTenant, testPool } from "@crm/db/testing";
 import { notifyPendingApprovals } from "@crm/notify";
 
-import { recordAbsence, setCompanyTimeZone } from "./absence.js";
+import { personCalendar, recordAbsence, setCompanyTimeZone, setPersonTimeZone } from "./absence.js";
 import { setCountApprovalPolicy } from "./count-approval.js";
 import { RepAbsenceError, translateSampleError } from "./errors.js";
 
@@ -87,6 +87,7 @@ describe("absences by the hour, and four-eyes proposals that read the calendar",
       for (const t of ["crm.rep_absence", "crm.config_proposal"]) await tx.query(`ALTER TABLE ${t} DISABLE TRIGGER USER`);
       try {
         await tx.query("DELETE FROM crm.rep_absence WHERE tenant_id = $1", [TENANT]);
+        await tx.query("DELETE FROM crm.rep_calendar WHERE tenant_id = $1", [TENANT]);
         await tx.query("DELETE FROM crm.config_proposal WHERE tenant_id = $1", [TENANT]);
         await tx.query("DELETE FROM crm.notification_delivery WHERE tenant_id = $1", [TENANT]);
         await tx.query("DELETE FROM crm.notification WHERE tenant_id = $1", [TENANT]);
@@ -260,6 +261,7 @@ describe("absences by the hour, and four-eyes proposals that read the calendar",
         [H1],
       );
       expect(rows).toEqual([
+        { kind: "expense", delegate: X },
         { kind: "four_eyes", delegate: X },
         { kind: "marketing", delegate: H2 },
         { kind: "stock_count", delegate: X },
@@ -398,6 +400,148 @@ describe("absences by the hour, and four-eyes proposals that read the calendar",
       // Frozen with the decision.
       const edit = await refuses(tx, () => tx.query("UPDATE crm.config_proposal SET row_at_proposal = '{}' WHERE id = $1", [id]));
       expect(edit.message).toMatch(/config-proposal-frozen/);
+    });
+  });
+
+  // ---- 0280, docs/ADR-0028 ----------------------------------------------------------------------
+
+  it("leaves a kind with nobody standing in, which is not the default delegate (0280)", async () => {
+    await inTenant(async (tx) => {
+      const id = await propose(tx);
+      const recorded = await recordAbsence(tx, TENANT, {
+        repProfileId: H1,
+        startsOn: day(0),
+        endsOn: day(2),
+        delegateRepProfileId: H2,
+        noDelegateFor: ["four_eyes", "expense"],
+        reason: "annual leave",
+        recordedBy: H1,
+      });
+      expect(recorded.absence.no_delegate_kinds).toEqual(["expense", "four_eyes"]);
+      const { rows } = await tx.query<{ kind: string; delegate: string | null }>(
+        `SELECT k AS kind, crm.absence_delegate($1, now(), k) AS delegate FROM unnest(crm.approval_kinds()) k ORDER BY k`,
+        [H1],
+      );
+      expect(rows).toEqual([
+        { kind: "expense", delegate: null },
+        { kind: "four_eyes", delegate: null },
+        { kind: "marketing", delegate: H2 },
+        { kind: "stock_count", delegate: H2 },
+      ]);
+      // H2 decides as a holder in their own right, not in H1's name: nobody stands in for H1.
+      expect(await deciders(tx, id)).toEqual([{ rep_profile_id: H2, standing: "holder", on_behalf_of: null, away: false }]);
+
+      const both = await refuses(tx, () =>
+        recordAbsence(tx, TENANT, {
+          repProfileId: H2,
+          startsOn: day(0),
+          endsOn: day(1),
+          fourEyesDelegateRepProfileId: PROP,
+          noDelegateFor: ["four_eyes"],
+          reason: "annual leave",
+          recordedBy: H2,
+        }),
+      );
+      expect((both as RepAbsenceError).code).toBe("kind");
+      const unknown = await refuses(tx, () =>
+        recordAbsence(tx, TENANT, {
+          repProfileId: H2,
+          startsOn: day(0),
+          endsOn: day(1),
+          noDelegateFor: ["holidays" as never],
+          reason: "annual leave",
+          recordedBy: H2,
+        }),
+      );
+      expect((unknown as RepAbsenceError).code).toBe("kind");
+      // The row refuses it too, whatever the caller sends.
+      const raw = await refuses(tx, () =>
+        tx.query(
+          `INSERT INTO crm.rep_absence (tenant_id, rep_profile_id, starts_on, ends_on, reason, recorded_by,
+                                        delegate_four_eyes_rep_profile_id, no_delegate_kinds)
+           VALUES ($1, $2, $3, $3, 'annual leave', $2, $4, ARRAY['four_eyes'])`,
+          [TENANT, H2, day(10), PROP],
+        ),
+      );
+      expect((raw as RepAbsenceError).code).toBe("kind");
+    });
+  });
+
+  it("tells a holder again when they are later named as delegate, once per absent holder (0280)", async () => {
+    await inTenant(async (tx) => {
+      const id = await propose(tx);
+      await notifyPendingApprovals(tx, TENANT);
+      const told = async (): Promise<{ recipient_rep_profile_id: string; dedup_key: string; body: string }[]> =>
+        (
+          await tx.query(
+            `SELECT recipient_rep_profile_id, dedup_key, body FROM crm.notification
+              WHERE kind = 'config_change_awaiting_approval' ORDER BY created_at, id`,
+          )
+        ).rows;
+      expect((await told()).map((r) => r.recipient_rep_profile_id).sort()).toEqual([H1, H2].sort());
+
+      await recordAbsence(tx, TENANT, {
+        repProfileId: H1,
+        startsOn: day(0),
+        endsOn: day(2),
+        fourEyesDelegateRepProfileId: H2,
+        reason: "annual leave",
+        recordedBy: H1,
+      });
+      await notifyPendingApprovals(tx, TENANT);
+      const after = await told();
+      const forH2 = after.filter((r) => r.recipient_rep_profile_id === H2);
+      expect(forH2.map((r) => r.dedup_key).sort()).toEqual([`config_proposal:${id}:awaiting`, `config_proposal:${id}:awaiting:for:${H1}`]);
+      expect(forH2.find((r) => r.dedup_key.endsWith(`:for:${H1}`))!.body).toMatch(/Hana One is away and named you/);
+      // Once: another sweep tells nobody.
+      expect((await notifyPendingApprovals(tx, TENANT)).notified).toBe(0);
+    });
+  });
+
+  it("reads a part-day absence in the absent person's own time zone, else the company's (0280)", async () => {
+    await inTenant(async (tx) => {
+      await withAttribution(tx, { repProfileId: PROP, reason: "setting the company's time zone" }, (a) =>
+        setCompanyTimeZone(a, TENANT, "Asia/Riyadh"),
+      );
+      expect(await personCalendar(tx, H1)).toMatchObject({ time_zone: "Asia/Riyadh", own: false });
+      const set = await setPersonTimeZone(tx, TENANT, H1, "Asia/Dubai", H1);
+      expect(set).toMatchObject({ time_zone: "Asia/Dubai", own: true, company_time_zone: "Asia/Riyadh" });
+
+      const dubai = await recordAbsence(tx, TENANT, {
+        repProfileId: H1,
+        startsAt: "2027-01-10T09:00",
+        endsAt: "2027-01-10T13:00",
+        reason: "the dentist",
+        recordedBy: H1,
+      });
+      // Dubai is UTC+4, Riyadh UTC+3.
+      expect(dubai.absence).toMatchObject({ starts_at: "2027-01-10T05:00:00Z", ends_at: "2027-01-10T09:00:00Z", time_zone: "Asia/Dubai" });
+      const riyadh = await recordAbsence(tx, TENANT, {
+        repProfileId: H2,
+        startsAt: "2027-01-10T09:00",
+        endsAt: "2027-01-10T13:00",
+        reason: "the dentist",
+        recordedBy: H2,
+      });
+      expect(riyadh.absence).toMatchObject({ starts_at: "2027-01-10T06:00:00Z", time_zone: "Asia/Riyadh" });
+      const { rows } = await tx.query<{ until: string | null }>(
+        `SELECT crm.absence_until($1, '2027-01-10T07:00:00Z') AS until`,
+        [H1],
+      );
+      expect(rows[0]!.until).toBe("2027-01-10 13:00 (Asia/Dubai)");
+
+      // Somebody who may not record H1's absences may not set their zone either; a made-up zone is refused.
+      expect(((await refuses(tx, () => setPersonTimeZone(tx, TENANT, H1, "Europe/London", X))) as RepAbsenceError).code).toBe(
+        "not_allowed",
+      );
+      expect(((await refuses(tx, () => setPersonTimeZone(tx, TENANT, H1, "Mars/Olympus", H1))) as RepAbsenceError).code).toBe(
+        "time_zone",
+      );
+      // An administrator may; clearing goes back to the company's, and keeps the absence's zone.
+      await setPersonTimeZone(tx, TENANT, H1, "Europe/London", H2);
+      expect(await setPersonTimeZone(tx, TENANT, H1, null, H1)).toMatchObject({ time_zone: "Asia/Riyadh", own: false });
+      const kept = await tx.query<{ time_zone: string }>("SELECT time_zone FROM crm.rep_absence WHERE id = $1", [dubai.absence.id]);
+      expect(kept.rows[0]!.time_zone).toBe("Asia/Dubai");
     });
   });
 });

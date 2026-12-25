@@ -37,6 +37,7 @@ import {
   markAllRead,
   markRead,
   notifyPendingApprovals,
+  notifyPendingExpenseApprovals,
   clearRepNotifyAddress,
   notifyAddressCoverage,
   repNotifyAddress,
@@ -110,6 +111,7 @@ import {
   createClaim,
   HCP_NAME_MAX,
   hcpSpendReport,
+  listDecisionQueue,
   listTeamClaims,
   mappingSuggestions,
   withdrawClaim,
@@ -677,6 +679,49 @@ async function requireExpenseApprover(
     throw forbidden(`a claim may not be ${verb} by the rep who filed it`);
   }
   await requireClaimOnMyTeam(tx, p, claimId, claim.rep_profile_id);
+}
+
+/**
+ * Who may decide a submitted claim now (0280): the claimant's supervisors who are not away,
+ * the delegate an away supervisor named for expense claims, or — when every supervisor is
+ * away and nobody stands in — the supervisors anyway. `crm.expense_claim_deciders` is the one
+ * answer; the trigger re-asks it, so this is where the refusal can say why.
+ *
+ * Returns the supervisor a delegate decides for, or null when the caller decides as themselves.
+ * A claim that is no longer `submitted` has no deciders; the supervisor check and the store's
+ * state refusal answer that case as they always did.
+ */
+async function requireExpenseDecider(
+  tx: PoolClient,
+  p: Principal,
+  claimId: string,
+  claim: { readonly rep_profile_id: string; readonly state: string },
+  verb: string,
+): Promise<string | null> {
+  if (claim.rep_profile_id === p.repProfileId) {
+    throw forbidden(`a claim may not be ${verb} by the rep who filed it`);
+  }
+  if (claim.state !== "submitted") {
+    await requireClaimOnMyTeam(tx, p, claimId, claim.rep_profile_id);
+    return null;
+  }
+  const { rows } = await tx.query<{ rep_profile_id: string; standing: string; on_behalf_of: string | null }>(
+    `SELECT rep_profile_id, standing, on_behalf_of FROM crm.expense_claim_deciders($1, now())`,
+    [claimId],
+  );
+  const mine = rows.find((r) => r.rep_profile_id === p.repProfileId);
+  if (mine !== undefined) return mine.standing === "delegate" ? mine.on_behalf_of : null;
+  await requireClaimOnMyTeam(tx, p, claimId, claim.rep_profile_id);
+  const away = await tx.query<{ until: string | null }>(
+    `SELECT crm.absence_until($1, now()) AS until WHERE crm.rep_absent_at($1, now())`,
+    [p.repProfileId],
+  );
+  if (away.rows.length > 0) {
+    throw forbidden(
+      `you are recorded as away until ${away.rows[0]?.until ?? "later"}, and someone else can decide expense claim ${claimId} meanwhile`,
+    );
+  }
+  throw forbidden(`you are not one of the people who can decide expense claim ${claimId} now`);
 }
 
 /**
@@ -4087,7 +4132,11 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
         // Own claim only. 404 and not 403: whether another rep's claim exists is
         // information about their spending.
         if (claim.rep_profile_id !== ctx.principal.repProfileId) throw notFound(`no expense claim ${id}`);
-        return submitClaim(tx, ctx.principal.tenantId, id, now());
+        const submitted = await submitClaim(tx, ctx.principal.tenantId, id, now());
+        // Tells whoever can decide it now — a supervisor, or the delegate of an away one
+        // (0280) — in the same transaction, so a claim is never waiting unannounced.
+        await notifyPendingExpenseApprovals(tx, ctx.principal.tenantId, { onlyClaimId: id });
+        return submitted;
       });
       return { status: 200, body };
     },
@@ -4112,10 +4161,10 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
         const id = parse(UUID, ctx.params["id"]);
         const body = await inTenant(deps, ctx.principal, async (tx) => {
           const claim = await requireClaim(tx, ctx.principal.tenantId, id);
-          await requireExpenseApprover(tx, ctx.principal, id, claim, past);
+          const decidedFor = await requireExpenseDecider(tx, ctx.principal, id, claim, past);
           return past === "approved"
-            ? approveClaim(tx, ctx.principal.tenantId, id, ctx.principal.repProfileId, now())
-            : rejectClaim(tx, ctx.principal.tenantId, id, ctx.principal.repProfileId, now());
+            ? approveClaim(tx, ctx.principal.tenantId, id, ctx.principal.repProfileId, now(), decidedFor)
+            : rejectClaim(tx, ctx.principal.tenantId, id, ctx.principal.repProfileId, now(), decidedFor);
         });
         return { status: 200, body };
       },
@@ -4191,7 +4240,21 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
       const id = parse(UUID, ctx.params["id"]);
       const body = await inTenant(deps, ctx.principal, async (tx) => {
         const claim = await requireClaim(tx, ctx.principal.tenantId, id);
-        if (claim.rep_profile_id !== ctx.principal.repProfileId) {
+        const me = ctx.principal.repProfileId;
+        // 0280: the delegate of an away supervisor reads the claim they are asked to decide,
+        // and keeps reading one they decided — otherwise the queue would name a claim its own
+        // decider could not open.
+        const decidedOrDeciding =
+          claim.approved_by === me ||
+          claim.rejected_by === me ||
+          (claim.state === "submitted" &&
+            (
+              await tx.query(`SELECT 1 FROM crm.expense_claim_deciders($1, now()) WHERE rep_profile_id = $2`, [
+                id,
+                me,
+              ])
+            ).rows.length > 0);
+        if (claim.rep_profile_id !== me && !decidedOrDeciding) {
           await requireClaimOnMyTeam(tx, ctx.principal, id, claim.rep_profile_id);
         }
         const correction = await correctionOf(tx, ctx.principal.tenantId, id);
@@ -4245,6 +4308,23 @@ export function buildRouter(deps: HandlerDeps): Router<Principal> {
         listTeamClaims(tx, ctx.principal.tenantId, ctx.principal.repProfileId, {
           ...(states.length > 0 ? { states } : {}),
         }),
+      );
+      return { status: 200, body: { data } };
+    },
+  });
+
+  /**
+   * The submitted claims the caller can decide now (0280): their team's, unless they are away
+   * and someone else can, plus those of an away supervisor who named the caller as delegate for
+   * expense claims. Each says in what standing — `supervisor`, `delegate` (with whom for), or
+   * `away` when every supervisor is away and nobody stands in.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/team/expenses/queue",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const data = await inTenant(deps, ctx.principal, (tx) =>
+        listDecisionQueue(tx, ctx.principal.tenantId, ctx.principal.repProfileId),
       );
       return { status: 200, body: { data } };
     },

@@ -92,6 +92,8 @@ interface NoticeRow {
   readonly standing: "holder" | "delegate" | null;
   /** For a delegate: the absent holder they stand in for. */
   readonly on_behalf_of_name: string | null;
+  /** Their id: a delegate's notice is keyed on whom they stand in for (0280). */
+  readonly on_behalf_of: string | null;
   /** For a decider: they are away too, and are asked only because everybody who could decide is. */
   readonly away: boolean;
   /** When the absence of the person this notice is about ends, for the `all_away` sentence. */
@@ -137,7 +139,7 @@ const NOTICES_SQL = `
     SELECT p.id AS proposal_id, p.table_name, p.four_eyes_columns, p.role,
            p.proposed_by_name, p.proposed_reason, p.overdue, p.waiting_days,
            d.rep_profile_id AS recipient, 'can_decide' AS why,
-           d.standing, ob.display_name AS on_behalf_of_name, d.away, NULL::timestamptz AS back_at
+           d.standing, ob.display_name AS on_behalf_of_name, d.on_behalf_of, d.away, NULL::timestamptz AS back_at
       FROM pending p
       CROSS JOIN LATERAL crm.config_proposal_deciders(p.id, $3::timestamptz) d
       LEFT JOIN crm.rep_profile ob ON ob.id = d.on_behalf_of
@@ -148,7 +150,7 @@ const NOTICES_SQL = `
     SELECT p.id AS proposal_id, p.table_name, p.four_eyes_columns, p.role,
            p.proposed_by_name, p.proposed_reason, p.overdue, p.waiting_days,
            h.rep_profile_id AS recipient, 'all_away' AS why,
-           NULL::text AS standing, NULL::text AS on_behalf_of_name, false AS away,
+           NULL::text AS standing, NULL::text AS on_behalf_of_name, NULL::uuid AS on_behalf_of, false AS away,
            (SELECT min(crm.absence_ends_at(d.recipient, $3::timestamptz)) FROM deciders d WHERE d.proposal_id = p.id) AS back_at
       FROM pending p
       CROSS JOIN LATERAL crm.role_holders('administrator') h
@@ -160,7 +162,7 @@ const NOTICES_SQL = `
     SELECT p.id AS proposal_id, p.table_name, p.four_eyes_columns, p.role,
            p.proposed_by_name, p.proposed_reason, p.overdue, p.waiting_days,
            h.rep_profile_id AS recipient, 'can_unblock' AS why,
-           NULL::text AS standing, NULL::text AS on_behalf_of_name, false AS away, NULL::timestamptz AS back_at
+           NULL::text AS standing, NULL::text AS on_behalf_of_name, NULL::uuid AS on_behalf_of, false AS away, NULL::timestamptz AS back_at
       FROM pending p
       CROSS JOIN LATERAL crm.role_holders('administrator') h
      WHERE h.rep_profile_id <> p.proposed_by
@@ -176,7 +178,7 @@ const NOTICES_SQL = `
     SELECT p.id AS proposal_id, p.table_name, p.four_eyes_columns, p.role,
            p.proposed_by_name, p.proposed_reason, p.overdue, p.waiting_days,
            h.rep_profile_id AS recipient, 'overdue' AS why,
-           NULL::text AS standing, NULL::text AS on_behalf_of_name, false AS away, NULL::timestamptz AS back_at
+           NULL::text AS standing, NULL::text AS on_behalf_of_name, NULL::uuid AS on_behalf_of, false AS away, NULL::timestamptz AS back_at
       FROM pending p
       CROSS JOIN LATERAL (
         SELECT rep_profile_id FROM crm.role_holders(p.role)
@@ -187,22 +189,22 @@ const NOTICES_SQL = `
   )
   SELECT proposal_id::text AS proposal_id, table_name, four_eyes_columns, role,
          proposed_by_name, proposed_reason, overdue, waiting_days,
-         recipient::text AS recipient, why, standing, on_behalf_of_name, away, back_at::text AS back_at
+         recipient::text AS recipient, why, standing, on_behalf_of_name, on_behalf_of::text AS on_behalf_of, away, back_at::text AS back_at
     FROM deciders
    UNION ALL
   SELECT proposal_id::text AS proposal_id, table_name, four_eyes_columns, role,
          proposed_by_name, proposed_reason, overdue, waiting_days,
-         recipient::text AS recipient, why, standing, on_behalf_of_name, away, back_at::text AS back_at
+         recipient::text AS recipient, why, standing, on_behalf_of_name, on_behalf_of::text AS on_behalf_of, away, back_at::text AS back_at
     FROM all_away
    UNION ALL
   SELECT proposal_id::text AS proposal_id, table_name, four_eyes_columns, role,
          proposed_by_name, proposed_reason, overdue, waiting_days,
-         recipient::text AS recipient, why, standing, on_behalf_of_name, away, back_at::text AS back_at
+         recipient::text AS recipient, why, standing, on_behalf_of_name, on_behalf_of::text AS on_behalf_of, away, back_at::text AS back_at
     FROM blocked
    UNION ALL
   SELECT proposal_id::text AS proposal_id, table_name, four_eyes_columns, role,
          proposed_by_name, proposed_reason, overdue, waiting_days,
-         recipient::text AS recipient, why, standing, on_behalf_of_name, away, back_at::text AS back_at
+         recipient::text AS recipient, why, standing, on_behalf_of_name, on_behalf_of::text AS on_behalf_of, away, back_at::text AS back_at
     FROM escalation
    ORDER BY proposal_id, why, recipient`;
 
@@ -357,6 +359,19 @@ function buildNotice(n: NoticeRow): Parameters<typeof raiseNotification>[2] {
     onBehalfOf: n.on_behalf_of_name,
     backAt: n.back_at,
   });
-  const dedupSuffix = why === "all_away" ? "all_away" : why === "blocked" ? "blocked" : "awaiting";
+  // TOLD AGAIN WHEN NAMED (0280, docs/ADR-0028). A holder told once that they can decide is told
+  // again when an absent holder names them as their four-eyes delegate: the notice then says
+  // something new — the proposal is pointed at them by name, in somebody's place — so its key names
+  // whom they stand in for. Once per absent holder: being named again by the same person (an absence
+  // cancelled and recorded again) is not news. A move the other way (a delegate who becomes a plain
+  // holder again, or who is away too) is not told: they already know they can decide.
+  const dedupSuffix =
+    why === "all_away"
+      ? "all_away"
+      : why === "blocked"
+        ? "blocked"
+        : why === "delegate" && n.on_behalf_of !== null
+          ? `awaiting:for:${n.on_behalf_of}`
+          : "awaiting";
   return { ...common, text, dedupKey: `config_proposal:${n.proposal_id}:${dedupSuffix}` };
 }

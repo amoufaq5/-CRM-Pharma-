@@ -111,8 +111,11 @@ export const ExpenseClaim = z
     submitted_at: z.string().nullable(),
     approved_at: z.string().nullable(),
     approved_by: z.string().nullable(),
+    /** 0280: the absent supervisor a delegate approved for, when one did. */
+    approved_for: z.string().nullable().optional(),
     rejected_at: z.string().nullable(),
     rejected_by: z.string().nullable(),
+    rejected_for: z.string().nullable().optional(),
     posted_at: z.string().nullable(),
     erp_approved_at: z.string().nullable(),
     erp_account_id: z.string().nullable().catch(null),
@@ -133,6 +136,19 @@ export const ExpenseClaim = z
 export type ExpenseClaim = z.infer<typeof ExpenseClaim>;
 
 export const ExpenseClaimList = z.object({ data: z.array(ExpenseClaim) });
+
+/**
+ * `GET /v1/team/expenses/queue` (0280, docs/ADR-0028): the submitted claims the caller can decide
+ * now, absence applied, each with the standing in which they decide it.
+ */
+export const ExpenseQueueClaim = ExpenseClaim.extend({
+  queue_standing: z.enum(["supervisor", "delegate"]),
+  queue_on_behalf_of: z.string().nullable(),
+  queue_on_behalf_of_name: z.string().nullable(),
+  queue_away: z.boolean(),
+});
+export type ExpenseQueueClaim = z.infer<typeof ExpenseQueueClaim>;
+export const ExpenseQueueList = z.object({ data: z.array(ExpenseQueueClaim) });
 
 /** One receipt in a claim's chain, newest first, superseded images included. */
 export const ExpenseReceipt = z

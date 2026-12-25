@@ -619,6 +619,9 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
       "withdrawn_by",
       "withdrawal_reason",
       "corrects_claim_id",
+      // 0280: on whose behalf an absent supervisor's delegate decided.
+      "approved_for",
+      "rejected_for",
     ];
 
     it("is the list the database itself publishes", async () => {
@@ -1056,6 +1059,8 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
         "expense_claim_check_correction",
         TRIGGER,
         WITHDRAWAL_TRIGGER,
+        // 0280: a delegate's decision names whom it was for, and that person really delegated.
+        "expense_claim_decided_for_guard",
         FREEZE_TRIGGER,
         "expense_claim_vet_account",
         "expense_claim_vet_contact",

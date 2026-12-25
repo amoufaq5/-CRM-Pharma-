@@ -1327,9 +1327,8 @@ export async function decideRequest(
       step === "manager" ? await canSupervise(tx, p.repProfileId, r.repProfileId) : await isMarketingApprover(tx, p.repProfileId);
     if (standing) {
       const { rows: away } = await tx.query<{ until: string | null }>(
-        `SELECT to_char(crm.absence_ends_at($1, now()) AT TIME ZONE crm.company_time_zone(rp.tenant_id), 'YYYY-MM-DD HH24:MI')
-                || ' (' || crm.company_time_zone(rp.tenant_id) || ')' AS until
-           FROM crm.rep_profile rp WHERE rp.id = $1`,
+        // 0280: read in the zone the absence was recorded in — the absent person's own.
+        `SELECT crm.absence_until($1, now()) AS until`,
         [p.repProfileId],
       );
       const until = away[0]?.until ?? null;

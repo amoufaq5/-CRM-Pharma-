@@ -263,6 +263,9 @@ app's tests above and were exercised through the API they call.
 
 ## Open
 
+ADR-0028 closes the first six items below and drives the absences screen in a browser; the
+marketing queue's cost, the four-eyes block in a browser and the drift computation stay open.
+
 - **"Nobody for this kind" cannot be said.** A kind left empty takes the default delegate.
 - **Expense claims are not routed by the calendar.** They have no queue or notice to route.
 - **No administrator notice when every marketing decider is away.** The scheduler line counts it

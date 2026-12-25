@@ -10,6 +10,9 @@ import {
   companyCalendar,
   getAbsence,
   mayRecordAbsenceFor,
+  personCalendar,
+  setPersonTimeZone,
+  APPROVAL_KINDS,
   recordAbsence,
   adjustmentsForCount,
   adjustmentsForRep,
@@ -57,8 +60,11 @@ const PolicyBody = z
 const STATUSES = ["pending", "approved", "rejected", "withdrawn"] as const;
 
 const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "a date is YYYY-MM-DD");
-/** A wall-clock time in the company's zone (0250): no offset, because the zone is the company's. */
-const LOCAL_TIME = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, "a time is YYYY-MM-DDTHH:MM, in the company's time zone");
+/**
+ * A wall-clock time in the absent person's zone (0250; 0280 made it the person's own zone when
+ * they keep one, else the company's): no offset, because the zone is theirs.
+ */
+const LOCAL_TIME = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, "a time is YYYY-MM-DDTHH:MM, in the absent person's time zone");
 const ABSENCE_REASON = z.string().trim().min(3).max(500);
 const AbsenceBody = z
   .object({
@@ -75,9 +81,27 @@ const AbsenceBody = z
     stockCountDelegateRepProfileId: UUID.nullable().optional(),
     marketingDelegateRepProfileId: UUID.nullable().optional(),
     fourEyesDelegateRepProfileId: UUID.nullable().optional(),
+    /** 0280. Who decides the absent person's expense claims meanwhile. */
+    expenseDelegateRepProfileId: UUID.nullable().optional(),
+    /**
+     * 0280. Kinds left with nobody standing in — not the default delegate, nobody. Distinct from
+     * an omitted per-kind delegate, which means "the default delegate takes it".
+     */
+    noDelegateFor: z.array(z.enum(APPROVAL_KINDS)).max(APPROVAL_KINDS.length).optional(),
     reason: ABSENCE_REASON,
   })
   .strict()
+  .refine(
+    (b) =>
+      !(b.noDelegateFor ?? []).some(
+        (k) =>
+          (k === "stock_count" && b.stockCountDelegateRepProfileId) ||
+          (k === "marketing" && b.marketingDelegateRepProfileId) ||
+          (k === "four_eyes" && b.fourEyesDelegateRepProfileId) ||
+          (k === "expense" && b.expenseDelegateRepProfileId),
+      ),
+    { message: "a kind is either given a delegate or left with nobody, not both", path: ["noDelegateFor"] },
+  )
   .refine(
     (b) =>
       (b.startsOn !== undefined && b.endsOn !== undefined && b.startsAt === undefined && b.endsAt === undefined) ||
@@ -86,6 +110,14 @@ const AbsenceBody = z
   );
 const CalendarBody = z.object({ timeZone: z.string().trim().min(1).max(64), reason: REASON }).strict();
 const CancelAbsenceBody = z.object({ reason: ABSENCE_REASON }).strict();
+const PersonZoneBody = z
+  .object({
+    /** Whose zone. Omitted: the caller's own. */
+    repProfileId: UUID.optional(),
+    /** An IANA zone, or null to read their absences in the company's zone again. */
+    timeZone: z.string().trim().min(1).max(64).nullable(),
+  })
+  .strict();
 
 export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteHelpers): void {
   /**
@@ -280,6 +312,8 @@ export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteH
           stockCountDelegateRepProfileId: input.stockCountDelegateRepProfileId ?? null,
           marketingDelegateRepProfileId: input.marketingDelegateRepProfileId ?? null,
           fourEyesDelegateRepProfileId: input.fourEyesDelegateRepProfileId ?? null,
+          expenseDelegateRepProfileId: input.expenseDelegateRepProfileId ?? null,
+          noDelegateFor: input.noDelegateFor ?? [],
           reason: input.reason,
           recordedBy: p.repProfileId,
         }),
@@ -310,6 +344,51 @@ export function registerCountApprovalRoutes(router: Router<Principal>, h: RouteH
         return cancelAbsence(tx, p.tenantId, id, p.repProfileId, input.reason);
       });
       return { status: 200, body: { ...result.absence, approversTold: result.told } };
+    },
+  });
+
+  // ---- a person's own time zone (0280, docs/ADR-0028) ----------------------------------------
+
+  /**
+   * The zone one person's part-day absences are read in — the caller's own, or with `?rep=`
+   * somebody whose absences they may record. Their own zone when they keep one, else the company's.
+   */
+  router.add({
+    method: "GET",
+    pattern: "/v1/absences/time-zone",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const p = ctx.principal;
+      const rep = ctx.query.get("rep");
+      const body = await h.inTenant(p, async (tx) => {
+        const repProfileId = rep === null ? p.repProfileId : h.parse(UUID, rep);
+        if (repProfileId !== p.repProfileId && !(await mayRecordAbsenceFor(tx, p.repProfileId, repProfileId))) {
+          throw notFound(`no rep ${repProfileId} whose absences you may see`);
+        }
+        return personCalendar(tx, repProfileId);
+      });
+      return { status: 200, body };
+    },
+  });
+
+  /**
+   * Sets one person's own zone, or clears it. The person, a manager over them, or an
+   * administrator — the absence rule, which the row's trigger asks again. It moves no absence
+   * already recorded: each keeps the zone it was read in.
+   */
+  router.add({
+    method: "PUT",
+    pattern: "/v1/absences/time-zone",
+    handler: async (ctx: Ctx): Promise<HandlerResult> => {
+      const p = ctx.principal;
+      const input = h.parse(PersonZoneBody, ctx.body);
+      const repProfileId = input.repProfileId ?? p.repProfileId;
+      const body = await h.inTenant(p, async (tx) => {
+        if (repProfileId !== p.repProfileId && !(await mayRecordAbsenceFor(tx, p.repProfileId, repProfileId))) {
+          throw notFound(`no rep ${repProfileId} whose absences you may see`);
+        }
+        return setPersonTimeZone(tx, p.tenantId, repProfileId, input.timeZone, p.repProfileId);
+      });
+      return { status: 200, body };
     },
   });
 

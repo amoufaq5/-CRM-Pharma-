@@ -144,6 +144,15 @@ export const PUSH_TITLES: Readonly<Record<NotificationKind, Readonly<Record<Push
     en: "A pharmacy link you recorded offline was moved",
     ar: "نُقل ربط بصيدلية سجّلته دون اتصال",
   },
+  // 0280 (docs/ADR-0028): expense claims read the absence calendar, and every marketing decider away.
+  expense_claim_awaiting_decision: {
+    en: "An expense claim is waiting for your decision",
+    ar: "مطالبة مصروفات بانتظار قرارك",
+  },
+  marketing_deciders_all_away: {
+    en: "Everybody who can decide a marketing request is away",
+    ar: "كل من يستطيع تقرير طلب تسويقي غائب",
+  },
 };
 
 const GENERIC: Readonly<Record<PushLocale, string>> = {

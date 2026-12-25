@@ -59,6 +59,19 @@ export class FourEyesViolationError extends Error {
  * be approved by the rep who submitted it" sends the reader looking for an approval that
  * was never attempted.
  */
+/**
+ * A delegate's decision the database refused (0280, docs/ADR-0028): the person it was taken for is
+ * not away with the decider named as their expense delegate, or could not have decided the claim
+ * themself. The route asks `crm.expense_claim_deciders` first, so this is reached on a race (an
+ * absence cancelled between the read and the write) or by a writer that is not the route.
+ */
+export class ExpenseDelegateError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ExpenseDelegateError";
+  }
+}
+
 export class RejectionFourEyesViolationError extends Error {
   constructor(message: string) {
     super(
@@ -436,6 +449,10 @@ export function translateExpenseClaimError(err: unknown): Error {
     message.includes("expense_claim_approved_fields")
   ) {
     return new ApprovalFieldsError(message);
+  }
+  // 0280. A delegate's decision, held by its trigger.
+  for (const prefix of ["expense-claim-delegate-standing:", "expense-claim-delegate:", "expense-claim-born-decided:"]) {
+    if (message.includes(prefix)) return new ExpenseDelegateError(message.slice(message.indexOf(prefix)));
   }
   // 0079. Who the spend was for. The territory trigger's prefix first, then the three CHECKs.
   if (message.includes("expense-claim-account:")) {
