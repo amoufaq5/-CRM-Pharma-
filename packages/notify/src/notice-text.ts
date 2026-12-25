@@ -38,6 +38,11 @@ export interface NoticeCopy {
 export interface NoticeText {
   readonly kind: NotificationKind;
   readonly copies: Readonly<Record<NoticeLocale, NoticeCopy>>;
+  /**
+   * The facts the copies were rendered from, stored with the notice (`crm.notification.text_params`,
+   * docs/ADR-0029) so the inbox can render it again in the language its reader reads today.
+   */
+  readonly params: Readonly<Record<string, unknown>>;
 }
 
 // ---- shared vocabulary ------------------------------------------------------------------------
@@ -1267,5 +1272,66 @@ export function noticeText<K extends NotificationKind>(kind: K, params: NoticePa
   const render: Render<NoticeParams[K]> = NOTICE_TEXT[kind];
   const copies = {} as Record<NoticeLocale, NoticeCopy>;
   for (const locale of NOTICE_LOCALES) copies[locale] = render[locale](params);
-  return { kind, copies };
+  // Kept as JSON will keep them: what is stored is what a later render reads back.
+  return { kind, copies, params: JSON.parse(JSON.stringify(params)) as Record<string, unknown> };
+}
+
+/**
+ * Renders a stored notice's facts in one language, or null when that cannot be trusted: a kind this
+ * binary has no text for, facts that are not an object, a renderer that throws on them, or words
+ * that show a fact was missing (`undefined`, `[object Object]`, `NaN`).
+ */
+export function renderStoredNotice(kind: string, params: unknown, locale: NoticeLocale): NoticeCopy | null {
+  if (params === null || typeof params !== "object" || Array.isArray(params)) return null;
+  const render = (NOTICE_TEXT as Readonly<Record<string, Render<unknown> | undefined>>)[kind];
+  if (render === undefined) return null;
+  let copy: NoticeCopy;
+  try {
+    copy = render[locale](params);
+  } catch {
+    return null;
+  }
+  if (typeof copy.subject !== "string" || typeof copy.body !== "string") return null;
+  if (/\bundefined\b|\[object Object\]|\bNaN\b/.test(copy.subject + copy.body)) return null;
+  return copy;
+}
+
+/** A stored notice, as the inbox reads it. */
+export interface StoredNotice {
+  readonly kind: string;
+  readonly subject: string;
+  readonly body: string;
+  /** The language the stored subject and body are written in. */
+  readonly locale: string;
+  readonly text_params: unknown;
+}
+
+/** How the inbox shows a notice: its words, their language, and whether they were rendered now. */
+export interface ShownNotice extends NoticeCopy {
+  readonly locale: NoticeLocale;
+  /**
+   * `stored`: the words as they were written. `rendered`: written again now, in the reader's
+   * language, from the facts the notice keeps.
+   */
+  readonly text: "stored" | "rendered";
+}
+
+/**
+ * The notice in its reader's language (docs/ADR-0029).
+ *
+ * The stored subject and body are the record. A notice is rendered in another language only when
+ * its facts, rendered in the language it was stored in, reproduce the stored words EXACTLY: then the
+ * facts are the ones the words were written from, and the translation says what the original said.
+ * Otherwise — no facts kept, facts recovered from an old payload that do not match (a rep renamed
+ * since), or a wording changed in a later release — the notice is shown as it was written.
+ */
+export function showNotice(n: StoredNotice, readerLocale: NoticeLocale): ShownNotice {
+  const storedLocale: NoticeLocale = isNoticeLocale(n.locale) ? n.locale : "en";
+  const asWritten: ShownNotice = { subject: n.subject, body: n.body, locale: storedLocale, text: "stored" };
+  if (readerLocale === storedLocale || n.text_params === null || n.text_params === undefined) return asWritten;
+  const again = renderStoredNotice(n.kind, n.text_params, storedLocale);
+  if (again === null || again.subject !== n.subject || again.body !== n.body) return asWritten;
+  const shown = renderStoredNotice(n.kind, n.text_params, readerLocale);
+  if (shown === null) return asWritten;
+  return { subject: shown.subject, body: shown.body, locale: readerLocale, text: "rendered" };
 }

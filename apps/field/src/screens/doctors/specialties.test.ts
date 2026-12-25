@@ -225,4 +225,42 @@ describe("filing doctors from a file (docs/ADR-0026)", () => {
     expect(ar).toContain("ct_nobody");
     expect(ar).not.toBe(html);
   });
+
+  it("says an import changed nothing, and can hide such imports from the history (docs/ADR-0029)", async () => {
+    const nothing = {
+      importId: "imp-2",
+      sha256: "c".repeat(64),
+      dryRun: false,
+      rows: 2,
+      filed: 0,
+      changed: 0,
+      unchanged: 1,
+      refused: 1,
+      changedNothing: true,
+      lines: [
+        { line: 2, erpContactId: "ct_hana", specialtyCode: "CARDIO", outcome: "unchanged" as const, previousCode: null, refusal: null },
+        { line: 3, erpContactId: "ct_nobody", specialtyCode: "CARDIO", outcome: "refused" as const, previousCode: null, refusal: "no doctor ct_nobody" },
+      ],
+    };
+    expect(importAnswerHtml(nothing)).toContain("Imported, and nothing changed");
+    expect(importAnswerHtml({ ...nothing, dryRun: true, importId: null })).toContain("this file would change nothing");
+    setLocale("ar");
+    expect(importAnswerHtml(nothing)).toContain("لم يتغيّر شيء");
+    setLocale("en");
+
+    state.roles = ["compliance"];
+    const rerun = { ...IMPORTS.data[0]!, id: "imp-2", importedAt: "2026-12-23T10:00:00Z", reason: "the same list again", filed: 0, changed: 0, unchanged: 2, changedNothing: true };
+    transport({
+      "/v1/specialties": { kind: "ok", status: 200, body: { data: [CARDIO, DERM] } },
+      "/v1/admin/specialties/imports": { kind: "ok", status: 200, body: { ...IMPORTS, data: [rerun, IMPORTS.data[0]] } },
+    });
+    await loadSpecialties();
+    const html = renderSpecialties();
+    expect(html).toContain("changed nothing (2 already as the file said, 1 refused)");
+    expect(html).toContain("the same list again");
+    expect(html).toContain('id="specialty-import-history-toggle"');
+    expect(html).toContain("Hide imports that changed nothing");
+    setLocale("ar");
+    expect(renderSpecialties()).toContain("لم يغيّر شيئًا");
+  });
 });

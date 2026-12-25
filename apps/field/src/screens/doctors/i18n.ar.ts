@@ -128,4 +128,13 @@ export const ar: TranslationOf<typeof en> = {
   specialtyImportRecord: "{when}، بواسطة {by}: سُجّل {filed}، وغُيّر {changed}، ورُفض {refused}",
   specialtyImportNoFile: "اختر ملفًا أولًا.",
   specialtyImportDone: "تم الاستيراد.",
+  specialtyImportWouldNothing:
+    "فُحص الملف دون حفظ شيء: لن يغيّر هذا الملف شيئًا. من أصل {rows} سطرًا، {unchanged} مطابق للملف من قبل ويُرفض {refused}.",
+  specialtyImportDidNothing:
+    "تم الاستيراد ولم يتغيّر شيء: من أصل {rows} سطرًا، {unchanged} كان مطابقًا للملف ورُفض {refused}. سُجّل الاستيراد على أنه لم يغيّر شيئًا.",
+  specialtyImportDoneNothing: "سُجّل. لم يغيّر الاستيراد شيئًا.",
+  specialtyImportRecordNothing: "{when}، بواسطة {by}: لم يغيّر شيئًا ({unchanged} مطابق للملف، ورُفض {refused})",
+  specialtyImportHideNoChange: "أخفِ عمليات الاستيراد التي لم تغيّر شيئًا",
+  specialtyImportShowAll: "اعرض كل عمليات الاستيراد",
+  specialtyImportHidden: "أُخفيت {count} عملية استيراد لم تغيّر شيئًا.",
 };

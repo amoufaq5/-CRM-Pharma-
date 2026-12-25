@@ -211,10 +211,11 @@ and, since no owner was recorded before, clears them once.
   as such, as before.
 - ~~**Notice bodies are English.** The `place_link_redirected` push title is in both languages; the
   notification body, like every other body the server writes, is English.~~ Closed by ADR-0027 §1.
-- **An import is recorded even when it changes nothing.** A rerun of the same file is a recorded
+- ~~**An import is recorded even when it changes nothing.** A rerun of the same file is a recorded
   import with every line unchanged. That records who ran it; it is not deduplicated by the file's
-  digest.
-- **The caches are kept per owner, not per session.** The same rep signing in again after a session
-  expired keeps their own caches; that is intended, since they are that rep's.
+  digest.~~ It is still recorded, and now says it changed nothing: closed by ADR-0029 §1.
+- ~~**The caches are kept per owner, not per session.** The same rep signing in again after a session
+  expired keeps their own caches; that is intended, since they are that rep's.~~ Kept per owner by
+  decision: ADR-0029 §5.
 - **The breakdown is on demand, not printed.** The report and the cost card show the triangulated part
   in the screen and the API; nothing exports them to a file other than the disclosure.

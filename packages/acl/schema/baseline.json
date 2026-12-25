@@ -901,6 +901,148 @@
         },
         {
           "input": "text",
+          "label": "Statement Reference",
+          "name": "statement_reference",
+          "required": true,
+          "unique": true
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "camt053": "Camt053",
+            "manual": "Manual",
+            "mt940": "Mt940",
+            "open_banking": "Open Banking"
+          },
+          "enumValues": [
+            "camt053",
+            "mt940",
+            "manual",
+            "open_banking"
+          ],
+          "input": "select",
+          "label": "File Format",
+          "name": "file_format",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Opening Date",
+          "name": "opening_date",
+          "required": false
+        },
+        {
+          "decimal": {
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Opening Balance",
+          "name": "opening_balance",
+          "required": false
+        },
+        {
+          "input": "date",
+          "label": "Closing Date",
+          "name": "closing_date",
+          "required": true
+        },
+        {
+          "decimal": {
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Closing Balance",
+          "name": "closing_balance",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "text",
+          "label": "Currency",
+          "name": "currency",
+          "required": true
+        },
+        {
+          "input": "boolean",
+          "label": "Lines Add Up",
+          "name": "lines_add_up",
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "bank_account_id"
+      ],
+      "label": "Bank Statement Balances",
+      "listColumns": [
+        "bank_account_id",
+        "statement_reference",
+        "opening_date",
+        "closing_date"
+      ],
+      "module": "Finance",
+      "moduleLabel": "Finance",
+      "name": "BankStatementBalance",
+      "operationIds": {
+        "create": "bankStatementBalance.create",
+        "delete": "bankStatementBalance.delete",
+        "list": "bankStatementBalance.list",
+        "read": "bankStatementBalance.read",
+        "update": "bankStatementBalance.update"
+      },
+      "searchableFields": [
+        "statement_reference",
+        "currency"
+      ],
+      "singular": "Bank Statement Balance",
+      "slug": "bank-statement-balances",
+      "sortableFields": [],
+      "stateField": null,
+      "transitions": []
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
+          "ap_clerk",
+          "erp_accountant"
+        ],
+        "delete": [
+          "erp_admin"
+        ],
+        "list": [
+          "erp_admin",
+          "erp_viewer",
+          "controller",
+          "erp_accountant",
+          "ap_clerk"
+        ],
+        "read": [
+          "erp_admin",
+          "erp_viewer",
+          "controller",
+          "erp_accountant",
+          "ap_clerk"
+        ],
+        "update": [
+          "erp_admin"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "reference",
+          "label": "Bank Account Id",
+          "name": "bank_account_id",
+          "referenceTarget": "BankAccount",
+          "required": true
+        },
+        {
+          "input": "text",
           "label": "External Id",
           "name": "external_id",
           "required": true,
@@ -2309,6 +2451,120 @@
       "access": {
         "create": [
           "erp_admin",
+          "payroll_officer"
+        ],
+        "delete": [
+          "erp_admin",
+          "payroll_officer"
+        ],
+        "list": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "read": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "update": [
+          "erp_admin",
+          "payroll_officer"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "reference",
+          "label": "Profile Id",
+          "name": "profile_id",
+          "referenceTarget": "PayrollProfile",
+          "required": true
+        },
+        {
+          "input": "reference",
+          "label": "Component Id",
+          "name": "component_id",
+          "referenceTarget": "PayComponent",
+          "required": true
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Amount",
+          "name": "amount",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "text",
+          "label": "Currency",
+          "name": "currency",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Effective From",
+          "name": "effective_from",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Effective To",
+          "name": "effective_to",
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "profile_id",
+        "component_id",
+        "currency",
+        "effective_from",
+        "effective_to"
+      ],
+      "label": "Employee Pay Components",
+      "listColumns": [
+        "profile_id",
+        "component_id",
+        "currency",
+        "effective_from",
+        "effective_to"
+      ],
+      "module": "payroll",
+      "moduleLabel": "Payroll",
+      "name": "EmployeePayComponent",
+      "operationIds": {
+        "create": "employeePayComponent.create",
+        "delete": "employeePayComponent.delete",
+        "list": "employeePayComponent.list",
+        "read": "employeePayComponent.read",
+        "update": "employeePayComponent.update"
+      },
+      "searchableFields": [
+        "currency"
+      ],
+      "singular": "Employee Pay Component",
+      "slug": "employee-pay-components",
+      "sortableFields": [
+        "profile_id",
+        "component_id",
+        "currency",
+        "effective_from",
+        "effective_to"
+      ],
+      "stateField": null,
+      "transitions": []
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
           "hr_manager"
         ],
         "delete": [
@@ -2522,6 +2778,273 @@
       ],
       "stateField": null,
       "transitions": []
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
+          "payroll_officer"
+        ],
+        "delete": [
+          "erp_admin",
+          "payroll_officer"
+        ],
+        "list": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "read": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "update": [
+          "erp_admin",
+          "payroll_officer"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "reference",
+          "label": "Profile Id",
+          "name": "profile_id",
+          "referenceTarget": "PayrollProfile",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Termination Date",
+          "name": "termination_date",
+          "required": true
+        },
+        {
+          "enumLabels": {
+            "death_or_disability": "Death Or Disability",
+            "dismissal_for_cause": "Dismissal For Cause",
+            "end_of_fixed_term": "End Of Fixed Term",
+            "resignation": "Resignation",
+            "retirement": "Retirement",
+            "termination_by_employer": "Termination By Employer"
+          },
+          "enumValues": [
+            "resignation",
+            "termination_by_employer",
+            "end_of_fixed_term",
+            "retirement",
+            "death_or_disability",
+            "dismissal_for_cause"
+          ],
+          "input": "select",
+          "label": "Reason",
+          "name": "reason",
+          "required": true
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Last Basic Monthly",
+          "name": "last_basic_monthly",
+          "required": true
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Last Monthly Wage",
+          "name": "last_monthly_wage",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "number",
+          "label": "Unpaid Leave Days",
+          "name": "unpaid_leave_days",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "text",
+          "label": "Currency",
+          "name": "currency",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "approved": "Approved",
+            "calculated": "Calculated",
+            "draft": "Draft"
+          },
+          "enumValues": [
+            "draft",
+            "calculated",
+            "approved"
+          ],
+          "input": "select",
+          "label": "Status",
+          "name": "status",
+          "readOnly": true,
+          "required": true
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Amount",
+          "name": "amount",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "input": "textarea",
+          "label": "Basis",
+          "name": "basis",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Rule Set Id",
+          "name": "rule_set_id",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "boolean",
+          "label": "Rule Set Verified",
+          "name": "rule_set_verified",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Calculated By",
+          "name": "calculated_by",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Calculated At",
+          "name": "calculated_at",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Approved By",
+          "name": "approved_by",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Approved At",
+          "name": "approved_at",
+          "readOnly": true,
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "profile_id",
+        "termination_date",
+        "reason",
+        "status",
+        "rule_set_id"
+      ],
+      "label": "End-of-service settlements",
+      "listColumns": [
+        "profile_id",
+        "termination_date",
+        "reason",
+        "status",
+        "rule_set_id"
+      ],
+      "module": "payroll",
+      "moduleLabel": "Payroll",
+      "name": "GratuitySettlement",
+      "operationIds": {
+        "create": "gratuitySettlement.create",
+        "delete": "gratuitySettlement.delete",
+        "list": "gratuitySettlement.list",
+        "read": "gratuitySettlement.read",
+        "update": "gratuitySettlement.update"
+      },
+      "searchableFields": [
+        "rule_set_id"
+      ],
+      "singular": "End-of-service settlement",
+      "slug": "gratuity-settlements",
+      "sortableFields": [
+        "profile_id",
+        "termination_date",
+        "reason",
+        "status",
+        "rule_set_id"
+      ],
+      "stateField": "status",
+      "transitions": [
+        {
+          "from": [
+            "draft",
+            "calculated"
+          ],
+          "label": "Calculate",
+          "name": "calculate",
+          "operationId": "gratuitySettlement.calculate",
+          "roles": [
+            "erp_admin",
+            "payroll_officer"
+          ],
+          "stateField": "status",
+          "to": "calculated"
+        },
+        {
+          "from": [
+            "calculated"
+          ],
+          "label": "Approve",
+          "name": "approve",
+          "operationId": "gratuitySettlement.approve",
+          "roles": [
+            "erp_admin",
+            "payroll_officer"
+          ],
+          "stateField": "status",
+          "to": "approved"
+        },
+        {
+          "from": [
+            "calculated"
+          ],
+          "label": "Reopen",
+          "name": "reopen",
+          "operationId": "gratuitySettlement.reopen",
+          "roles": [
+            "erp_admin",
+            "payroll_officer"
+          ],
+          "stateField": "status",
+          "to": "draft"
+        }
+      ]
     },
     {
       "access": {
@@ -3703,6 +4226,140 @@
         "interview_mode",
         "interview_status"
       ],
+      "stateField": null,
+      "transitions": []
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin"
+        ],
+        "delete": [
+          "erp_admin"
+        ],
+        "list": [
+          "erp_admin",
+          "controller",
+          "inventory_manager"
+        ],
+        "read": [
+          "erp_admin",
+          "controller",
+          "inventory_manager"
+        ],
+        "update": [
+          "erp_admin"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "reference",
+          "label": "Item Id",
+          "name": "item_id",
+          "referenceTarget": "Item",
+          "required": true
+        },
+        {
+          "input": "reference",
+          "label": "Warehouse Id",
+          "name": "warehouse_id",
+          "referenceTarget": "Warehouse",
+          "required": true,
+          "unique": true
+        },
+        {
+          "decimal": {
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Opening Quantity",
+          "name": "opening_quantity",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "precision": 14,
+            "scale": 4
+          },
+          "input": "number",
+          "label": "Standard Cost",
+          "name": "standard_cost",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "precision": 14,
+            "scale": 4
+          },
+          "input": "number",
+          "label": "Pre Revaluation Standard Cost",
+          "name": "pre_revaluation_standard_cost",
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 17,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Opening Value",
+          "name": "opening_value",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "input": "text",
+          "label": "Currency",
+          "name": "currency",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Journal Entry Id",
+          "name": "journal_entry_id",
+          "readOnly": true,
+          "referenceTarget": "JournalEntry",
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "item_id",
+        "warehouse_id",
+        "journal_entry_id"
+      ],
+      "label": "Inventory Opening Balances",
+      "listColumns": [
+        "item_id",
+        "warehouse_id",
+        "journal_entry_id"
+      ],
+      "module": "Supply Chain & Inventory",
+      "moduleLabel": "Supply Chain & Inventory",
+      "name": "InventoryOpeningBalance",
+      "operationIds": {
+        "create": "inventoryOpeningBalance.create",
+        "delete": "inventoryOpeningBalance.delete",
+        "list": "inventoryOpeningBalance.list",
+        "read": "inventoryOpeningBalance.read",
+        "update": "inventoryOpeningBalance.update"
+      },
+      "searchableFields": [
+        "currency"
+      ],
+      "singular": "Inventory Opening Balance",
+      "slug": "inventory-opening-balances",
+      "sortableFields": [],
       "stateField": null,
       "transitions": []
     },
@@ -6642,6 +7299,164 @@
       "access": {
         "create": [
           "erp_admin",
+          "payroll_officer"
+        ],
+        "delete": [
+          "erp_admin",
+          "payroll_officer"
+        ],
+        "list": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "read": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "update": [
+          "erp_admin",
+          "payroll_officer"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "text",
+          "label": "Code",
+          "name": "code",
+          "required": true,
+          "unique": true
+        },
+        {
+          "input": "text",
+          "label": "Label",
+          "name": "label",
+          "required": true
+        },
+        {
+          "enumLabels": {
+            "deduction": "Deduction",
+            "earning": "Earning"
+          },
+          "enumValues": [
+            "earning",
+            "deduction"
+          ],
+          "input": "select",
+          "label": "Kind",
+          "name": "kind",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Taxable",
+          "name": "taxable",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Insurable",
+          "name": "insurable",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Pensionable",
+          "name": "pensionable",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Basic",
+          "name": "basic",
+          "required": true
+        },
+        {
+          "enumLabels": {
+            "AE": "United Arab Emirates",
+            "EG": "Egypt",
+            "GB": "United Kingdom",
+            "SA": "Saudi Arabia"
+          },
+          "enumValues": [
+            "GB",
+            "EG",
+            "SA",
+            "AE"
+          ],
+          "input": "select",
+          "label": "Payroll country",
+          "name": "jurisdiction",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "inactive": "Inactive"
+          },
+          "enumValues": [
+            "active",
+            "inactive"
+          ],
+          "input": "select",
+          "label": "Status",
+          "name": "status",
+          "required": true
+        }
+      ],
+      "filterableFields": [
+        "code",
+        "label",
+        "kind",
+        "jurisdiction",
+        "status"
+      ],
+      "label": "Pay Components",
+      "listColumns": [
+        "code",
+        "label",
+        "kind",
+        "jurisdiction",
+        "status"
+      ],
+      "module": "payroll",
+      "moduleLabel": "Payroll",
+      "name": "PayComponent",
+      "operationIds": {
+        "create": "payComponent.create",
+        "delete": "payComponent.delete",
+        "list": "payComponent.list",
+        "read": "payComponent.read",
+        "update": "payComponent.update"
+      },
+      "searchableFields": [
+        "code",
+        "label"
+      ],
+      "singular": "Pay Component",
+      "slug": "pay-components",
+      "sortableFields": [
+        "code",
+        "label",
+        "kind",
+        "jurisdiction",
+        "status"
+      ],
+      "stateField": null,
+      "transitions": []
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
           "ap_clerk",
           "erp_accountant"
         ],
@@ -7022,6 +7837,1003 @@
           "to": "refunded"
         }
       ]
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
+          "payroll_officer"
+        ],
+        "delete": [
+          "erp_admin"
+        ],
+        "list": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "read": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "update": [
+          "erp_admin",
+          "payroll_officer"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "reference",
+          "label": "Employee Id",
+          "name": "employee_id",
+          "referenceTarget": "Employee",
+          "required": true,
+          "unique": true
+        },
+        {
+          "enumLabels": {
+            "AE": "United Arab Emirates",
+            "EG": "Egypt",
+            "GB": "United Kingdom",
+            "SA": "Saudi Arabia"
+          },
+          "enumValues": [
+            "GB",
+            "EG",
+            "SA",
+            "AE"
+          ],
+          "input": "select",
+          "label": "Payroll country",
+          "name": "jurisdiction",
+          "required": true
+        },
+        {
+          "classification": "pii",
+          "input": "text",
+          "label": "Nationality",
+          "name": "nationality",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "fortnightly": "Fortnightly",
+            "four_weekly": "Four Weekly",
+            "monthly": "Monthly",
+            "weekly": "Weekly"
+          },
+          "enumValues": [
+            "monthly",
+            "weekly",
+            "fortnightly",
+            "four_weekly"
+          ],
+          "input": "select",
+          "label": "Pay Frequency",
+          "name": "pay_frequency",
+          "required": true
+        },
+        {
+          "classification": "pii",
+          "input": "date",
+          "label": "Birth Date",
+          "name": "birth_date",
+          "required": false
+        },
+        {
+          "input": "date",
+          "label": "Hire Date",
+          "name": "hire_date",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Termination Date",
+          "name": "termination_date",
+          "required": false
+        },
+        {
+          "classification": "pii",
+          "input": "text",
+          "label": "Jurisdiction Facts",
+          "name": "jurisdiction_facts",
+          "required": true
+        },
+        {
+          "classification": "pii",
+          "input": "text",
+          "label": "Bank Facts",
+          "name": "bank_facts",
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "input": "text",
+          "label": "Opening Year To Date",
+          "name": "opening_year_to_date",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "User Id",
+          "name": "user_id",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "active": "Active",
+            "inactive": "Inactive"
+          },
+          "enumValues": [
+            "active",
+            "inactive"
+          ],
+          "input": "select",
+          "label": "Status",
+          "name": "status",
+          "required": true
+        }
+      ],
+      "filterableFields": [
+        "employee_id",
+        "jurisdiction",
+        "pay_frequency",
+        "hire_date",
+        "user_id",
+        "status"
+      ],
+      "label": "Payroll Profiles",
+      "listColumns": [
+        "employee_id",
+        "jurisdiction",
+        "pay_frequency",
+        "hire_date",
+        "user_id",
+        "status"
+      ],
+      "module": "payroll",
+      "moduleLabel": "Payroll",
+      "name": "PayrollProfile",
+      "operationIds": {
+        "create": "payrollProfile.create",
+        "delete": "payrollProfile.delete",
+        "list": "payrollProfile.list",
+        "read": "payrollProfile.read",
+        "update": "payrollProfile.update"
+      },
+      "searchableFields": [
+        "user_id"
+      ],
+      "singular": "Payroll Profile",
+      "slug": "payroll-profiles",
+      "sortableFields": [
+        "employee_id",
+        "jurisdiction",
+        "pay_frequency",
+        "hire_date",
+        "user_id",
+        "status"
+      ],
+      "stateField": null,
+      "transitions": []
+    },
+    {
+      "access": {
+        "create": [
+          "erp_admin",
+          "payroll_officer"
+        ],
+        "delete": [
+          "erp_admin",
+          "payroll_officer"
+        ],
+        "list": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "read": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "update": [
+          "erp_admin",
+          "payroll_officer"
+        ]
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "defaulted": true,
+          "input": "text",
+          "label": "Run Number",
+          "name": "run_number",
+          "readOnly": true,
+          "required": true,
+          "unique": true
+        },
+        {
+          "enumLabels": {
+            "AE": "United Arab Emirates",
+            "EG": "Egypt",
+            "GB": "United Kingdom",
+            "SA": "Saudi Arabia"
+          },
+          "enumValues": [
+            "GB",
+            "EG",
+            "SA",
+            "AE"
+          ],
+          "input": "select",
+          "label": "Payroll country",
+          "name": "jurisdiction",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "fortnightly": "Fortnightly",
+            "four_weekly": "Four Weekly",
+            "monthly": "Monthly",
+            "weekly": "Weekly"
+          },
+          "enumValues": [
+            "monthly",
+            "weekly",
+            "fortnightly",
+            "four_weekly"
+          ],
+          "input": "select",
+          "label": "Pay Frequency",
+          "name": "pay_frequency",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Period Start",
+          "name": "period_start",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Period End",
+          "name": "period_end",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Pay Date",
+          "name": "pay_date",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "enumLabels": {
+            "approved": "Approved",
+            "calculated": "Calculated",
+            "draft": "Draft",
+            "paid": "Paid",
+            "posted": "Posted",
+            "reversed": "Reversed"
+          },
+          "enumValues": [
+            "draft",
+            "calculated",
+            "approved",
+            "posted",
+            "paid",
+            "reversed"
+          ],
+          "input": "select",
+          "label": "Status",
+          "name": "status",
+          "readOnly": true,
+          "required": true
+        },
+        {
+          "input": "text",
+          "label": "Tax Year",
+          "name": "tax_year",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "number",
+          "label": "Period Number",
+          "name": "period_number",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "input": "text",
+          "label": "Currency",
+          "name": "currency",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "number",
+          "label": "Payslip Count",
+          "name": "payslip_count",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "number",
+          "label": "Refused Count",
+          "name": "refused_count",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Gross Total",
+          "name": "gross_total",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Deductions Total",
+          "name": "deductions_total",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Net Total",
+          "name": "net_total",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Employer Cost Total",
+          "name": "employer_cost_total",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Calculated By",
+          "name": "calculated_by",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Calculated At",
+          "name": "calculated_at",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Approved By",
+          "name": "approved_by",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Approved At",
+          "name": "approved_at",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Journal Entry Id",
+          "name": "journal_entry_id",
+          "readOnly": true,
+          "referenceTarget": "JournalEntry",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Payment Entry Id",
+          "name": "payment_entry_id",
+          "readOnly": true,
+          "referenceTarget": "JournalEntry",
+          "required": false
+        },
+        {
+          "input": "reference",
+          "label": "Reversal Entry Id",
+          "name": "reversal_entry_id",
+          "readOnly": true,
+          "referenceTarget": "JournalEntry",
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Paid At",
+          "name": "paid_at",
+          "readOnly": true,
+          "required": false
+        },
+        {
+          "input": "textarea",
+          "label": "Notes",
+          "name": "notes",
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "run_number",
+        "jurisdiction",
+        "pay_frequency",
+        "period_start",
+        "period_end",
+        "pay_date",
+        "status",
+        "journal_entry_id",
+        "payment_entry_id",
+        "reversal_entry_id"
+      ],
+      "label": "Payroll Runs",
+      "listColumns": [
+        "run_number",
+        "jurisdiction",
+        "pay_frequency",
+        "period_start",
+        "period_end",
+        "pay_date",
+        "status"
+      ],
+      "module": "payroll",
+      "moduleLabel": "Payroll",
+      "name": "PayrollRun",
+      "operationIds": {
+        "create": "payrollRun.create",
+        "delete": "payrollRun.delete",
+        "list": "payrollRun.list",
+        "read": "payrollRun.read",
+        "update": "payrollRun.update"
+      },
+      "searchableFields": [
+        "run_number"
+      ],
+      "singular": "Payroll Run",
+      "slug": "payroll-runs",
+      "sortableFields": [
+        "run_number",
+        "jurisdiction",
+        "pay_frequency",
+        "period_start",
+        "period_end",
+        "pay_date",
+        "status"
+      ],
+      "stateField": "status",
+      "transitions": [
+        {
+          "from": [
+            "draft",
+            "calculated"
+          ],
+          "label": "Calculate",
+          "name": "calculate",
+          "operationId": "payrollRun.calculate",
+          "roles": [
+            "erp_admin",
+            "payroll_officer"
+          ],
+          "stateField": "status",
+          "to": "calculated"
+        },
+        {
+          "from": [
+            "calculated"
+          ],
+          "label": "Approve",
+          "name": "approve",
+          "operationId": "payrollRun.approve",
+          "roles": [
+            "erp_admin",
+            "payroll_officer"
+          ],
+          "stateField": "status",
+          "to": "approved"
+        },
+        {
+          "from": [
+            "calculated",
+            "approved"
+          ],
+          "label": "Reopen",
+          "name": "reopen",
+          "operationId": "payrollRun.reopen",
+          "roles": [
+            "erp_admin",
+            "payroll_officer"
+          ],
+          "stateField": "status",
+          "to": "draft"
+        },
+        {
+          "from": [
+            "approved"
+          ],
+          "label": "Post",
+          "name": "post",
+          "operationId": "payrollRun.post",
+          "roles": [
+            "erp_admin",
+            "payroll_officer"
+          ],
+          "stateField": "status",
+          "to": "posted"
+        },
+        {
+          "from": [
+            "posted"
+          ],
+          "label": "Pay",
+          "name": "pay",
+          "operationId": "payrollRun.pay",
+          "roles": [
+            "erp_admin",
+            "payroll_officer"
+          ],
+          "stateField": "status",
+          "to": "paid"
+        },
+        {
+          "from": [
+            "posted"
+          ],
+          "label": "Reverse",
+          "name": "reverse",
+          "operationId": "payrollRun.reverse",
+          "roles": [
+            "erp_admin",
+            "payroll_officer"
+          ],
+          "stateField": "status",
+          "to": "reversed"
+        }
+      ]
+    },
+    {
+      "access": {
+        "create": [],
+        "delete": [],
+        "list": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "read": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "update": []
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "reference",
+          "label": "Payslip Id",
+          "name": "payslip_id",
+          "referenceTarget": "Payslip",
+          "required": true
+        },
+        {
+          "input": "number",
+          "label": "Line Number",
+          "name": "line_number",
+          "required": true
+        },
+        {
+          "input": "text",
+          "label": "Code",
+          "name": "code",
+          "required": true
+        },
+        {
+          "input": "text",
+          "label": "Label",
+          "name": "label",
+          "required": true
+        },
+        {
+          "enumLabels": {
+            "deduction": "Deduction",
+            "earning": "Earning",
+            "employer_contribution": "Employer Contribution",
+            "information": "Information"
+          },
+          "enumValues": [
+            "earning",
+            "deduction",
+            "employer_contribution",
+            "information"
+          ],
+          "input": "select",
+          "label": "Kind",
+          "name": "kind",
+          "required": true
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Amount",
+          "name": "amount",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "text",
+          "label": "Currency",
+          "name": "currency",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Statutory",
+          "name": "statutory",
+          "required": true
+        },
+        {
+          "defaulted": true,
+          "input": "boolean",
+          "label": "Basic",
+          "name": "basic",
+          "required": true
+        },
+        {
+          "enumLabels": {
+            "end_of_service": "End Of Service",
+            "income_tax": "Income Tax",
+            "other_deduction": "Other Deduction",
+            "other_statutory": "Other Statutory",
+            "pension_employee": "Pension Employee",
+            "pension_employer": "Pension Employer",
+            "social_insurance_employee": "Social Insurance Employee",
+            "social_insurance_employer": "Social Insurance Employer",
+            "student_loan": "Student Loan"
+          },
+          "enumValues": [
+            "income_tax",
+            "social_insurance_employee",
+            "social_insurance_employer",
+            "pension_employee",
+            "pension_employer",
+            "student_loan",
+            "other_statutory",
+            "other_deduction",
+            "end_of_service"
+          ],
+          "input": "select",
+          "label": "Liability",
+          "name": "liability",
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "input": "textarea",
+          "label": "Basis",
+          "name": "basis",
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "payslip_id",
+        "line_number",
+        "code",
+        "label",
+        "kind",
+        "liability"
+      ],
+      "label": "Payslip Lines",
+      "listColumns": [
+        "payslip_id",
+        "line_number",
+        "code",
+        "label",
+        "kind",
+        "liability"
+      ],
+      "module": "payroll",
+      "moduleLabel": "Payroll",
+      "name": "PayslipLine",
+      "operationIds": {
+        "create": "payslipLine.create",
+        "delete": "payslipLine.delete",
+        "list": "payslipLine.list",
+        "read": "payslipLine.read",
+        "update": "payslipLine.update"
+      },
+      "searchableFields": [
+        "code",
+        "label"
+      ],
+      "singular": "Payslip Line",
+      "slug": "payslip-lines",
+      "sortableFields": [
+        "payslip_id",
+        "line_number",
+        "code",
+        "label",
+        "kind",
+        "liability"
+      ],
+      "stateField": null,
+      "transitions": []
+    },
+    {
+      "access": {
+        "create": [],
+        "delete": [],
+        "list": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "read": [
+          "erp_admin",
+          "payroll_officer",
+          "hr_manager"
+        ],
+        "update": []
+      },
+      "associations": [],
+      "boards": [],
+      "fields": [
+        {
+          "input": "reference",
+          "label": "Run Id",
+          "name": "run_id",
+          "referenceTarget": "PayrollRun",
+          "required": true
+        },
+        {
+          "input": "reference",
+          "label": "Profile Id",
+          "name": "profile_id",
+          "referenceTarget": "PayrollProfile",
+          "required": true
+        },
+        {
+          "input": "reference",
+          "label": "Employee Id",
+          "name": "employee_id",
+          "referenceTarget": "Employee",
+          "required": true
+        },
+        {
+          "enumLabels": {
+            "calculated": "Calculated",
+            "paid": "Paid",
+            "posted": "Posted",
+            "refused": "Refused",
+            "reversed": "Reversed"
+          },
+          "enumValues": [
+            "calculated",
+            "refused",
+            "posted",
+            "paid",
+            "reversed"
+          ],
+          "input": "select",
+          "label": "Status",
+          "name": "status",
+          "required": true
+        },
+        {
+          "input": "text",
+          "label": "Refusal Code",
+          "name": "refusal_code",
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "input": "textarea",
+          "label": "Refusal Detail",
+          "name": "refusal_detail",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Rule Set Id",
+          "name": "rule_set_id",
+          "required": false
+        },
+        {
+          "input": "boolean",
+          "label": "Rule Set Verified",
+          "name": "rule_set_verified",
+          "required": false
+        },
+        {
+          "defaulted": true,
+          "input": "text",
+          "label": "Currency",
+          "name": "currency",
+          "required": true
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Gross",
+          "name": "gross",
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Deductions Total",
+          "name": "deductions_total",
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Net",
+          "name": "net",
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "decimal": {
+            "money": "transaction",
+            "precision": 16,
+            "scale": 3
+          },
+          "input": "number",
+          "label": "Employer Cost",
+          "name": "employer_cost",
+          "required": false
+        },
+        {
+          "input": "text",
+          "label": "Tax Year",
+          "name": "tax_year",
+          "required": false
+        },
+        {
+          "input": "date",
+          "label": "Period Start",
+          "name": "period_start",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Period End",
+          "name": "period_end",
+          "required": true
+        },
+        {
+          "input": "date",
+          "label": "Pay Date",
+          "name": "pay_date",
+          "required": true
+        },
+        {
+          "classification": "commercial_sensitive",
+          "input": "text",
+          "label": "Year To Date",
+          "name": "year_to_date",
+          "required": false
+        },
+        {
+          "classification": "commercial_sensitive",
+          "input": "text",
+          "label": "Warnings",
+          "name": "warnings",
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Paid At",
+          "name": "paid_at",
+          "required": false
+        }
+      ],
+      "filterableFields": [
+        "run_id",
+        "employee_id",
+        "profile_id",
+        "status",
+        "refusal_code",
+        "rule_set_id",
+        "period_end"
+      ],
+      "label": "Payslips",
+      "listColumns": [
+        "run_id",
+        "employee_id",
+        "profile_id",
+        "status",
+        "refusal_code",
+        "rule_set_id",
+        "period_end"
+      ],
+      "module": "payroll",
+      "moduleLabel": "Payroll",
+      "name": "Payslip",
+      "operationIds": {
+        "create": "payslip.create",
+        "delete": "payslip.delete",
+        "list": "payslip.list",
+        "read": "payslip.read",
+        "update": "payslip.update"
+      },
+      "searchableFields": [
+        "refusal_code",
+        "rule_set_id"
+      ],
+      "singular": "Payslip",
+      "slug": "payslips",
+      "sortableFields": [
+        "run_id",
+        "employee_id",
+        "profile_id",
+        "status",
+        "refusal_code",
+        "rule_set_id",
+        "period_end"
+      ],
+      "stateField": null,
+      "transitions": []
     },
     {
       "access": {
@@ -8988,6 +10800,32 @@
           "label": "Delivered At",
           "name": "delivered_at",
           "required": false
+        },
+        {
+          "enumLabels": {
+            "awaiting_pickup": "Awaiting Pickup",
+            "delivered": "Delivered",
+            "exception": "Exception",
+            "in_transit": "In Transit",
+            "not_reported": "Not Reported"
+          },
+          "enumValues": [
+            "awaiting_pickup",
+            "in_transit",
+            "delivered",
+            "exception",
+            "not_reported"
+          ],
+          "input": "select",
+          "label": "Tracking Status",
+          "name": "tracking_status",
+          "required": false
+        },
+        {
+          "input": "datetime",
+          "label": "Tracking Status At",
+          "name": "tracking_status_at",
+          "required": false
         }
       ],
       "filterableFields": [
@@ -9001,7 +10839,8 @@
         "sales_order_id",
         "warehouse_id",
         "state",
-        "tracking_number"
+        "tracking_number",
+        "tracking_status"
       ],
       "module": "Sales & CRM",
       "moduleLabel": "Sales & CRM",
@@ -11146,7 +12985,7 @@
     }
   ],
   "formatting": {},
-  "generatedAt": "2026-12-24T01:20:11.649Z",
+  "generatedAt": "2026-12-25T20:35:21.411Z",
   "labelLocales": [
     "en",
     "ar"
@@ -11187,6 +13026,11 @@
       "description": "Manages items, warehouses, stock levels, and stock movements.",
       "label": "Inventory Manager",
       "name": "inventory_manager"
+    },
+    {
+      "description": "Keeps employees' payroll profiles and pay components, calculates, approves, posts and pays payroll runs, and settles end of service.",
+      "label": "Payroll Officer",
+      "name": "payroll_officer"
     },
     {
       "description": "Manages vendors and purchase orders, approves procurement, posts goods receipts.",

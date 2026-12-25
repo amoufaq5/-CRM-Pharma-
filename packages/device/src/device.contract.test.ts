@@ -8,7 +8,7 @@ import {
   withAttribution,
   withTenantContext,
 } from "@crm/db";
-import { noticeText, raiseNotification, type FetchLike } from "@crm/notify";
+import { noticeText, raiseNotification, setRepLanguage, type FetchLike } from "@crm/notify";
 import { generateKeyPairSync } from "node:crypto";
 
 import { listDevices, registerDevice, revokeDevice } from "./devices.js";
@@ -284,6 +284,28 @@ describe("phones, pushes and the offline policy (0090, 0091)", () => {
       expect(f.sent[0]).toContain("عينات بانتظار قبولك");
       const devices = await inTenant((tx) => listDevices(tx, TENANT, ada));
       expect(devices[0]!.lastPushAt).not.toBeNull();
+    });
+
+    it("titles the push in the language the reader chose, over the phone's, and the phone's when they never chose", async () => {
+      // A phone set to Arabic, a reader who chose English in the app (docs/ADR-0029).
+      await register(ada, "install-ada-1", token("a"), "ar");
+      await inTenant((tx) => setRepLanguage(tx, TENANT, ada, "en"));
+      try {
+        await raise(ada, "chosen-en");
+        const chosen = fcm(() => ({ status: 200, body: { name: "m/1" } }));
+        expect(await dispatcher(chosen.fetch, new Date()).drainTenant(TENANT)).toMatchObject({ delivered: 1 });
+        expect(chosen.sent[0]).toContain("Samples are waiting for you to accept");
+        expect(chosen.sent[0]).not.toContain("عينات بانتظار قبولك");
+
+        // The choice cleared: the phone's language again, not the company's or English.
+        await inTenant((tx) => setRepLanguage(tx, TENANT, ada, null));
+        await raise(ada, "phone-ar");
+        const phone = fcm(() => ({ status: 200, body: { name: "m/2" } }));
+        expect(await dispatcher(phone.fetch, new Date()).drainTenant(TENANT)).toMatchObject({ delivered: 1 });
+        expect(phone.sent[0]).toContain("عينات بانتظار قبولك");
+      } finally {
+        await inTenant((tx) => setRepLanguage(tx, TENANT, ada, null));
+      }
     });
 
     it("ends a registration FCM says is uninstalled, and skips its other queued pushes", async () => {

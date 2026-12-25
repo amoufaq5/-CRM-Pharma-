@@ -14,7 +14,7 @@ import { isPushLocale, pushText, type PushLocale } from "./titles.js";
  *
  * WHAT IT READS FROM THE PAYLOAD IS THE WHOLE PRIVACY ARGUMENT, so it is listed: `kind` (to
  * choose a fixed title), `notificationId` (so the app can open it) and `payload.locale` (the
- * device's language). It never reads `subject`, `body`, `recipient` or any other key of
+ * reader's chosen language, else the device's: dispatch.ts decides). It never reads `subject`, `body`, `recipient` or any other key of
  * `payload` — a subject names a doctor, a body names a lot, and a push is shown on a lock
  * screen after travelling through Google and Apple. `sender.test.ts` proves it by handing this
  * a payload full of personal data and reading the bytes that leave.

@@ -52,6 +52,7 @@ export const SpecialtyImportRecord = z.object({
   changed: z.number(),
   unchanged: z.number(),
   refused: z.number(),
+  changedNothing: z.boolean().optional(),
 });
 export type SpecialtyImportRecord = z.infer<typeof SpecialtyImportRecord>;
 export const SpecialtyImportList = z.object({ data: z.array(SpecialtyImportRecord) });

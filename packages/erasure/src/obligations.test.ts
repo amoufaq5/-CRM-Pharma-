@@ -17,7 +17,7 @@ describe("the retention-obligation vocabulary", () => {
    * `scripts/verify-live-erp.sh` compares these against the ERP's own source; this is the
    * cheap copy that fails in the suite.
    */
-  it("carries the ERP's eight codes and `none`, spelled as the ERP spells them", () => {
+  it("carries the ERP's nine codes and `none`, spelled as the ERP spells them", () => {
     expect([...ERP_RETENTION_OBLIGATIONS]).toEqual([
       "tax_records_7y",
       "medical_records_10y",
@@ -27,6 +27,7 @@ describe("the retention-obligation vocabulary", () => {
       "ksa_vat_einvoices_6y",
       "uae_tax_records_5y",
       "egy_tax_records_5y",
+      "pharmacovigilance_records",
       "none",
     ]);
   });
@@ -47,14 +48,18 @@ describe("the retention-obligation vocabulary", () => {
   });
 
   /**
-   * `drug_sample_custody` deliberately carries no period where every ERP code does. The period
-   * is jurisdictional and lives in the register row's note; a number in the code name would
-   * make every deployment outside that jurisdiction either wrong or forced to misuse the code.
+   * `drug_sample_custody` deliberately carries no period. The period is jurisdictional and lives
+   * in the register row's note; a number in the code name would make every deployment outside
+   * that jurisdiction either wrong or forced to misuse the code. The ERP reached the same answer
+   * for `pharmacovigilance_records`, the one ERP code with no period, for the same reason; every
+   * other ERP code names its years.
    */
   it("gives the sample-custody code no period in its name", () => {
     expect("drug_sample_custody").not.toMatch(/\d/);
+    const periodless = ["none", "pharmacovigilance_records"];
     for (const code of ERP_RETENTION_OBLIGATIONS) {
-      if (code !== "none") expect(code).toMatch(/_\d+y$/);
+      if (periodless.includes(code)) expect(code).not.toMatch(/\d/);
+      else expect(code).toMatch(/_\d+y$/);
     }
   });
 

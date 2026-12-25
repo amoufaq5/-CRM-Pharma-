@@ -43,6 +43,10 @@ export const InboxItem = z
     /** The language the server wrote this notice in: the reader's own choice, else the company's
      * default (ADR-0027). Absent from a server older than that, which wrote English. */
     locale: z.enum(["en", "ar"]).nullish(),
+    /** The language it was written in when it was raised (ADR-0029); `locale` is the one it is shown in. */
+    written_locale: z.enum(["en", "ar"]).nullish(),
+    /** `rendered` when the server wrote it again in this reader's language from the facts it keeps (ADR-0029). */
+    text: z.enum(["stored", "rendered"]).nullish(),
   })
   .passthrough();
 export type InboxItem = z.infer<typeof InboxItem>;
@@ -119,6 +123,15 @@ function textAttrs(item: InboxItem): string {
   return ` lang="${code}" dir="${code === "ar" ? "rtl" : "ltr"}"`;
 }
 
+/**
+ * Said under a notice the server wrote again in the reader's language (ADR-0029), so nobody reads a
+ * translation as the original: the original is in the other language, and it is the record.
+ */
+function renderedNote(item: InboxItem): string {
+  if (item.text !== "rendered" || item.written_locale === null || item.written_locale === undefined) return "";
+  return `<span class="meta">${th("noticeRendered", { language: t(item.written_locale === "ar" ? "language_ar" : "language_en") })}</span>`;
+}
+
 function renderItem(item: InboxItem, now: number): string {
   const unread = item.read_at === null || item.read_at === undefined;
   const when = Date.parse(item.created_at);
@@ -131,7 +144,7 @@ function renderItem(item: InboxItem, now: number): string {
       "receivedAgo",
       { ago: ago(Number.isNaN(when) ? null : when, now) },
     )}</span>${read}</span>
-    <span class="meta"${textAttrs(item)}>${escapeHtml(item.body)}</span></span>${action}</li>`;
+    <span class="meta"${textAttrs(item)}>${escapeHtml(item.body)}</span>${renderedNote(item)}</span>${action}</li>`;
 }
 
 export function renderInboxPage(now: number): string {

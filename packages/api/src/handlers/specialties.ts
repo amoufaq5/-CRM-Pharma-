@@ -251,6 +251,11 @@ export interface SpecialtyImportResult {
   readonly changed: number;
   readonly unchanged: number;
   readonly refused: number;
+  /**
+   * True when no doctor was filed or moved: every line was unchanged or refused (docs/ADR-0029).
+   * An apply that changed nothing is still recorded, marked so, and writes nothing else.
+   */
+  readonly changedNothing: boolean;
   readonly lines: readonly SpecialtyImportLine[];
 }
 
@@ -447,6 +452,7 @@ export async function importSpecialties(
     changed: count("changed"),
     unchanged: count("unchanged"),
     refused: count("refused"),
+    changedNothing: count("filed") + count("changed") === 0,
     lines,
   };
   if (opts.dryRun) return { importId: null, ...result };
@@ -469,18 +475,29 @@ export interface SpecialtyImportRecord {
   readonly changed: number;
   readonly unchanged: number;
   readonly refused: number;
+  /** The import filed and moved no doctor (0290, docs/ADR-0029). */
+  readonly changedNothing: boolean;
 }
 
-/** The company's specialty imports, newest first. */
-export async function listSpecialtyImports(tx: PoolClient): Promise<readonly SpecialtyImportRecord[]> {
+/**
+ * The company's specialty imports, newest first. `changedOnly` leaves out the ones that changed
+ * nothing (a rerun of a file, a file every line of which was refused).
+ */
+export async function listSpecialtyImports(
+  tx: PoolClient,
+  opts: { readonly changedOnly?: boolean } = {},
+): Promise<readonly SpecialtyImportRecord[]> {
   const { rows } = await tx.query<{
     id: string; imported_at: Date; imported_by: string; reason: string; sha256: string;
-    row_count: number; filed: number; changed: number; unchanged: number; refused: number;
+    row_count: number; filed: number; changed: number; unchanged: number; refused: number; changed_nothing: boolean;
   }>(
-    `SELECT i.id, i.imported_at, rp.display_name AS imported_by, i.reason, i.sha256, i.row_count, i.filed, i.changed, i.unchanged, i.refused
+    `SELECT i.id, i.imported_at, rp.display_name AS imported_by, i.reason, i.sha256, i.row_count, i.filed, i.changed, i.unchanged, i.refused,
+            i.changed_nothing
        FROM crm.contact_specialty_import i
        JOIN crm.rep_profile rp ON rp.tenant_id = i.tenant_id AND rp.id = i.imported_by
+      WHERE NOT ($1::boolean AND i.changed_nothing)
       ORDER BY i.imported_at DESC, i.id LIMIT 100`,
+    [opts.changedOnly === true],
   );
   return rows.map((r) => ({
     id: r.id,
@@ -493,6 +510,7 @@ export async function listSpecialtyImports(tx: PoolClient): Promise<readonly Spe
     changed: r.changed,
     unchanged: r.unchanged,
     refused: r.refused,
+    changedNothing: r.changed_nothing,
   }));
 }
 
@@ -582,13 +600,17 @@ export function registerSpecialtyRoutes(router: Router<Principal>, h: SpecialtyR
     },
   });
 
-  /** The company's specialty imports, newest first (**compliance**, **administrator**). */
+  /**
+   * The company's specialty imports, newest first (**compliance**, **administrator**).
+   * `?changedOnly=true` leaves out the imports that filed and moved no doctor.
+   */
   router.add({
     method: "GET",
     pattern: "/v1/admin/specialties/imports",
     handler: async (ctx: Ctx): Promise<HandlerResult> => {
       requireAnyRole(ctx.principal, SPECIALTY_KEEPERS);
-      const data = await h.inTenant(ctx.principal, (tx) => listSpecialtyImports(tx));
+      const changedOnly = h.parse(z.enum(["true", "false"]).optional(), ctx.query.get("changedOnly") ?? undefined) === "true";
+      const data = await h.inTenant(ctx.principal, (tx) => listSpecialtyImports(tx, { changedOnly }));
       return { status: 200, body: { data, columns: SPECIALTY_CSV_COLUMNS } };
     },
   });

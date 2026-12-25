@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 
 import type { NotificationKind, Severity } from "./kinds.js";
+import { isNoticeLocale, showNotice, type NoticeLocale } from "./notice-text.js";
 
 export interface InboxItem {
   readonly id: string;
@@ -13,20 +14,60 @@ export interface InboxItem {
   readonly payload: Readonly<Record<string, unknown>>;
   readonly created_at: Date;
   readonly read_at: Date | null;
-  /** The language subject and body are written in (0270, docs/ADR-0027). */
+  /** The language subject and body are shown in (0270, docs/ADR-0027; 0290, docs/ADR-0029). */
   readonly locale: "en" | "ar";
+  /** The language the notice was written in when it was raised. */
+  readonly written_locale: "en" | "ar";
+  /**
+   * `stored`: the words as written. `rendered`: written again for this reader, in their language,
+   * from the facts the notice keeps (docs/ADR-0029).
+   */
+  readonly text: "stored" | "rendered";
 }
 
+interface InboxRow extends Omit<InboxItem, "written_locale" | "text"> {
+  readonly text_params: unknown;
+}
+
+/**
+ * The language a person reads notices in today: their own choice, else the company's, else
+ * English (`crm.notice_locale`). Read inside the caller's tenant context.
+ */
+export async function readerLocale(tx: PoolClient, repProfileId: string): Promise<NoticeLocale> {
+  const { rows } = await tx.query<{ locale: string | null }>(
+    `SELECT crm.notice_locale(rp.tenant_id, rp.id) AS locale FROM crm.rep_profile rp WHERE rp.id = $1`,
+    [repProfileId],
+  );
+  const l = rows[0]?.locale;
+  return isNoticeLocale(l) ? l : "en";
+}
+
+/**
+ * A rep's inbox, newest first, each notice in the language the rep reads today where its facts allow
+ * (see `showNotice`); otherwise as it was written.
+ */
 export async function inbox(
   tx: PoolClient,
   repProfileId: string,
   opts: { unreadOnly?: boolean; limit?: number } = {},
 ): Promise<readonly InboxItem[]> {
-  const { rows } = await tx.query<InboxItem>(
+  const { rows } = await tx.query<InboxRow>(
     `SELECT * FROM crm.notification_inbox($1, $2, $3)`,
     [repProfileId, opts.unreadOnly ?? false, opts.limit ?? 50],
   );
-  return rows;
+  if (rows.length === 0) return [];
+  const reader = await readerLocale(tx, repProfileId);
+  return rows.map(({ text_params, ...row }) => {
+    const shown = showNotice({ ...row, text_params }, reader);
+    return {
+      ...row,
+      subject: shown.subject,
+      body: shown.body,
+      locale: shown.locale,
+      written_locale: isNoticeLocale(row.locale) ? row.locale : "en",
+      text: shown.text,
+    };
+  });
 }
 
 /**

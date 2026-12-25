@@ -42,6 +42,20 @@ import { getPolicy, REPORTABLE_CLAIM_STATES } from "./marketing.js";
  * disclosable transfers raises nothing.
  */
 
+/**
+ * The rules a settled-year marker was taken under (`crm.tov_year_settled.rules_version`,
+ * docs/ADR-0029). Raise it whenever `disclosureCountries`, `classify`, `placeRecipient` or what the
+ * fingerprint covers change: every marker taken under an older number is read again.
+ */
+export const DISCLOSURE_PLACEMENT_RULES_VERSION = 1;
+
+/**
+ * How long a settled-year marker stands before the year is read in full again, whatever its
+ * fingerprint says: a week bounds how long a change nothing in the fingerprint foresaw can go
+ * unnoticed.
+ */
+export const SETTLED_RECHECK_DAYS = 7;
+
 /** How long before a deadline the first reminder goes out. Sixty days is two months to prepare, approve and publish. */
 export const DISCLOSURE_WARNING_DAYS = 60;
 
@@ -155,6 +169,11 @@ export interface DisclosureDeadlineGroup {
   readonly nationalFor: readonly string[];
   /** Notices created for this group on this pass. */
   readonly notified: number;
+  /**
+   * People not told on this pass because they were already told these countries were late for
+   * this year, under another date (docs/ADR-0029). Only a passed group can have any.
+   */
+  readonly alreadyToldLate?: number;
 }
 
 export interface DisclosureYearResult {
@@ -170,12 +189,19 @@ export interface DisclosureYearResult {
   readonly groups: readonly DisclosureDeadlineGroup[];
   /** Notices created on this pass for the year; zero on every pass after the first for the same stage. */
   readonly notified: number;
+  /**
+   * True when the year was answered from its settled marker (`crm.tov_year_settled`) rather than
+   * read, because nothing it reads had changed since it was last read and found settled.
+   */
+  readonly remembered?: boolean;
 }
 
 export interface DisclosureDeadlineResult {
   readonly on: string;
   readonly years: readonly DisclosureYearResult[];
   readonly notified: number;
+  /** Years answered from their settled marker on this pass, without reading their transfers. */
+  readonly remembered: number;
 }
 
 const DAY_MS = 86_400_000;
@@ -218,6 +244,113 @@ async function yearsWithTransfers(tx: PoolClient, upTo: number): Promise<readonl
   return rows.map((r) => r.y);
 }
 
+/** Whether every deadline year `year` could have is more than the warning window away, so nothing need be read. */
+function outsideWindow(year: number, on: string, settings: readonly CountryDeadline[]): boolean {
+  // The earliest any country of this year could be due: the code's date or any company setting.
+  const earliestPossible = [disclosureDeadline(year), ...settings.map((s) => disclosureDeadline(year, s))].sort()[0]!;
+  return daysUntil(on, earliestPossible) > DISCLOSURE_WARNING_DAYS;
+}
+
+/**
+ * Where one year stands, for the nightly reminder: from its settled marker when nothing it reads
+ * has changed since it was last read and found settled, otherwise read in full (docs/ADR-0029).
+ *
+ * THE MARKER. A year read and found `finished` or `nothing_to_disclose` is remembered in
+ * `crm.tov_year_settled` with `crm.tov_year_fingerprint` — a digest, computed in the database
+ * without asking a rate or shipping a row, of every transfer of the year and what places it, its
+ * recipients' and accounts' countries, the year's current final exports and each country's
+ * template. The year is read again when the digest differs, when the placement rules have changed
+ * (`DISCLOSURE_PLACEMENT_RULES_VERSION`), or when the marker is older than `SETTLED_RECHECK_DAYS`.
+ * A year read and found unsettled loses its marker.
+ *
+ * The digest is taken BEFORE the read, so a change landing during the read leaves a marker whose
+ * digest is older than the data, which the next pass sees as a difference: the safe direction.
+ */
+export async function rememberedYearStatus(
+  tx: PoolClient,
+  tenantId: string,
+  year: number,
+  on: string,
+  settings: readonly CountryDeadline[],
+  hasTransfers: boolean,
+): Promise<DisclosureYearResult> {
+  if (!hasTransfers || outsideWindow(year, on, settings)) {
+    return disclosureYearStatus(tx, year, on, settings, { hasTransfers });
+  }
+  const { rows: fp } = await tx.query<{ fingerprint: string }>(
+    "SELECT crm.tov_year_fingerprint($1, $2::text[]) AS fingerprint",
+    [year, REPORTABLE_CLAIM_STATES],
+  );
+  const fingerprint = fp[0]!.fingerprint;
+  const { rows: marks } = await tx.query<{
+    outcome: "finished" | "nothing_to_disclose";
+    countries: string[];
+    final_countries: string[];
+  }>(
+    `SELECT outcome, countries, final_countries FROM crm.tov_year_settled
+      WHERE tenant_id = $1 AND reporting_year = $2 AND fingerprint = $3 AND rules_version = $4
+        AND checked_at > now() - make_interval(days => $5)`,
+    [tenantId, year, fingerprint, DISCLOSURE_PLACEMENT_RULES_VERSION, SETTLED_RECHECK_DAYS],
+  );
+  const mark = marks[0];
+  if (mark !== undefined) {
+    const codeDeadline = disclosureDeadline(year);
+    return {
+      year,
+      deadline: codeDeadline,
+      daysLeft: daysUntil(on, codeDeadline),
+      stage: mark.outcome,
+      countries: mark.countries,
+      finalCountries: mark.final_countries,
+      outstanding: [],
+      unplaced: 0,
+      groups: [],
+      notified: 0,
+      remembered: true,
+    };
+  }
+  const status = await disclosureYearStatus(tx, year, on, settings, { hasTransfers });
+  if (status.stage === "finished" || status.stage === "nothing_to_disclose") {
+    await tx.query(
+      `INSERT INTO crm.tov_year_settled (tenant_id, reporting_year, outcome, fingerprint, rules_version, countries, final_countries)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (tenant_id, reporting_year) DO UPDATE
+          SET outcome = EXCLUDED.outcome, fingerprint = EXCLUDED.fingerprint, rules_version = EXCLUDED.rules_version,
+              countries = EXCLUDED.countries, final_countries = EXCLUDED.final_countries, checked_at = now()`,
+      [tenantId, year, status.stage, fingerprint, DISCLOSURE_PLACEMENT_RULES_VERSION, status.countries, status.finalCountries],
+    );
+  } else {
+    await tx.query("DELETE FROM crm.tov_year_settled WHERE tenant_id = $1 AND reporting_year = $2", [tenantId, year]);
+  }
+  return status;
+}
+
+/**
+ * The countries each person has already been told were late for a year, with whether unplaced
+ * transfers were among what was late: from the `disclosure_deadline_passed` notices they hold.
+ */
+async function toldLate(
+  tx: PoolClient,
+  tenantId: string,
+  year: number,
+): Promise<ReadonlyMap<string, { readonly countries: ReadonlySet<string>; readonly unplaced: boolean }>> {
+  const { rows } = await tx.query<{ recipient_rep_profile_id: string; payload: { outstanding?: unknown; unplaced?: unknown } }>(
+    `SELECT recipient_rep_profile_id, payload FROM crm.notification
+      WHERE tenant_id = $1 AND kind = 'disclosure_deadline_passed' AND payload->>'year' = $2`,
+    [tenantId, String(year)],
+  );
+  const out = new Map<string, { countries: Set<string>; unplaced: boolean }>();
+  for (const r of rows) {
+    const told = out.get(r.recipient_rep_profile_id) ?? { countries: new Set<string>(), unplaced: false };
+    if (Array.isArray(r.payload.outstanding)) {
+      for (const c of r.payload.outstanding) if (typeof c === "string") told.countries.add(c);
+    }
+    if (typeof r.payload.unplaced === "number" && r.payload.unplaced > 0) told.unplaced = true;
+    out.set(r.recipient_rep_profile_id, told);
+  }
+  return out;
+}
+
 /**
  * Where one year stands: its countries, which are final in their template, and the deadlines the
  * rest fall due on. Reads nothing when every possible deadline is outside the window, and no
@@ -251,9 +384,7 @@ export async function disclosureYearStatus(
     notified: 0,
   });
 
-  // The earliest any country of this year could be due: the code's date or any company setting.
-  const earliestPossible = [codeDeadline, ...settings.map((s) => disclosureDeadline(year, s))].sort()[0]!;
-  if (opts.whateverTheWindow !== true && daysUntil(on, earliestPossible) > DISCLOSURE_WARNING_DAYS) return quiet("not_yet");
+  if (opts.whateverTheWindow !== true && outsideWindow(year, on, settings)) return quiet("not_yet");
   if (opts.hasTransfers === false) return quiet("nothing_to_disclose");
 
   // The currency only feeds conversions, which placement does not need; the reporting currency is
@@ -348,10 +479,14 @@ export async function remindDisclosureDeadline(tx: PoolClient, tenantId: string,
 
   const out: DisclosureYearResult[] = [];
   let total = 0;
+  let remembered = 0;
   for (const year of years) {
-    const status = await disclosureYearStatus(tx, year, on, settings, { hasTransfers: withTransfers.includes(year) });
+    const status = await rememberedYearStatus(tx, tenantId, year, on, settings, withTransfers.includes(year));
+    if (status.remembered === true) remembered += 1;
     const groups: DisclosureDeadlineGroup[] = [];
     let yearNotified = 0;
+    // Read once per year, and only when some group of it is late.
+    let late: Awaited<ReturnType<typeof toldLate>> | null = null;
     for (const g of status.groups) {
       if (g.stage === "not_yet") {
         groups.push(g);
@@ -368,7 +503,22 @@ export async function remindDisclosureDeadline(tx: PoolClient, tenantId: string,
         nationalFor: g.nationalFor,
       });
       let notified = 0;
+      let alreadyToldLate = 0;
       for (const person of await recipients()) {
+        // A LATE year is told once, whatever date it is late against (docs/ADR-0029). Its key
+        // carries a national date, so moving that date would otherwise tell everybody again that
+        // an already-late year is late; a person already told every one of these countries was
+        // late for this year (and the unplaced transfers, if any) is not told again. An
+        // APPROACHING notice is still told again for a moved date: the new date is the one people
+        // now work to.
+        if (stage === "passed") {
+          late ??= await toldLate(tx, tenantId, year);
+          const told = late.get(person);
+          if (told !== undefined && g.outstanding.every((c) => told.countries.has(c)) && (g.unplaced === 0 || told.unplaced)) {
+            alreadyToldLate += 1;
+            continue;
+          }
+        }
         const r = await raiseNotification(tx, tenantId, {
           recipientRepProfileId: person,
           kind: text.kind,
@@ -386,13 +536,13 @@ export async function remindDisclosureDeadline(tx: PoolClient, tenantId: string,
         });
         if (r.created) notified += 1;
       }
-      groups.push({ ...g, notified });
+      groups.push({ ...g, notified, ...(alreadyToldLate > 0 ? { alreadyToldLate } : {}) });
       yearNotified += notified;
     }
     out.push({ ...status, groups, notified: yearNotified });
     total += yearNotified;
   }
-  return { on, years: out, notified: total };
+  return { on, years: out, notified: total, remembered };
 }
 
 /**
@@ -410,5 +560,6 @@ export function summariseDisclosureDeadline(r: DisclosureDeadlineResult): string
           ? ""
           : ` outstanding=${y.outstanding.join("+") || "none"} unplaced=${String(y.unplaced)} disclosureNotices=${String(y.notified)}`),
     )
+    .concat(r.remembered > 0 ? [`disclosureRemembered=${String(r.remembered)}`] : [])
     .join(" ");
 }

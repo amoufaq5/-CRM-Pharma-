@@ -1396,14 +1396,15 @@ decision. **`undecided` is a first-class value** for the same reason — a table
 silence and refuses with "nobody looked at this", where a table marked `undecided` refuses
 with the *question*, which is the difference between a bug and an agenda item.
 
-**The obligation codes are the ERP's own spellings**, for the five that overlap:
+**The obligation codes are the ERP's own spellings**, for all nine the ERP has:
 `tax_records_7y`, `medical_records_10y`, `audit_logs_3y`, `financial_transactions_7y`,
-`anti_money_laundering_5y`, and `none`. A deletion recorded on both sides of the boundary
+`anti_money_laundering_5y`, `ksa_vat_einvoices_6y`, `uae_tax_records_5y`,
+`egy_tax_records_5y`, `pharmacovigilance_records`, and `none`. A deletion recorded on both sides of the boundary
 should read as one record rather than two dialects — and because a vocabulary copied by hand
 is one that drifts, `verify-live-erp.sh` greps the ERP's own source and fails if a code has
 been renamed on either side. Two codes are ours: `deletion_evidence` (the receipt — destroying
 the proof of a deletion defeats it) and `drug_sample_custody`, which deliberately carries **no
-period** where every ERP code does, because how long a pharma company must keep sample-custody
+period**, as the ERP's own `pharmacovigilance_records` does not either, because how long a pharma company must keep sample-custody
 records is jurisdictional and a number in the code name would make every other deployment
 either wrong or forced to misuse it. The period lives in the row's note.
 

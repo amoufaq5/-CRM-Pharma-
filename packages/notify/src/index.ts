@@ -22,6 +22,8 @@ export {
   NOTICE_TEXT,
   isNoticeLocale,
   noticeText,
+  renderStoredNotice,
+  showNotice,
   type CountApproverStanding,
   type DisclosureDeadlineParams,
   type DisputeKind,
@@ -34,6 +36,8 @@ export {
   type NoticeParams,
   type NoticeText,
   type ReconciliationFindingKind,
+  type ShownNotice,
+  type StoredNotice,
 } from "./notice-text.js";
 export {
   companyLanguage,
@@ -79,7 +83,7 @@ export {
   type DispatchResult,
   type NotificationDispatcherOptions,
 } from "./dispatch.js";
-export { inbox, markAllRead, markRead, unreadCount, type InboxItem } from "./inbox.js";
+export { inbox, markAllRead, markRead, readerLocale, unreadCount, type InboxItem } from "./inbox.js";
 export {
   InvalidNotifyAddressError,
   NOTIFY_ADDRESS_MAX,
