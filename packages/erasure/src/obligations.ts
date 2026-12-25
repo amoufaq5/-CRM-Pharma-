@@ -1,7 +1,7 @@
 /**
  * The retention-obligation vocabulary, and which half of it is not ours.
  *
- * Mirrors `crm.retention_obligations()` (migrations 0051 and 0212), which in turn takes eight codes
+ * Mirrors `crm.retention_obligations()` (migrations 0051, 0212 and 0290), which in turn takes nine codes
  * verbatim from CrossEngin's `RETENTION_OBLIGATIONS` in
  * `packages/tenant-lifecycle/src/gdpr-deletion.ts`. The spellings are deliberate: a CRM
  * obligation the ERP's enum can express uses the ERP's word for it, so a deletion recorded on
@@ -26,14 +26,18 @@ export const ERP_RETENTION_OBLIGATIONS = [
   "ksa_vat_einvoices_6y",
   "uae_tax_records_5y",
   "egy_tax_records_5y",
+  // The ERP's code for keeping an individual case safety report for as long as the marketing
+  // authorisation lasts and after it (its ADR-0615), which no fixed number of years states. Added
+  // by 0290 when the live gate found the two vocabularies apart again (docs/ADR-0029 §6).
+  "pharmacovigilance_records",
   "none",
 ] as const;
 
 /**
  * This CRM's own, for obligations the ERP has no word for.
  *
- * `drug_sample_custody` carries no period, unlike every ERP code, and that is the honest
- * shape: how long a pharma company must keep drug-sample custody records differs by
+ * `drug_sample_custody` carries no period, as the ERP's `pharmacovigilance_records` does not
+ * either, and that is the honest shape: how long a pharma company must keep drug-sample custody records differs by
  * jurisdiction, so a number in the code name would make every deployment outside that
  * jurisdiction either wrong or forced to misuse the code. The period lives in the register
  * row's `obligation_note`, where the deployment's actual rule can be named.

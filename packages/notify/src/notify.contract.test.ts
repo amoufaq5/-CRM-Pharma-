@@ -217,8 +217,13 @@ describe("notifications", () => {
         expect(rows[0]!.subject).toMatch(/[\u0600-\u06FF]/);
         expect(rows[0]!.body).toContain("LOT-A");
         expect(rows[0]!.body).toContain("2026-04-30");
-        // The inbox says which.
-        expect((await inbox(tx, REP)).map((i) => i.locale).sort()).toEqual(["ar", "en"]);
+        // The inbox says which each was written in, and shows both in the language REP reads
+        // now (the company's Arabic): the English one rendered again from its facts (ADR-0029).
+        const items = await inbox(tx, REP);
+        expect(items.map((i) => i.written_locale).sort()).toEqual(["ar", "en"]);
+        expect(items.map((i) => i.locale)).toEqual(["ar", "ar"]);
+        expect(items.map((i) => i.text).sort()).toEqual(["rendered", "stored"]);
+        expect(items.every((i) => /[\u0600-\u06FF]/.test(i.subject))).toBe(true);
         // A notice already raised keeps its language when the choice changes.
         await setRepLanguage(tx, TENANT, REP, "en");
         expect((await raise(tx, { dedupKey: "lang:2" })).created).toBe(false);
@@ -232,6 +237,54 @@ describe("notifications", () => {
         await withFixtureAttribution(tx, TENANT, (t) => t.query("DELETE FROM crm.company_language WHERE tenant_id = $1", [TENANT]));
         // The two signed changes name the fixture author, which teardown deletes with the reps.
         await wipeConfigChanges(tx, TENANT);
+      });
+    });
+
+    it("keeps the facts a notice was written from, and shows an old notice in the reader's language only when they reproduce it (ADR-0029)", async () => {
+      await inTenant(async (tx) => {
+        const r = await raise(tx, { dedupKey: "facts:1" });
+        const { rows } = await tx.query<{ text_params: unknown }>(
+          "SELECT text_params FROM crm.notification WHERE tenant_id = $1 AND id = $2",
+          [TENANT, r.id],
+        );
+        expect(rows[0]!.text_params).toEqual({
+          continuation: false, lotNumber: "LOT-A", quantity: "3", expiryDate: "2026-03-31", dueBy: "2026-04-30",
+        });
+
+        // Notices from before 0290 carry no facts. Two of a kind the payload holds every fact of,
+        // one of them since renamed; one of a kind whose facts the payload does not keep.
+        const plan = noticeText("call_plan_submitted", { repName: "ntf-rep", cycleCode: "C-2026-01" });
+        const legacy = async (dedup: string, kind: string, subject: string, body: string, payload: object): Promise<string> =>
+          (
+            await tx.query<{ id: string }>(
+              `INSERT INTO crm.notification (tenant_id, recipient_rep_profile_id, kind, severity, subject, body, payload, dedup_key, locale)
+               VALUES ($1, $2, $3, 'info', $4, $5, $6, $7, 'en') RETURNING id`,
+              [TENANT, MANAGER, kind, subject, body, JSON.stringify(payload), dedup],
+            )
+          ).rows[0]!.id;
+        const exact = await legacy("legacy:plan", "call_plan_submitted", plan.copies.en.subject, plan.copies.en.body,
+          { cycleCode: "C-2026-01", repDisplayName: "ntf-rep" });
+        const renamed = await legacy("legacy:renamed", "call_plan_submitted", plan.copies.en.subject, plan.copies.en.body,
+          { cycleCode: "C-2026-01", repDisplayName: "Someone Else" });
+        const returned = noticeText("call_plan_returned", { cycleCode: "C-2026-01", note: "Add Dr Nour" });
+        const unrecoverable = await legacy("legacy:returned", "call_plan_returned", returned.copies.en.subject, returned.copies.en.body,
+          { cycleCode: "C-2026-01", revision: 2 });
+
+        expect(await tx.query("SELECT crm.recover_notice_text_params() AS n").then((q) => q.rows[0].n)).toBe(2);
+        // Run again, nothing more: it fills only what has no facts.
+        expect(await tx.query("SELECT crm.recover_notice_text_params() AS n").then((q) => q.rows[0].n)).toBe(0);
+
+        await setRepLanguage(tx, TENANT, MANAGER, "ar");
+        const shown = new Map((await inbox(tx, MANAGER)).map((i) => [i.id, i]));
+        expect(shown.get(exact)).toMatchObject({ ...plan.copies.ar, locale: "ar", written_locale: "en", text: "rendered" });
+        // The renamed one's facts do not reproduce what it said, so it is shown as written.
+        expect(shown.get(renamed)).toMatchObject({ ...plan.copies.en, locale: "en", written_locale: "en", text: "stored" });
+        expect(shown.get(unrecoverable)).toMatchObject({ ...returned.copies.en, locale: "en", text: "stored" });
+        // The stored words are untouched: the record is what was written.
+        const kept = await tx.query<{ subject: string; locale: string }>(
+          "SELECT subject, locale FROM crm.notification WHERE tenant_id = $1 AND id = $2", [TENANT, exact]);
+        expect(kept.rows[0]).toEqual({ subject: plan.copies.en.subject, locale: "en" });
+        await setRepLanguage(tx, TENANT, MANAGER, null);
       });
     });
 

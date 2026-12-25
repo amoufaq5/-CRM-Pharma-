@@ -170,14 +170,14 @@ company default, or English.
 
 ## Open
 
-- **Push titles still follow the phone.** They were bilingual already and take the device's locale, not
-  the person's stored language; the two usually agree.
-- **Existing notices stay English.** They were written in English, and the column says so.
-- **The stand-in is not the ERP.** The reminder and the reconciliation ran against a faithful stand-in,
-  not CrossEngin, for the reason in §5.
+- ~~**Push titles still follow the phone.** They were bilingual already and take the device's locale, not
+  the person's stored language; the two usually agree.~~ Closed by ADR-0029 §2.
+- ~~**Existing notices stay English.** They were written in English, and the column says so.~~ Closed by ADR-0029 §3 for new notices and for the seven older kinds whose facts can be recovered; the rest stay as written.
+- ~~**The stand-in is not the ERP.** The reminder and the reconciliation ran against a faithful stand-in,
+  not CrossEngin, for the reason in §5.~~ Closed by ADR-0029 §6.
 - **One template.** The template rule is tested by relabelling a row as the owner, because the CHECK
   admits only `efpia`.
-- **Every data year is loaded nightly** to decide whether it is finished. A company with many years of
-  transfers pays for it on every sweep; nothing has measured how much.
-- **A changed national date re-notifies.** Its key includes the date, so moving a country's date tells
-  people again about the new date, by design, including for an older year.
+- ~~**Every data year is loaded nightly** to decide whether it is finished. A company with many years of
+  transfers pays for it on every sweep; nothing has measured how much.~~ Closed by ADR-0029 §4.
+- ~~**A changed national date re-notifies.** Its key includes the date, so moving a country's date tells
+  people again about the new date, by design, including for an older year.~~ Closed by ADR-0029 §4, for a late year; an approaching one is still told the new date.

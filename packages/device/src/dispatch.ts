@@ -38,6 +38,7 @@ export interface ClaimedPush {
   readonly kind: string;
   readonly attempts: number;
   readonly token: string;
+  /** The push title's language: the reader's chosen language, else the device's (docs/ADR-0029). */
   readonly locale: string;
   readonly rep_profile_id: string;
   readonly created_at: Date;
@@ -101,10 +102,14 @@ export async function claimDuePushes(
         WHERE p.id IN (SELECT id FROM due)
         RETURNING p.id, p.tenant_id, p.notification_id, p.device_id, p.kind, p.attempts, p.seq, p.created_at
      )
+     -- The title's language is the reader's own choice where they have made one (crm.rep_language,
+     -- docs/ADR-0029), else the phone's. Not the company default: a person who never chose is
+     -- better served by the language their phone is set to than by a company-wide guess.
      SELECT c.id, c.notification_id, c.device_id, c.kind, c.attempts, c.created_at,
-            d.token, d.locale, d.rep_profile_id
+            d.token, COALESCE(l.locale, d.locale) AS locale, d.rep_profile_id
        FROM claimed c
        JOIN crm.push_device d ON d.tenant_id = c.tenant_id AND d.id = c.device_id
+       LEFT JOIN crm.rep_language l ON l.tenant_id = d.tenant_id AND l.rep_profile_id = d.rep_profile_id
       ORDER BY c.seq`,
     [tenantId, now, limit, nextDelayMs(1, random)],
   );

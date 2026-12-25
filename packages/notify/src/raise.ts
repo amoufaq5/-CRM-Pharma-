@@ -98,8 +98,8 @@ export async function raiseNotification(
   const { rows } = await tx.query<{ id: string }>(
     `INSERT INTO crm.notification
        (tenant_id, recipient_rep_profile_id, kind, severity, subject, body,
-        subject_table, subject_id, payload, dedup_key, locale)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        subject_table, subject_id, payload, dedup_key, locale, text_params)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
      ON CONFLICT (tenant_id, recipient_rep_profile_id, dedup_key) DO NOTHING
      RETURNING id`,
     [
@@ -114,6 +114,9 @@ export async function raiseNotification(
       JSON.stringify(input.payload ?? {}),
       input.dedupKey,
       locale,
+      // The facts the words were rendered from, so the inbox can render them again in the
+      // language the reader reads when they open it (docs/ADR-0029).
+      JSON.stringify(input.text.params),
     ],
   );
 

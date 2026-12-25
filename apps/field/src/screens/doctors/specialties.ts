@@ -28,6 +28,8 @@ const view: {
   checked: SpecialtyImportAnswer | null;
   imported: SpecialtyImportAnswer | null;
   imports: readonly SpecialtyImportRecord[];
+  /** Whether the history leaves out the imports that changed nothing (ADR-0029). */
+  hideNoChange: boolean;
 } = {
   loaded: false,
   failure: null,
@@ -38,6 +40,7 @@ const view: {
   checked: null,
   imported: null,
   imports: [],
+  hideNoChange: false,
 };
 
 const isAdministrator = (): boolean => state.roles.includes("administrator");
@@ -138,15 +141,24 @@ export function renderSpecialties(): string {
 
 // ---- filing doctors from a file (docs/ADR-0026) -------------------------------------------------
 
+/** Whether an import (or a check) filed and moved no doctor: the same rule as the server's (ADR-0029). */
+export function changedNothing(a: { readonly filed: number; readonly changed: number }): boolean {
+  return a.filed + a.changed === 0;
+}
+
 /** One answer's counts, then every line that is not plainly filed: changes and refusals first. */
 export function importAnswerHtml(a: SpecialtyImportAnswer): string {
-  const counts = th(a.dryRun ? "specialtyImportWould" : "specialtyImportDid", {
-    rows: formatNumber(a.rows),
-    filed: formatNumber(a.filed),
-    changed: formatNumber(a.changed),
-    unchanged: formatNumber(a.unchanged),
-    refused: formatNumber(a.refused),
-  });
+  const nothing = changedNothing(a);
+  const counts = th(
+    nothing ? (a.dryRun ? "specialtyImportWouldNothing" : "specialtyImportDidNothing") : a.dryRun ? "specialtyImportWould" : "specialtyImportDid",
+    {
+      rows: formatNumber(a.rows),
+      filed: formatNumber(a.filed),
+      changed: formatNumber(a.changed),
+      unchanged: formatNumber(a.unchanged),
+      refused: formatNumber(a.refused),
+    },
+  );
   const shown = [...a.lines.filter((l) => l.outcome === "refused"), ...a.lines.filter((l) => l.outcome === "changed")].slice(0, 200);
   const rows = shown.map((l) =>
     listItem({
@@ -158,26 +170,46 @@ export function importAnswerHtml(a: SpecialtyImportAnswer): string {
       ...(l.outcome === "refused" ? { metaTone: "error" as const } : {}),
     }),
   );
-  return `${notice(a.refused > 0 ? "warn" : "good", counts)}${rows.length === 0 ? "" : list(rows)}${
+  return `${notice(a.refused > 0 ? "warn" : nothing ? "note" : "good", counts)}${rows.length === 0 ? "" : list(rows)}${
     shown.length < a.refused + a.changed ? notice("note", th("specialtyImportMore", { count: formatNumber(a.refused + a.changed - shown.length) })) : ""
   }`;
 }
 
 function renderImport(): string {
   const checkedThisFile = view.checked !== null && view.importText !== null;
+  const shown = view.hideNoChange ? view.imports.filter((i) => !changedNothing(i)) : view.imports;
+  const hidden = view.imports.length - shown.length;
+  const toggle = view.imports.some((i) => changedNothing(i))
+    ? actions(
+        button({
+          id: "specialty-import-history-toggle",
+          label: th(view.hideNoChange ? "specialtyImportShowAll" : "specialtyImportHideNoChange"),
+          variant: "secondary",
+        }),
+      )
+    : "";
   const history =
     view.imports.length === 0
       ? ""
-      : `<h3>${th("specialtyImportHistory")}</h3>${list(
-          view.imports.slice(0, 10).map((i) =>
+      : `<h3>${th("specialtyImportHistory")}</h3>${toggle}${
+          hidden > 0 ? notice("note", th("specialtyImportHidden", { count: formatNumber(hidden) })) : ""
+        }${list(
+          shown.slice(0, 10).map((i) =>
             listItem({
-              name: th("specialtyImportRecord", {
-                when: formatDate(i.importedAt),
-                by: i.importedBy,
-                filed: formatNumber(i.filed),
-                changed: formatNumber(i.changed),
-                refused: formatNumber(i.refused),
-              }),
+              name: changedNothing(i)
+                ? th("specialtyImportRecordNothing", {
+                    when: formatDate(i.importedAt),
+                    by: i.importedBy,
+                    unchanged: formatNumber(i.unchanged),
+                    refused: formatNumber(i.refused),
+                  })
+                : th("specialtyImportRecord", {
+                    when: formatDate(i.importedAt),
+                    by: i.importedBy,
+                    filed: formatNumber(i.filed),
+                    changed: formatNumber(i.changed),
+                    refused: formatNumber(i.refused),
+                  }),
               meta: th("specialtyReason", { reason: i.reason }),
             }),
           ),
@@ -254,7 +286,7 @@ async function sendImport(root: HTMLElement, dryRun: boolean): Promise<void> {
   view.checked = null;
   view.importText = null;
   view.importFileName = null;
-  say("good", t("specialtyImportDone"));
+  say("good", t(changedNothing(parsed.data) ? "specialtyImportDoneNothing" : "specialtyImportDone"));
   await loadSpecialties();
 }
 
@@ -293,6 +325,10 @@ export function wireSpecialties(root: HTMLElement): void {
   root.querySelector('input[name="specialty-import-file"]')?.addEventListener("change", () => void readImportFile(root));
   root.querySelector("#specialty-import-check")?.addEventListener("click", () => void sendImport(root, true));
   root.querySelector("#specialty-import-apply")?.addEventListener("click", () => void sendImport(root, false));
+  root.querySelector("#specialty-import-history-toggle")?.addEventListener("click", () => {
+    view.hideNoChange = !view.hideNoChange;
+    render();
+  });
   root.querySelector("#specialty-add-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const reason = adminReason(root);

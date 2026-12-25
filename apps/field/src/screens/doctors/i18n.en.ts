@@ -124,4 +124,13 @@ export const en = {
   specialtyImportRecord: "{when}, by {by}: {filed} recorded, {changed} changed, {refused} refused",
   specialtyImportNoFile: "Choose a file first.",
   specialtyImportDone: "Imported.",
+  specialtyImportWouldNothing:
+    "Checked, nothing saved: this file would change nothing. Of {rows} line(s), {unchanged} already as the file says and {refused} refused.",
+  specialtyImportDidNothing:
+    "Imported, and nothing changed: of {rows} line(s), {unchanged} already as the file said and {refused} refused. The import is recorded as having changed nothing.",
+  specialtyImportDoneNothing: "Recorded. The import changed nothing.",
+  specialtyImportRecordNothing: "{when}, by {by}: changed nothing ({unchanged} already as the file said, {refused} refused)",
+  specialtyImportHideNoChange: "Hide imports that changed nothing",
+  specialtyImportShowAll: "Show every import",
+  specialtyImportHidden: "{count} import(s) that changed nothing are hidden.",
 } satisfies Catalog;

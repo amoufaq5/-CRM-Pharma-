@@ -330,6 +330,24 @@ describe("a doctor's specialty, through the API", () => {
 
     // The same file again changes nothing that is already as it says.
     const again = await call("POST", "/v1/admin/specialties/import", { body: { csv, reason: IMPORT_REASON, dryRun: true }, sub: ADMIN });
-    expect(again.body).toMatchObject({ filed: 0, changed: 0, unchanged: 3, refused: 7 });
+    expect(again.body).toMatchObject({ filed: 0, changed: 0, unchanged: 3, refused: 7, changedNothing: true });
+    expect(applied.body.changedNothing).toBe(false);
+
+    // Applied, it is recorded as an import that changed nothing, and writes no filing (ADR-0029).
+    const changesBefore = await sql<{ n: string }>("SELECT count(*)::text AS n FROM crm.config_change WHERE table_name = 'contact_specialty'");
+    const rerun = await call("POST", "/v1/admin/specialties/import", { body: { csv, reason: IMPORT_REASON, dryRun: false }, sub: ADMIN });
+    expect(rerun.status).toBe(201);
+    expect(rerun.body).toMatchObject({ filed: 0, changed: 0, unchanged: 3, refused: 7, changedNothing: true });
+    expect(await sql("SELECT count(*)::text AS n FROM crm.config_change WHERE table_name = 'contact_specialty'")).toEqual(changesBefore);
+    const marked = await sql<{ changed_nothing: boolean }>("SELECT changed_nothing FROM crm.contact_specialty_import ORDER BY imported_at, id");
+    expect(marked.map((m) => m.changed_nothing)).toEqual([false, true]);
+    // The column is derived from the counts and cannot be written.
+    await expect(sql("UPDATE crm.contact_specialty_import SET changed_nothing = false")).rejects.toThrow();
+    const history = await call("GET", "/v1/admin/specialties/imports", { sub: KEEPER });
+    expect(history.body.data.map((d: { changedNothing: boolean }) => d.changedNothing)).toEqual([true, false]);
+    const changedOnly = await call("GET", "/v1/admin/specialties/imports?changedOnly=true", { sub: KEEPER });
+    expect(changedOnly.body.data).toHaveLength(1);
+    expect(changedOnly.body.data[0]).toMatchObject({ changedNothing: false, filed: 2 });
+    expect((await call("GET", "/v1/admin/specialties/imports?changedOnly=maybe", { sub: KEEPER })).status).toBe(422);
   });
 });

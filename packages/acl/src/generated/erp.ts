@@ -8,7 +8,7 @@
 // is /v1/opportunities now, the old spelling a deprecated alias), and a non-sortable
 // sort quietly falls back to the view's default.
 
-export const SCHEMA_SHA256 = "40fd1bcc8af6ef60f913d422f6a67a26203a83af0f2dae199fb3da8d251b90ba";
+export const SCHEMA_SHA256 = "fac158feeaa025844ebbfdaadc0972d394ddff92d244676e4f0d23f96cff63ac";
 
 /** Account — Sales & CRM. Served at `/v1/accounts`. */
 export interface Account {
@@ -69,6 +69,20 @@ export interface BankAccount {
   readonly account_identifier?: string; // classification: commercial_sensitive
   readonly ledger_account_id?: string; // -> LedgerAccount
   readonly is_active: boolean; // server-defaulted on create
+}
+
+/** Bank Statement Balance — Finance. Served at `/v1/bank-statement-balances`. */
+export interface BankStatementBalance {
+  readonly id: string;
+  readonly bank_account_id: string; // -> BankAccount
+  readonly statement_reference: string; // unique
+  readonly file_format: "camt053" | "mt940" | "manual" | "open_banking"; // server-defaulted on create
+  readonly opening_date?: string;
+  readonly opening_balance?: string | number;
+  readonly closing_date: string;
+  readonly closing_balance: string | number;
+  readonly currency: string; // server-defaulted on create
+  readonly lines_add_up?: boolean;
 }
 
 /** Bank Statement Line — Finance. Served at `/v1/bank-statement-lines`. */
@@ -221,6 +235,17 @@ export interface Employee {
   readonly currency: string; // server-defaulted on create
 }
 
+/** Employee Pay Component — payroll. Served at `/v1/employee-pay-components`. */
+export interface EmployeePayComponent {
+  readonly id: string;
+  readonly profile_id: string; // -> PayrollProfile
+  readonly component_id: string; // -> PayComponent
+  readonly amount: string | number; // classification: commercial_sensitive
+  readonly currency: string; // server-defaulted on create
+  readonly effective_from: string;
+  readonly effective_to?: string;
+}
+
 /** Exchange Rate — Accounting & GL. Served at `/v1/exchange-rates`. */
 export interface ExchangeRate {
   readonly id: string;
@@ -297,6 +322,27 @@ export interface GoodsReceipt {
   readonly notes?: string;
 }
 
+/** End-of-service settlement — payroll. Served at `/v1/gratuity-settlements`. */
+export interface GratuitySettlement {
+  readonly id: string;
+  readonly profile_id: string; // -> PayrollProfile
+  readonly termination_date: string;
+  readonly reason: "resignation" | "termination_by_employer" | "end_of_fixed_term" | "retirement" | "death_or_disability" | "dismissal_for_cause";
+  readonly last_basic_monthly: string | number; // classification: commercial_sensitive
+  readonly last_monthly_wage: string | number; // classification: commercial_sensitive
+  readonly unpaid_leave_days: string | number; // server-defaulted on create
+  readonly currency: string; // server-defaulted on create
+  readonly status: "draft" | "calculated" | "approved"; // server-generated (sequence); server-defaulted on create
+  readonly amount?: string | number; // classification: commercial_sensitive; server-generated (sequence)
+  readonly basis?: string; // classification: commercial_sensitive; server-generated (sequence)
+  readonly rule_set_id?: string; // server-generated (sequence)
+  readonly rule_set_verified?: boolean; // server-generated (sequence)
+  readonly calculated_by?: string; // server-generated (sequence)
+  readonly calculated_at?: string; // server-generated (sequence)
+  readonly approved_by?: string; // server-generated (sequence)
+  readonly approved_at?: string; // server-generated (sequence)
+}
+
 /** Interview — recruiting. Served at `/v1/interviews`. */
 export interface Interview {
   readonly id: string;
@@ -309,6 +355,19 @@ export interface Interview {
   readonly meeting_link?: string;
   readonly rating?: string | number;
   readonly notes?: string; // classification: pii
+}
+
+/** Inventory Opening Balance — Supply Chain & Inventory. Served at `/v1/inventory-opening-balances`. */
+export interface InventoryOpeningBalance {
+  readonly id: string;
+  readonly item_id: string; // -> Item
+  readonly warehouse_id: string; // -> Warehouse; unique
+  readonly opening_quantity?: string | number; // server-generated (sequence)
+  readonly standard_cost?: string | number; // classification: commercial_sensitive; server-generated (sequence)
+  readonly pre_revaluation_standard_cost?: string | number; // classification: commercial_sensitive
+  readonly opening_value?: string | number; // classification: commercial_sensitive; server-generated (sequence)
+  readonly currency?: string; // server-generated (sequence); server-defaulted on create
+  readonly journal_entry_id?: string; // server-generated (sequence); -> JournalEntry
 }
 
 /** Invoice — Finance. Served at `/v1/invoices`. */
@@ -518,6 +577,20 @@ export interface Opportunity {
   readonly lost_reason?: string;
 }
 
+/** Pay Component — payroll. Served at `/v1/pay-components`. */
+export interface PayComponent {
+  readonly id: string;
+  readonly code: string; // unique
+  readonly label: string;
+  readonly kind: "earning" | "deduction";
+  readonly taxable: boolean; // server-defaulted on create
+  readonly insurable: boolean; // server-defaulted on create
+  readonly pensionable: boolean; // server-defaulted on create
+  readonly basic: boolean; // server-defaulted on create
+  readonly jurisdiction?: "GB" | "EG" | "SA" | "AE";
+  readonly status: "active" | "inactive"; // server-defaulted on create
+}
+
 /** Payment — Finance. Served at `/v1/payments`. */
 export interface Payment {
   readonly id: string;
@@ -544,6 +617,94 @@ export interface PaymentBankLine {
   readonly payment_id: string; // -> Payment
   readonly bank_statement_line_id: string; // -> BankStatementLine; unique
   readonly amount: string | number;
+}
+
+/** Payroll Profile — payroll. Served at `/v1/payroll-profiles`. */
+export interface PayrollProfile {
+  readonly id: string;
+  readonly employee_id: string; // -> Employee; unique
+  readonly jurisdiction: "GB" | "EG" | "SA" | "AE";
+  readonly nationality: string; // classification: pii
+  readonly pay_frequency: "monthly" | "weekly" | "fortnightly" | "four_weekly"; // server-defaulted on create
+  readonly birth_date?: string; // classification: pii
+  readonly hire_date: string;
+  readonly termination_date?: string;
+  readonly jurisdiction_facts: string; // classification: pii
+  readonly bank_facts?: string; // classification: pii
+  readonly opening_year_to_date?: string; // classification: commercial_sensitive
+  readonly user_id?: string;
+  readonly status: "active" | "inactive"; // server-defaulted on create
+}
+
+/** Payroll Run — payroll. Served at `/v1/payroll-runs`. */
+export interface PayrollRun {
+  readonly id: string;
+  readonly run_number: string; // server-generated (sequence); server-defaulted on create; unique
+  readonly jurisdiction: "GB" | "EG" | "SA" | "AE";
+  readonly pay_frequency: "monthly" | "weekly" | "fortnightly" | "four_weekly"; // server-defaulted on create
+  readonly period_start: string;
+  readonly period_end: string;
+  readonly pay_date: string;
+  readonly status: "draft" | "calculated" | "approved" | "posted" | "paid" | "reversed"; // server-generated (sequence); server-defaulted on create
+  readonly tax_year?: string; // server-generated (sequence)
+  readonly period_number?: string | number; // server-generated (sequence)
+  readonly currency?: string; // server-generated (sequence); server-defaulted on create
+  readonly payslip_count?: string | number; // server-generated (sequence)
+  readonly refused_count?: string | number; // server-generated (sequence)
+  readonly gross_total?: string | number; // classification: commercial_sensitive; server-generated (sequence)
+  readonly deductions_total?: string | number; // classification: commercial_sensitive; server-generated (sequence)
+  readonly net_total?: string | number; // classification: commercial_sensitive; server-generated (sequence)
+  readonly employer_cost_total?: string | number; // classification: commercial_sensitive; server-generated (sequence)
+  readonly calculated_by?: string; // server-generated (sequence)
+  readonly calculated_at?: string; // server-generated (sequence)
+  readonly approved_by?: string; // server-generated (sequence)
+  readonly approved_at?: string; // server-generated (sequence)
+  readonly journal_entry_id?: string; // server-generated (sequence); -> JournalEntry
+  readonly payment_entry_id?: string; // server-generated (sequence); -> JournalEntry
+  readonly reversal_entry_id?: string; // server-generated (sequence); -> JournalEntry
+  readonly paid_at?: string; // server-generated (sequence)
+  readonly notes?: string;
+}
+
+/** Payslip — payroll. Served at `/v1/payslips`. */
+export interface Payslip {
+  readonly id: string;
+  readonly run_id: string; // -> PayrollRun
+  readonly profile_id: string; // -> PayrollProfile
+  readonly employee_id: string; // -> Employee
+  readonly status: "calculated" | "refused" | "posted" | "paid" | "reversed";
+  readonly refusal_code?: string;
+  readonly refusal_detail?: string; // classification: commercial_sensitive
+  readonly rule_set_id?: string;
+  readonly rule_set_verified?: boolean;
+  readonly currency: string; // server-defaulted on create
+  readonly gross?: string | number; // classification: commercial_sensitive
+  readonly deductions_total?: string | number; // classification: commercial_sensitive
+  readonly net?: string | number; // classification: commercial_sensitive
+  readonly employer_cost?: string | number; // classification: commercial_sensitive
+  readonly tax_year?: string;
+  readonly period_start: string;
+  readonly period_end: string;
+  readonly pay_date: string;
+  readonly year_to_date?: string; // classification: commercial_sensitive
+  readonly warnings?: string; // classification: commercial_sensitive
+  readonly paid_at?: string;
+}
+
+/** Payslip Line — payroll. Served at `/v1/payslip-lines`. */
+export interface PayslipLine {
+  readonly id: string;
+  readonly payslip_id: string; // -> Payslip
+  readonly line_number: string | number;
+  readonly code: string;
+  readonly label: string;
+  readonly kind: "earning" | "deduction" | "employer_contribution" | "information";
+  readonly amount: string | number; // classification: commercial_sensitive
+  readonly currency: string; // server-defaulted on create
+  readonly statutory: boolean; // server-defaulted on create
+  readonly basic: boolean; // server-defaulted on create
+  readonly liability?: "income_tax" | "social_insurance_employee" | "social_insurance_employer" | "pension_employee" | "pension_employer" | "student_loan" | "other_statutory" | "other_deduction" | "end_of_service";
+  readonly basis?: string; // classification: commercial_sensitive
 }
 
 /** Position — Human Resources. Served at `/v1/positions`. */
@@ -695,6 +856,8 @@ export interface Shipment {
   readonly tracking_number?: string;
   readonly shipped_at?: string;
   readonly delivered_at?: string;
+  readonly tracking_status?: "awaiting_pickup" | "in_transit" | "delivered" | "exception" | "not_reported";
+  readonly tracking_status_at?: string;
 }
 
 /** Stock Level — Supply Chain & Inventory. Served at `/v1/stock-levels`. */
@@ -907,6 +1070,16 @@ export const ERP_ENTITY_META = {
     transitions: [] as const,
     numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
+  BankStatementBalance: {
+    slug: "bank-statement-balances",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: null,
+    filterable: ["bank_account_id"] as const,
+    sortable: [] as const,
+    searchable: ["statement_reference", "currency"] as const,
+    transitions: [] as const,
+    numericFields: ["opening_balance", "closing_balance"] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
   BankStatementLine: {
     slug: "bank-statement-lines",
     legacySlug: null, // deprecated alias; never requested
@@ -1017,6 +1190,16 @@ export const ERP_ENTITY_META = {
     transitions: [] as const,
     numericFields: ["annual_salary"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
+  EmployeePayComponent: {
+    slug: "employee-pay-components",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: null,
+    filterable: ["profile_id", "component_id", "currency", "effective_from", "effective_to"] as const,
+    sortable: ["profile_id", "component_id", "currency", "effective_from", "effective_to"] as const,
+    searchable: ["currency"] as const,
+    transitions: [] as const,
+    numericFields: ["amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
   ExchangeRate: {
     slug: "exchange-rates",
     legacySlug: null, // deprecated alias; never requested
@@ -1077,6 +1260,16 @@ export const ERP_ENTITY_META = {
     transitions: [] as const,
     numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
+  GratuitySettlement: {
+    slug: "gratuity-settlements",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: "status",
+    filterable: ["profile_id", "termination_date", "reason", "status", "rule_set_id"] as const,
+    sortable: ["profile_id", "termination_date", "reason", "status", "rule_set_id"] as const,
+    searchable: ["rule_set_id"] as const,
+    transitions: ["calculate", "approve", "reopen"] as const,
+    numericFields: ["last_basic_monthly", "last_monthly_wage", "unpaid_leave_days", "amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
   Interview: {
     slug: "interviews",
     legacySlug: null, // deprecated alias; never requested
@@ -1086,6 +1279,16 @@ export const ERP_ENTITY_META = {
     searchable: [] as const,
     transitions: [] as const,
     numericFields: ["rating"] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
+  InventoryOpeningBalance: {
+    slug: "inventory-opening-balances",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: null,
+    filterable: ["item_id", "warehouse_id", "journal_entry_id"] as const,
+    sortable: [] as const,
+    searchable: ["currency"] as const,
+    transitions: [] as const,
+    numericFields: ["opening_quantity", "standard_cost", "pre_revaluation_standard_cost", "opening_value"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Invoice: {
     slug: "invoices",
@@ -1207,6 +1410,16 @@ export const ERP_ENTITY_META = {
     transitions: ["advance_to_qualification", "advance_to_proposal", "advance_to_negotiation", "win", "lose"] as const,
     numericFields: ["amount", "probability_pct"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
+  PayComponent: {
+    slug: "pay-components",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: null,
+    filterable: ["code", "label", "kind", "jurisdiction", "status"] as const,
+    sortable: ["code", "label", "kind", "jurisdiction", "status"] as const,
+    searchable: ["code", "label"] as const,
+    transitions: [] as const,
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
   Payment: {
     slug: "payments",
     legacySlug: null, // deprecated alias; never requested
@@ -1226,6 +1439,46 @@ export const ERP_ENTITY_META = {
     searchable: [] as const,
     transitions: [] as const,
     numericFields: ["amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
+  PayrollProfile: {
+    slug: "payroll-profiles",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: null,
+    filterable: ["employee_id", "jurisdiction", "pay_frequency", "hire_date", "user_id", "status"] as const,
+    sortable: ["employee_id", "jurisdiction", "pay_frequency", "hire_date", "user_id", "status"] as const,
+    searchable: ["user_id"] as const,
+    transitions: [] as const,
+    numericFields: [] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
+  PayrollRun: {
+    slug: "payroll-runs",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: "status",
+    filterable: ["run_number", "jurisdiction", "pay_frequency", "period_start", "period_end", "pay_date", "status", "journal_entry_id", "payment_entry_id", "reversal_entry_id"] as const,
+    sortable: ["run_number", "jurisdiction", "pay_frequency", "period_start", "period_end", "pay_date", "status"] as const,
+    searchable: ["run_number"] as const,
+    transitions: ["calculate", "approve", "reopen", "post", "pay", "reverse"] as const,
+    numericFields: ["period_number", "payslip_count", "refused_count", "gross_total", "deductions_total", "net_total", "employer_cost_total"] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
+  Payslip: {
+    slug: "payslips",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: null,
+    filterable: ["run_id", "employee_id", "profile_id", "status", "refusal_code", "rule_set_id", "period_end"] as const,
+    sortable: ["run_id", "employee_id", "profile_id", "status", "refusal_code", "rule_set_id", "period_end"] as const,
+    searchable: ["refusal_code", "rule_set_id"] as const,
+    transitions: [] as const,
+    numericFields: ["gross", "deductions_total", "net", "employer_cost"] as const, // compared and sorted as numbers since the ERP's ADR-0333
+  },
+  PayslipLine: {
+    slug: "payslip-lines",
+    legacySlug: null, // deprecated alias; never requested
+    stateField: null,
+    filterable: ["payslip_id", "line_number", "code", "label", "kind", "liability"] as const,
+    sortable: ["payslip_id", "line_number", "code", "label", "kind", "liability"] as const,
+    searchable: ["code", "label"] as const,
+    transitions: [] as const,
+    numericFields: ["line_number", "amount"] as const, // compared and sorted as numbers since the ERP's ADR-0333
   },
   Position: {
     slug: "positions",
@@ -1461,7 +1714,7 @@ export const ERP_ENTITY_META = {
 
 export type ErpEntityName = keyof typeof ERP_ENTITY_META;
 
-export const ERP_ENTITY_NAMES = ["Account", "AccountingBook", "Activity", "BankAccount", "BankStatementLine", "Bill", "BillLine", "BillOfMaterials", "BomLine", "Candidate", "Contact", "CostCenter", "Currency", "Department", "Employee", "ExchangeRate", "Expense", "FiscalPeriod", "FiscalYear", "FixedAsset", "GoodsReceipt", "Interview", "Invoice", "InvoiceLine", "Item", "JobApplication", "JobOpening", "JournalEntry", "JournalLine", "Lead", "LeaveRequest", "LedgerAccount", "MaintenanceOrder", "Opportunity", "Payment", "PaymentBankLine", "Position", "PriceList", "PriceListItem", "Project", "ProjectTask", "PurchaseOrder", "PurchaseOrderLine", "Quote", "QuoteLine", "SalesOrder", "SalesOrderLine", "Shipment", "StockLevel", "StockMovement", "TaxCode", "TaxJurisdiction", "TaxReturn", "TaxRule", "Timesheet", "Vendor", "Warehouse", "WhtCertificate", "WorkOrder"] as const;
+export const ERP_ENTITY_NAMES = ["Account", "AccountingBook", "Activity", "BankAccount", "BankStatementBalance", "BankStatementLine", "Bill", "BillLine", "BillOfMaterials", "BomLine", "Candidate", "Contact", "CostCenter", "Currency", "Department", "Employee", "EmployeePayComponent", "ExchangeRate", "Expense", "FiscalPeriod", "FiscalYear", "FixedAsset", "GoodsReceipt", "GratuitySettlement", "Interview", "InventoryOpeningBalance", "Invoice", "InvoiceLine", "Item", "JobApplication", "JobOpening", "JournalEntry", "JournalLine", "Lead", "LeaveRequest", "LedgerAccount", "MaintenanceOrder", "Opportunity", "PayComponent", "Payment", "PaymentBankLine", "PayrollProfile", "PayrollRun", "Payslip", "PayslipLine", "Position", "PriceList", "PriceListItem", "Project", "ProjectTask", "PurchaseOrder", "PurchaseOrderLine", "Quote", "QuoteLine", "SalesOrder", "SalesOrderLine", "Shipment", "StockLevel", "StockMovement", "TaxCode", "TaxJurisdiction", "TaxReturn", "TaxRule", "Timesheet", "Vendor", "Warehouse", "WhtCertificate", "WorkOrder"] as const;
 
 /** Entities carrying a lifecycle, and the transitions each accepts. */
 export type ErpTransition = {
@@ -1471,6 +1724,7 @@ export type ErpTransition = {
   readonly Expense: "submit" | "approve" | "reimburse" | "reject";
   readonly FiscalPeriod: "start_close" | "close" | "reopen" | "lock";
   readonly FixedAsset: "send_to_maintenance" | "return_to_service" | "retire" | "dispose";
+  readonly GratuitySettlement: "calculate" | "approve" | "reopen";
   readonly Invoice: "send" | "mark_overdue" | "mark_paid" | "void";
   readonly JobApplication: "begin_review" | "shortlist" | "schedule_interview" | "make_offer" | "hire" | "reject" | "move_to_pool";
   readonly JobOpening: "publish" | "pause" | "resume" | "close" | "reopen";
@@ -1480,6 +1734,7 @@ export type ErpTransition = {
   readonly MaintenanceOrder: "schedule" | "start" | "complete" | "cancel";
   readonly Opportunity: "advance_to_qualification" | "advance_to_proposal" | "advance_to_negotiation" | "win" | "lose";
   readonly Payment: "submit" | "complete" | "fail" | "refund";
+  readonly PayrollRun: "calculate" | "approve" | "reopen" | "post" | "pay" | "reverse";
   readonly Project: "activate" | "hold" | "resume" | "complete" | "cancel";
   readonly ProjectTask: "start" | "submit_review" | "complete" | "cancel";
   readonly PurchaseOrder: "submit" | "approve" | "receive" | "close" | "cancel";

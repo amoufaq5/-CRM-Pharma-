@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { PoolClient } from "pg";
 
 import { NOTIFICATION_KINDS, type NotificationKind } from "./kinds.js";
-import { NOTICE_LOCALES, NOTICE_TEXT, noticeText, type NoticeParams } from "./notice-text.js";
+import { NOTICE_LOCALES, NOTICE_TEXT, noticeText, renderStoredNotice, showNotice, type NoticeParams } from "./notice-text.js";
 import { raiseNotification } from "./raise.js";
 
 /**
@@ -238,5 +238,61 @@ describe("notice texts (docs/ADR-0027)", () => {
         dedupKey: "k",
       }),
     ).rejects.toThrow(/call_plan_returned raised as call_plan_approved/);
+  });
+});
+
+/**
+ * A stored notice shown in its reader's language (docs/ADR-0029): only when its facts reproduce the
+ * stored words, so a translation always says what the original said.
+ */
+describe("a stored notice in the reader's language", () => {
+  it("keeps every sample's facts, through JSON, and renders them back to the same words in every language", () => {
+    for (const kind of NOTIFICATION_KINDS) {
+      for (const params of SAMPLES[kind] as readonly unknown[]) {
+        const text = noticeText(kind, params as never);
+        const stored = JSON.parse(JSON.stringify(text.params)) as unknown;
+        for (const locale of NOTICE_LOCALES) {
+          expect(renderStoredNotice(kind, stored, locale), `${kind} ${locale}`).toEqual(text.copies[locale]);
+        }
+      }
+    }
+  });
+
+  const text = noticeText("call_plan_submitted", { repName: "Omar Saleh", cycleCode: "C-2026-03" });
+  const stored = { kind: text.kind, ...text.copies.en, locale: "en", text_params: text.params };
+
+  it("renders an English notice in Arabic for a reader who reads Arabic, and says so", () => {
+    const shown = showNotice(stored, "ar");
+    expect(shown).toEqual({ ...text.copies.ar, locale: "ar", text: "rendered" });
+  });
+
+  it("shows the words as written to a reader of the language they were written in", () => {
+    expect(showNotice(stored, "en")).toEqual({ ...text.copies.en, locale: "en", text: "stored" });
+  });
+
+  it("shows a notice with no facts as written", () => {
+    expect(showNotice({ ...stored, text_params: null }, "ar")).toEqual({ ...text.copies.en, locale: "en", text: "stored" });
+  });
+
+  it("shows it as written when the facts do not reproduce the stored words (a name changed since)", () => {
+    const renamed = { ...stored, text_params: { repName: "Omar S.", cycleCode: "C-2026-03" } };
+    expect(showNotice(renamed, "ar").text).toBe("stored");
+    expect(showNotice(renamed, "ar").subject).toBe(text.copies.en.subject);
+  });
+
+  it("shows it as written when the wording it was stored with is not today's", () => {
+    expect(showNotice({ ...stored, body: "An older wording of the same notice." }, "ar").text).toBe("stored");
+  });
+
+  it("refuses facts it cannot trust: an unknown kind, a non-object, a missing fact", () => {
+    expect(renderStoredNotice("a_kind_from_the_future", { a: 1 }, "en")).toBeNull();
+    expect(renderStoredNotice("call_plan_submitted", ["x"], "en")).toBeNull();
+    expect(renderStoredNotice("call_plan_submitted", "x", "en")).toBeNull();
+    expect(renderStoredNotice("call_plan_submitted", { cycleCode: "C1" }, "en")).toBeNull();
+    expect(renderStoredNotice("disclosure_deadline_passed", { year: 2025 }, "ar")).toBeNull();
+  });
+
+  it("treats a stored language it does not know as English, which every notice before 0270 was", () => {
+    expect(showNotice({ ...stored, locale: "fr" }, "ar")).toEqual({ ...text.copies.ar, locale: "ar", text: "rendered" });
   });
 });

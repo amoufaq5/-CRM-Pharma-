@@ -59,7 +59,7 @@ export const en = {
   receivedAgo: "Received {ago}",
   readAgo: "read {ago}",
   inboxNote:
-    "Shown as the server wrote it, in the language you chose on the More screen, or your company's default if you have not chosen. A notice keeps the language it was written in. Marking a notice read keeps the first time you read it, on every device you use.",
+    "Shown in the language you chose on the More screen, or your company's default if you have not chosen. A notice written in another language is shown in yours when the server still has the facts it was written from and they reproduce what it said; otherwise it is shown as it was written. Marking a notice read keeps the first time you read it, on every device you use.",
   needsNetworkToMark: "Marking read needs a network: your inbox is kept on the server, so another device sees the same thing.",
   badgeLabel: { one: "{count} unread notice", other: "{count} unread notices" },
   notFoundNotice: "That notice is no longer in your inbox — it may have been removed by the retention rule.",
@@ -67,4 +67,7 @@ export const en = {
   notAllowed: "This is not yours to see.",
   noNetworkRead: "No network, so the server could not be asked. What was loaded before is still shown.",
   refresh: "Refresh",
+  noticeRendered: "Shown in your language. It was written in {language}.",
+  language_en: "English",
+  language_ar: "Arabic",
 } satisfies Catalog;

@@ -111,9 +111,14 @@ describe("the disclosure deadline", () => {
           year(2027, "not_yet"),
         ],
         notified: 5,
+        remembered: 0,
       }),
     ).toBe(
       "disclosure2025=passed due=2026-06-30 outstanding=SA unplaced=0 disclosureNotices=2 disclosure2026=passed due=2027-06-30 outstanding=SA unplaced=2 disclosureNotices=3",
     );
+    // Years answered from their settled marker are counted, when there are any (docs/ADR-0029).
+    expect(
+      summariseDisclosureDeadline({ on: "2027-07-03", years: [year(2026, "finished", { remembered: true })], notified: 0, remembered: 3 }),
+    ).toBe("disclosure2026=finished due=2027-06-30 outstanding=none unplaced=0 disclosureNotices=0 disclosureRemembered=3");
   });
 });

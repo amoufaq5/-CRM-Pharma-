@@ -128,6 +128,8 @@ describe("the transfers-of-value disclosure, through the API", () => {
         );
         // The per-country deadlines and notice languages this suite sets (docs/ADR-0027).
         await tx.query("DELETE FROM crm.tov_country_deadline WHERE tenant_id = $1", [t]);
+        // The settled-year markers the reminder keeps (docs/ADR-0029): a cache, cleared with its data.
+        await tx.query("DELETE FROM crm.tov_year_settled WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.rep_language WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.config_change WHERE tenant_id = $1 AND table_name IN ('tov_country_deadline', 'company_language')", [t]);
         // The deadline reminders this suite raises (docs/ADR-0024), so a rerun starts unreminded.
@@ -590,6 +592,94 @@ describe("the transfers-of-value disclosure, through the API", () => {
     }
     // Rolled back: finished again.
     expect(yearOf(await remind("2027-07-05"), 2026).stage).toBe("finished");
+  });
+
+  it("does not read a settled year again until something it reads changes (docs/ADR-0029)", async () => {
+    // The pass before this one read 2026, found it finished and remembered it.
+    const first = await remind("2027-07-06");
+    expect(yearOf(first, 2026)).toMatchObject({ stage: "finished", countries: ["AE"], finalCountries: ["AE"], remembered: true });
+    expect(first.remembered).toBeGreaterThanOrEqual(1);
+    const marker = await sql<{ outcome: string; countries: string[]; rules_version: number }>(
+      "SELECT outcome, countries, rules_version FROM crm.tov_year_settled WHERE reporting_year = 2026",
+    );
+    expect(marker).toEqual([{ outcome: "finished", countries: ["AE"], rules_version: 1 }]);
+    // 2025 is not finished, so it has no marker and is read every pass.
+    expect(yearOf(first, 2025)).toMatchObject({ stage: "passed" });
+    expect(yearOf(first, 2025).remembered).toBeUndefined();
+    expect(await sql("SELECT 1 FROM crm.tov_year_settled WHERE reporting_year = 2025")).toEqual([]);
+
+    // A 2026 transfer moves to another country: the digest differs, the year is read, found
+    // unfinished for SA, and loses its marker.
+    const moveTo = (country: string): Promise<unknown> =>
+      withTenantContext(fx, TENANT, async (tx) => {
+        await tx.query("ALTER TABLE crm.marketing_request DISABLE TRIGGER USER");
+        try {
+          await tx.query("UPDATE crm.marketing_request SET hcp_country = $2 WHERE id = $1", [ids["m1"], country]);
+        } finally {
+          await tx.query("ALTER TABLE crm.marketing_request ENABLE TRIGGER USER");
+        }
+      });
+    await moveTo("SA");
+    try {
+      const moved = yearOf(await remind("2027-07-06"), 2026);
+      expect(moved.remembered).toBeUndefined();
+      expect(moved).toMatchObject({ stage: "passed", countries: ["AE", "SA"], outstanding: ["SA"] });
+      expect(await sql("SELECT 1 FROM crm.tov_year_settled WHERE reporting_year = 2026")).toEqual([]);
+    } finally {
+      await moveTo("AE");
+    }
+    // Back: read in full, finished, remembered again; the pass after answers from the marker.
+    expect(yearOf(await remind("2027-07-06"), 2026)).toMatchObject({ stage: "finished" });
+    expect(yearOf(await remind("2027-07-06"), 2026).remembered).toBe(true);
+
+    // A marker older than a week is read again, whatever its digest says, and renewed.
+    await sql("UPDATE crm.tov_year_settled SET checked_at = now() - interval '8 days' WHERE reporting_year = 2026");
+    const stale = yearOf(await remind("2027-07-06"), 2026);
+    expect(stale.remembered).toBeUndefined();
+    expect(stale.stage).toBe("finished");
+    expect(
+      await sql<{ fresh: boolean }>("SELECT checked_at > now() - interval '1 minute' AS fresh FROM crm.tov_year_settled WHERE reporting_year = 2026"),
+    ).toEqual([{ fresh: true }]);
+    // One taken under other placement rules is read again too.
+    await sql("UPDATE crm.tov_year_settled SET rules_version = 99 WHERE reporting_year = 2026");
+    expect(yearOf(await remind("2027-07-06"), 2026).remembered).toBeUndefined();
+    expect(await sql("SELECT rules_version FROM crm.tov_year_settled WHERE reporting_year = 2026")).toEqual([{ rules_version: 1 }]);
+
+    // The screen reads the year fresh whatever the marker says, and another tenant sees no marker.
+    expect(await withTenantContext(fx, OTHER, async (tx) => (await tx.query("SELECT 1 FROM crm.tov_year_settled")).rows)).toEqual([]);
+  });
+
+  it("tells a late year once, whatever date it is late against, and an approaching one again for a moved date (docs/ADR-0029)", async () => {
+    // 2025 (AE) was told it is late against the code's date by the first reminder test.
+    const holders = await reminded("2027-07-06");
+    const lateKey = (key: string): Promise<{ n: string }[]> =>
+      sql<{ n: string }>("SELECT count(*)::text AS n FROM crm.notification WHERE dedup_key = $1", [key]);
+    expect(await lateKey("disclosure_deadline:2025:passed")).toEqual([{ n: String(holders.length) }]);
+
+    // AE is given its own date. 2025 is now late against 31 March 2026, a key of its own; nobody is
+    // told again that 2025 is late, because everybody already knows.
+    const reason = "national code requires publication by 31 March";
+    expect((await call("PUT", "/v1/disclosure/deadlines/AE", { body: { month: 3, day: 31, reason } })).status).toBe(200);
+    try {
+      const moved = yearOf(await remind("2027-07-06"), 2025);
+      expect(moved.groups).toMatchObject([{ deadline: "2026-03-31", stage: "passed", nationalFor: ["AE"], notified: 0, alreadyToldLate: holders.length }]);
+      expect(await lateKey("disclosure_deadline:2025:2026-03-31:passed")).toEqual([{ n: "0" }]);
+      // Moved again: still told nobody.
+      expect((await call("PUT", "/v1/disclosure/deadlines/AE", { body: { month: 4, day: 30, reason } })).status).toBe(200);
+      expect(yearOf(await remind("2027-07-06"), 2025).notified).toBe(0);
+
+      // Somebody who was never told it is late — here, one holder whose notice is gone — is told.
+      const one = holders[0]!;
+      await sql("DELETE FROM crm.notification WHERE dedup_key = 'disclosure_deadline:2025:passed' AND recipient_rep_profile_id = $1", [one]);
+      const fresh = yearOf(await remind("2027-07-06"), 2025);
+      expect(fresh.notified).toBe(1);
+      expect(fresh.groups[0]).toMatchObject({ notified: 1, alreadyToldLate: holders.length - 1 });
+      expect(
+        await sql<{ r: string }>("SELECT recipient_rep_profile_id::text AS r FROM crm.notification WHERE dedup_key = 'disclosure_deadline:2025:2026-04-30:passed'"),
+      ).toEqual([{ r: one }]);
+    } finally {
+      await call("DELETE", "/v1/disclosure/deadlines/AE", { body: { reason: "the national code was withdrawn" } });
+    }
   });
 
   it("refuses to serve a stored file that no longer matches its digest, and records no download of it", async () => {

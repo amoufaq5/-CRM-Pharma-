@@ -49,6 +49,26 @@ describe("the inbox", () => {
     expect(renderInboxPage(Date.now())).toContain('<span class="name" lang="en" dir="ltr">Subject 2</span>');
   });
 
+  it("says when the server wrote a notice again in the reader's language, and in which it was written (docs/ADR-0029)", async () => {
+    const server = installFakeServer();
+    server.answer("GET", "/v1/notifications?limit=100", {
+      status: 200,
+      body: {
+        data: [
+          { ...item(A, null), locale: "ar", written_locale: "en", text: "rendered", subject: "تعذّر حفظ زيارة" },
+          { ...item(B, null), locale: "ar", written_locale: "ar", text: "stored", subject: "زيارة" },
+        ],
+      },
+    });
+    server.answer("GET", "/v1/notifications/unread-count", { status: 200, body: { count: 2 } });
+    await loadInbox();
+    const html = renderInboxPage(Date.now());
+    expect(html).toContain("Shown in your language. It was written in English.");
+    expect(html.split("Shown in your language").length).toBe(2);
+    setLocale("ar");
+    expect(renderInboxPage(Date.now())).toContain("معروض بلغتك. كُتب بالإنجليزية.");
+  });
+
   it("lists notices, marks the unread ones, and offers mark-all", async () => {
     const server = installFakeServer();
     server.answer("GET", "/v1/notifications?limit=100", { status: 200, body: { data: [item(A, null, "urgent"), item(B, "2026-11-02T00:00:00.000Z")] } });
