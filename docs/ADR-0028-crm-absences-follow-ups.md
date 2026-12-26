@@ -234,14 +234,15 @@ binaries as `crm_app` against a fresh database, authenticated by an identity-pro
   answers but no CHECK can.~~ Closed by ADR-0030 §2: a trigger asks the same deciders function at the moment of the decision.
 - **Withdrawing, posting and reimbursing still ask supervision alone.** They are not decisions a
   delegate stands in for: withdrawing needs the ERP's refusal first, and posting is a hand-over.
+  Reviewed and kept by ADR-0031 §4.
 - ~~**A person's zone has no history.** `set_by` and `updated_at` say who set the current one; the
   previous zone is not kept. Each absence keeps the zone it was read in, which is what matters for
   reading it later.~~ Closed by ADR-0030 §3.
 - ~~**The expense queue asks the deciders function per candidate claim.** It is narrowed first to the
   caller's team and to absences naming them, so it is one call per claim the caller could plausibly
   decide; a company with thousands of claims waiting on one manager would want it set-based.~~ Closed by ADR-0030 §4: asked once per claimant, measured before and after.
-- **The marketing queue's per-request cost** (ADR-0025) is unchanged.
-- **The browser harness covers the absences screen and the expense decision queue, not the marketing
-  queue or the four-eyes block.** Those are exercised through HTTP in the contract tests only.
-- **An all-away episode ends only on a sweep.** A decider who comes back closes the episode at the
-  next scheduler pass (or the next absence route call that re-asks), not at the instant they return.
+- ~~**The marketing queue's per-request cost** (ADR-0025) is unchanged.~~ Closed by ADR-0031 §1: asked once per distinct step, measured before and after.
+- ~~**The browser harness covers the absences screen and the expense decision queue, not the marketing
+  queue or the four-eyes block.** Those are exercised through HTTP in the contract tests only.~~ Closed by ADR-0031 §3.
+- ~~**An all-away episode ends only on a sweep.** A decider who comes back closes the episode at the
+  next scheduler pass (or the next absence route call that re-asks), not at the instant they return.~~ Closed by ADR-0031 §2: the episode carries the end the calendar gives it, and a write that lets somebody decide ends it at once.

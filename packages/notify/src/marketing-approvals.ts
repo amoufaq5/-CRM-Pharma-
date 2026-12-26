@@ -7,7 +7,7 @@ import { raiseNotification } from "./raise.js";
  * Telling whoever may decide a marketing request's pending step that it waits for them (0146,
  * 0250, docs/ADR-0025).
  *
- * WHO comes from `crm.marketing_request_deciders`, which reads the absence calendar: a supervisor
+ * WHO comes from `crm.marketing_step_deciders` (asked once per distinct step, 0310), which reads the absence calendar: a supervisor
  * or marketing approver away while somebody else can decide is not asked; their marketing delegate
  * is, in their place; and when everybody who could decide is away they are all asked, marked
  * away. Because the answer changes while a request waits — an absence starts at 13:00, ends at
@@ -35,6 +35,9 @@ export interface MarketingApprovalSweep {
   readonly adminsTold: number;
 }
 
+/** Stands for "nobody signed" in the sweep's join, so a NULL signer compares equal to itself. Never a rep's id. */
+const NO_ONE = "00000000-0000-0000-0000-000000000000";
+
 interface Row {
   readonly request_id: string;
   readonly step: "manager" | "marketing";
@@ -56,7 +59,28 @@ interface Row {
   readonly back_until: string | null;
 }
 
+// The deciders are asked once per distinct step — who filed it, which step, who signed the manager
+// step or for whom — not once per request (0310, docs/ADR-0031), as the approval queue does.
 const SQL = `
+  WITH pend AS MATERIALIZED (
+    SELECT r.id, r.pending_step, r.rep_profile_id, r.manager_decided_by, r.manager_decided_for, r.estimated_cost,
+           r.currency, r.request_type, r.hcp_name, r.planned_on, r.created_at
+      FROM crm.marketing_request r
+     WHERE r.tenant_id = $1 AND r.pending_step IS NOT NULL
+       AND ($2::uuid IS NULL OR r.id = $2::uuid)
+  ),
+  keys AS MATERIALIZED (
+    SELECT DISTINCT p.rep_profile_id, p.pending_step, p.manager_decided_by, p.manager_decided_for FROM pend p
+  ),
+  dec AS MATERIALIZED (
+    SELECT k.rep_profile_id AS requester, k.pending_step AS step,
+           coalesce(k.manager_decided_by, '${NO_ONE}'::uuid) AS mby,
+           coalesce(k.manager_decided_for, '${NO_ONE}'::uuid) AS mfor,
+           d.rep_profile_id, d.standing, d.on_behalf_of, d.away
+      FROM keys k
+      CROSS JOIN LATERAL crm.marketing_step_deciders(k.rep_profile_id, k.pending_step, k.manager_decided_by,
+                                                     k.manager_decided_for, $3::timestamptz) d
+  )
   SELECT r.id::text AS request_id, r.pending_step AS step, rp.display_name AS rep_name,
          r.estimated_cost::text AS estimated_cost, r.currency::text AS currency, r.request_type,
          r.hcp_name, r.planned_on::text AS planned_on,
@@ -64,12 +88,12 @@ const SQL = `
          d.on_behalf_of::text AS on_behalf_of, d.away, r.rep_profile_id::text AS requester,
          CASE WHEN d.away THEN crm.absence_ends_at(d.rep_profile_id, $3::timestamptz)::text END AS back_at,
          CASE WHEN d.away THEN crm.absence_until(d.rep_profile_id, $3::timestamptz) END AS back_until
-    FROM crm.marketing_request r
+    FROM pend r
     JOIN crm.rep_profile rp ON rp.id = r.rep_profile_id
-    CROSS JOIN LATERAL crm.marketing_request_deciders(r.id, $3::timestamptz) d
+    JOIN dec d ON d.requester = r.rep_profile_id AND d.step = r.pending_step
+              AND d.mby = coalesce(r.manager_decided_by, '${NO_ONE}'::uuid)
+              AND d.mfor = coalesce(r.manager_decided_for, '${NO_ONE}'::uuid)
     LEFT JOIN crm.rep_profile ob ON ob.id = d.on_behalf_of
-   WHERE r.tenant_id = $1 AND r.pending_step IS NOT NULL
-     AND ($2::uuid IS NULL OR r.id = $2::uuid)
    ORDER BY r.created_at, r.id, d.rep_profile_id
    LIMIT 5000`;
 
@@ -84,13 +108,13 @@ export async function notifyPendingMarketingApprovals(
     [tenantId, opts.onlyRequestId ?? null],
   );
   const waiting = Number(pending[0]?.n ?? 0);
-  // An empty queue skips the decider query, whose planning is most of a tick's cost for it. An
-  // episode left open by a step since decided is still closed.
-  if (waiting === 0) {
-    await closeEpisodes(tx, tenantId, opts.onlyRequestId ?? null, []);
-    return { pending: 0, told: 0, allAway: 0, adminsTold: 0 };
-  }
-  const { rows } = await tx.query<Row>(SQL, [tenantId, opts.onlyRequestId ?? null, opts.asOf ?? new Date()]);
+  const at = opts.asOf ?? new Date();
+  // Episodes first (0310, docs/ADR-0031): one whose return has passed ended then, and one whose step
+  // is no longer all-away ends now, before this pass decides what is still all-away.
+  await tx.query("SELECT crm.settle_marketing_all_away_episodes($1, $2, $3)", [tenantId, opts.onlyRequestId ?? null, at]);
+  // An empty queue skips the decider query, whose planning is most of a tick's cost for it.
+  if (waiting === 0) return { pending: 0, told: 0, allAway: 0, adminsTold: 0 };
+  const { rows } = await tx.query<Row>(SQL, [tenantId, opts.onlyRequestId ?? null, at]);
   let told = 0;
   for (const n of rows) {
     const result = await raiseNotification(tx, tenantId, {
@@ -120,13 +144,7 @@ export async function notifyPendingMarketingApprovals(
   }
   const ids = new Set(rows.map((r) => r.request_id));
   const allAwayIds = [...ids].filter((id) => rows.filter((r) => r.request_id === id).every((r) => r.away));
-  const adminsTold = await tellAdministrators(tx, tenantId, rows, allAwayIds);
-  await closeEpisodes(
-    tx,
-    tenantId,
-    opts.onlyRequestId ?? null,
-    allAwayIds.map((id) => `${id}:${rows.find((r) => r.request_id === id)!.step}`),
-  );
+  const adminsTold = await tellAdministrators(tx, tenantId, rows, allAwayIds, at);
   return { pending: waiting, told, allAway: allAwayIds.length, adminsTold };
 }
 
@@ -134,31 +152,31 @@ export async function notifyPendingMarketingApprovals(
  * EVERYBODY WHO COULD DECIDE IS AWAY (0280, docs/ADR-0028). The away deciders are asked anyway,
  * above; the administrators are told too, because they are the ones who can name another marketing
  * approver. Once per EPISODE: a spell that starts when a pass finds every decider of the step away
- * and ends when a pass finds somebody present again, or the step decided. The notice's key names
- * the episode, so the same spell is told once and a later one is told again.
+ * and ends at the moment somebody can decide again. Since 0310 (docs/ADR-0031) that moment is the
+ * database's: the episode is opened with the end the absence calendar gives it, and a write that
+ * lets somebody decide (a cancelled absence, a new approver, the step decided) ends it in its own
+ * transaction, so a decider who comes back and leaves again between two passes makes two episodes.
+ * The notice's key names the episode, so the same spell is told once and a later one is told again.
  */
 async function tellAdministrators(
   tx: PoolClient,
   tenantId: string,
   rows: readonly Row[],
   allAwayIds: readonly string[],
+  at: Date,
 ): Promise<number> {
   let told = 0;
   for (const id of allAwayIds) {
     const deciders = rows.filter((r) => r.request_id === id);
     const first = deciders[0]!;
-    await tx.query(
-      `INSERT INTO crm.marketing_all_away_episode (tenant_id, marketing_request_id, step)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (tenant_id, marketing_request_id, step) WHERE ended_at IS NULL DO NOTHING`,
-      [tenantId, id, first.step],
+    // The episode covering this moment, opened if none does; its end is the moment the calendar
+    // says somebody can decide again (0310, docs/ADR-0031).
+    const { rows: episode } = await tx.query<{ id: string | null }>(
+      "SELECT crm.open_marketing_all_away_episode($1, $2, $3, $4)::text AS id",
+      [tenantId, id, first.step, at],
     );
-    const { rows: episode } = await tx.query<{ id: string }>(
-      `SELECT id::text AS id FROM crm.marketing_all_away_episode
-        WHERE tenant_id = $1 AND marketing_request_id = $2 AND step = $3 AND ended_at IS NULL`,
-      [tenantId, id, first.step],
-    );
-    const episodeId = episode[0]!.id;
+    const episodeId = episode[0]?.id ?? null;
+    if (episodeId === null) continue;
     const soonest = deciders
       .filter((d) => d.back_at !== null)
       .sort((a, b) => Date.parse(a.back_at!) - Date.parse(b.back_at!))[0];
@@ -189,24 +207,4 @@ async function tellAdministrators(
     }
   }
   return told;
-}
-
-/**
- * Ends every open episode in scope whose request and step is no longer all-away: somebody can decide
- * it now, or the step was decided, refused or cancelled. `stillAway` holds `requestId:step` pairs.
- */
-async function closeEpisodes(
-  tx: PoolClient,
-  tenantId: string,
-  onlyRequestId: string | null,
-  stillAway: readonly string[],
-): Promise<void> {
-  await tx.query(
-    `UPDATE crm.marketing_all_away_episode e
-        SET ended_at = GREATEST(clock_timestamp(), e.started_at)
-      WHERE e.tenant_id = $1 AND e.ended_at IS NULL
-        AND ($2::uuid IS NULL OR e.marketing_request_id = $2::uuid)
-        AND NOT ((e.marketing_request_id::text || ':' || e.step) = ANY ($3::text[]))`,
-    [tenantId, onlyRequestId, [...stillAway]],
-  );
 }

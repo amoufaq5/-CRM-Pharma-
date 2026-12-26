@@ -277,9 +277,9 @@ marketing queue's cost, the four-eyes block in a browser and the drift computati
   had the standing to decide that step; the route does.
 - **The company has one time zone.** A company spanning zones reads every part-day absence in one of
   them.
-- **The marketing queue asks for every waiting request's deciders.** It is one function call per
+- ~~**The marketing queue asks for every waiting request's deciders.** It is one function call per
   pending request in the company, before the 500-row limit. Cheap at today's volumes; a company with
-  thousands of requests waiting would want the deciders filtered first.
+  thousands of requests waiting would want the deciders filtered first.~~ Closed by ADR-0031 §1.
 - **The new screens were not driven in a browser.** The browser harness has no step for absences,
   the marketing queue or the four-eyes block, and its stock-count section needs updating for count
   approval before it can reach them.
