@@ -227,19 +227,19 @@ binaries as `crm_app` against a fresh database, authenticated by an identity-pro
 - **No email or push was observed.** The notices are written and their push titles exist; the harness
   configures no SMTP server or push credentials, so delivery is covered by the existing channel tests
   only.
-- **The away floor is not refused by the row for expense claims.** The trigger checks a delegate's
+- ~~**The away floor is not refused by the row for expense claims.** The trigger checks a delegate's
   decision; a supervisor who is away while somebody else could decide is refused by the route only,
   as for stock counts and marketing. Refusing it in the row would need the row to know whether the
   approver is away at decision time and that others were present, which `crm.expense_claim_deciders`
-  answers but no CHECK can.
+  answers but no CHECK can.~~ Closed by ADR-0030 §2: a trigger asks the same deciders function at the moment of the decision.
 - **Withdrawing, posting and reimbursing still ask supervision alone.** They are not decisions a
   delegate stands in for: withdrawing needs the ERP's refusal first, and posting is a hand-over.
-- **A person's zone has no history.** `set_by` and `updated_at` say who set the current one; the
+- ~~**A person's zone has no history.** `set_by` and `updated_at` say who set the current one; the
   previous zone is not kept. Each absence keeps the zone it was read in, which is what matters for
-  reading it later.
-- **The expense queue asks the deciders function per candidate claim.** It is narrowed first to the
+  reading it later.~~ Closed by ADR-0030 §3.
+- ~~**The expense queue asks the deciders function per candidate claim.** It is narrowed first to the
   caller's team and to absences naming them, so it is one call per claim the caller could plausibly
-  decide; a company with thousands of claims waiting on one manager would want it set-based.
+  decide; a company with thousands of claims waiting on one manager would want it set-based.~~ Closed by ADR-0030 §4: asked once per claimant, measured before and after.
 - **The marketing queue's per-request cost** (ADR-0025) is unchanged.
 - **The browser harness covers the absences screen and the expense decision queue, not the marketing
   queue or the four-eyes block.** Those are exercised through HTTP in the contract tests only.

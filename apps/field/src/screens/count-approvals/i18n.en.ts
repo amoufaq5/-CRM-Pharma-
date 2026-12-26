@@ -124,4 +124,9 @@ export const en = {
   clearPersonZone: "Use the company's time zone",
   personZoneSaved: "Saved. Their part-day absences recorded from now on are read in this zone; those already recorded keep theirs.",
   personZoneCleared: "Saved. Their part-day absences are read in the company's time zone again.",
+  zoneHistorySummary: "Earlier changes to their time zone ({count})",
+  zoneHistoryLine: "{when}: from {from} to {to}, by {name}",
+  zoneHistoryFirstLine: "{when}: {to}, by {name} (the zone before it was not recorded)",
+  zoneHistoryCompany: "the company's time zone",
+  zoneHistoryNone: "Their time zone has not been changed.",
 } satisfies Catalog;

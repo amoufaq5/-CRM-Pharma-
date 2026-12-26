@@ -275,7 +275,8 @@ export async function absencePeople(tx: PoolClient, actor: string): Promise<read
   const { rows } = await tx.query<AbsencePerson>(
     `SELECT x.rep_profile_id, x.display_name, x.may_record,
             CASE WHEN x.may_record THEN crm.rep_time_zone(x.id) END AS time_zone,
-            (x.may_record AND EXISTS (SELECT 1 FROM crm.rep_calendar c WHERE c.rep_profile_id = x.id)) AS own_time_zone
+            (x.may_record AND EXISTS (SELECT 1 FROM crm.rep_calendar c
+                                       WHERE c.rep_profile_id = x.id AND c.time_zone IS NOT NULL)) AS own_time_zone
        FROM (SELECT id, id::text AS rep_profile_id, display_name, crm.may_record_absence_for($1, id) AS may_record
                FROM crm.rep_profile WHERE status = 'active') x
       ORDER BY x.display_name, x.id`,
@@ -286,6 +287,24 @@ export async function absencePeople(tx: PoolClient, actor: string): Promise<read
 
 // ---- a person's own time zone (0280, docs/ADR-0028) ---------------------------------------------
 
+/**
+ * One change of a person's own zone (0300, docs/ADR-0030), written by the database whenever the
+ * zone changes. A null zone is the company's. `previous_known` is false only for the first row of a
+ * zone set before the history existed, whose previous zone was never recorded.
+ */
+export interface TimeZoneChange {
+  readonly id: string;
+  readonly previous_time_zone: string | null;
+  readonly new_time_zone: string | null;
+  readonly previous_known: boolean;
+  readonly changed_by: string;
+  readonly changed_by_name: string;
+  readonly changed_at: string;
+}
+
+/** How many changes the history answers: newest first. A person's zone changes rarely. */
+export const TIME_ZONE_HISTORY_LIMIT = 50;
+
 export interface PersonCalendar {
   readonly rep_profile_id: string;
   /** The zone their part-day absences are read in: their own, else the company's. */
@@ -293,16 +312,28 @@ export interface PersonCalendar {
   /** True when they keep their own; false when it is the company's. */
   readonly own: boolean;
   readonly company_time_zone: string;
+  /** Who changed it, when, from what to what — newest first, at most `TIME_ZONE_HISTORY_LIMIT` (0300). */
+  readonly history: readonly TimeZoneChange[];
 }
 
 export async function personCalendar(tx: PoolClient, repProfileId: string): Promise<PersonCalendar> {
-  const { rows } = await tx.query<PersonCalendar>(
+  const { rows } = await tx.query<Omit<PersonCalendar, "history">>(
     `SELECT $1::text AS rep_profile_id, crm.rep_time_zone($1::uuid) AS time_zone,
-            EXISTS (SELECT 1 FROM crm.rep_calendar c WHERE c.rep_profile_id = $1::uuid) AS own,
+            EXISTS (SELECT 1 FROM crm.rep_calendar c WHERE c.rep_profile_id = $1::uuid AND c.time_zone IS NOT NULL) AS own,
             crm.company_time_zone((SELECT tenant_id FROM crm.rep_profile WHERE id = $1::uuid)) AS company_time_zone`,
     [repProfileId],
   );
-  return rows[0]!;
+  const history = await tx.query<TimeZoneChange>(
+    `SELECT h.id::text, h.previous_time_zone, h.new_time_zone, h.previous_known, h.changed_by::text,
+            r.display_name AS changed_by_name, to_char(h.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS changed_at
+       FROM crm.rep_calendar_change h
+       JOIN crm.rep_profile r ON r.id = h.changed_by
+      WHERE h.rep_profile_id = $1::uuid
+      ORDER BY h.changed_at DESC, h.id DESC
+      LIMIT $2`,
+    [repProfileId, TIME_ZONE_HISTORY_LIMIT],
+  );
+  return { ...rows[0]!, history: history.rows };
 }
 
 /**
@@ -322,7 +353,12 @@ export async function setPersonTimeZone(
       if (!(await mayRecordAbsenceFor(tx, setBy, repProfileId))) {
         throw new RepAbsenceError("not_allowed", "only the person, a manager over them or an administrator sets their time zone");
       }
-      await tx.query("DELETE FROM crm.rep_calendar WHERE rep_profile_id = $1", [repProfileId]);
+      // An UPDATE to a null zone, not a DELETE (0300): going back to the company's zone is a change
+      // with an author, and the database records it in the person's zone history.
+      await tx.query("UPDATE crm.rep_calendar SET time_zone = NULL, set_by = $2 WHERE rep_profile_id = $1 AND time_zone IS NOT NULL", [
+        repProfileId,
+        setBy,
+      ]);
     } else {
       await tx.query(
         `INSERT INTO crm.rep_calendar (tenant_id, rep_profile_id, time_zone, set_by) VALUES ($1, $2, $3, $4)

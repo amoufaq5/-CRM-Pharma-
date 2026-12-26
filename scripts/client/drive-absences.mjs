@@ -57,9 +57,20 @@ const textOfBody = (page) => page.evaluate(`return document.body.textContent ?? 
 async function signIn(page, token, name) {
   await page.goto(appUrl);
   await page.waitFor(`document.querySelector("#dev-token") !== null`, { label: "the sign-in" });
-  await page.fill("#dev-token", token);
-  await page.fill("#dev-tenant", tenant);
-  await page.click("#dev-login");
+  // The sign-in form can render a second time while the app loads its config, which empties what
+  // was typed ("Paste a token first" under load). Press again until the form is gone, at most five
+  // times, as drive-app.mjs does.
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    if (await page.evaluate(`return document.querySelector("#dev-login") === null;`)) break;
+    await page.fill("#dev-token", token);
+    await page.fill("#dev-tenant", tenant);
+    await page.click("#dev-login");
+    try {
+      await page.waitFor(`document.querySelector("#dev-login") === null`, { timeoutMs: 6_000, label: `${name} past the sign-in form` });
+    } catch (err) {
+      if (attempt === 5) throw err;
+    }
+  }
   await page.waitFor(`document.querySelector("header.bar .who")?.textContent?.trim() === ${JSON.stringify(name)}`, {
     timeoutMs: 20_000,
     label: `${name} signed in`,
@@ -200,6 +211,15 @@ async function main() {
     (/away until \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(Asia\/Dubai\)/.test(refused.body?.detail ?? "") ? ok : fail)(
       `and is told when she is back in her own zone: ${refused.body?.detail ?? ""}`,
     );
+    // docs/ADR-0030: the row refuses it too, so a writer that is not the route cannot record it.
+    let rowRefusal = "";
+    try {
+      sql(`UPDATE crm.expense_claim SET state = 'approved', approved_by = '${maya}', approved_at = now() WHERE id = '${second.body.id}'`);
+    } catch (err) {
+      rowRefusal = String(err.stderr ?? err.message ?? err);
+    }
+    (/expense-claim-away/.test(rowRefusal) ? ok : fail)(`and the database refuses the same approval written directly: ${rowRefusal.trim().split("\n")[0]}`);
+    is(sql(`SELECT state FROM crm.expense_claim WHERE id = '${second.body.id}'`), "submitted", "so the claim still waits");
   } finally {
     await browser.close();
   }
@@ -219,7 +239,20 @@ async function main() {
     await page.waitFor(`document.querySelector("#ab-zone-clear") !== null`, { label: "the clear-zone button" });
     await page.click("#ab-zone-clear");
     await page.waitFor(bodyHas("/read in Asia\\/Riyadh, the company's time zone/"), { timeoutMs: 15_000, label: "back on the company's zone" });
-    is(sql(`SELECT count(*) FROM crm.rep_calendar WHERE rep_profile_id = '${maya}'`), "0", "her own zone is cleared");
+    is(sql(`SELECT count(*) FROM crm.rep_calendar WHERE rep_profile_id = '${maya}' AND time_zone IS NOT NULL`), "0", "her own zone is cleared");
+    // docs/ADR-0030: clearing keeps the row with no zone, so the change is attributed and kept
+    is(
+      sql(`SELECT string_agg(coalesce(h.previous_time_zone, '-') || '>' || coalesce(h.new_time_zone, '-') || '>' || CASE WHEN h.changed_by = '${maya}' THEN 'maya' ELSE 'other' END, ',' ORDER BY h.changed_at, h.id) FROM crm.rep_calendar_change h WHERE h.rep_profile_id = '${maya}'`),
+      "->Asia/Dubai>maya,Asia/Dubai>->maya",
+      "her zone history holds the set and the clear, both by her",
+    );
+    await page.waitFor(`document.querySelector("#ab-zone-history") !== null`, { timeoutMs: 15_000, label: "the zone history" });
+    const historyText = await page.evaluate(`return document.querySelector("#ab-zone-history")?.textContent ?? "";`);
+    if (/\(2\)/.test(historyText) && /Asia\/Dubai/.test(historyText) && /the company's time zone/.test(historyText)) {
+      ok("the zone history is shown where the zone is set, both changes listed");
+    } else {
+      fail(`the zone history is shown where the zone is set — got ${JSON.stringify(historyText)}`);
+    }
     is(sql(`SELECT time_zone FROM crm.rep_absence WHERE id = '${absenceId}'`), "Asia/Dubai", "and the absence keeps the zone it was read in");
   } finally {
     await browser.close();

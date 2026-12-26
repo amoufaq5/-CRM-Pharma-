@@ -4,6 +4,8 @@ import type { Pool, PoolClient } from "pg";
 import { withTenantContext } from "@crm/db";
 import { appPool, registerFixtureTenant, TENANT_API_ABSENCE_FOLLOW_UPS as TENANT, withFixtureAttribution } from "@crm/db/testing";
 
+import { approveClaim, ExpenseDeciderError } from "@crm/expense";
+
 import { startApi, type RunningApi } from "./server.js";
 import type { JwksKey } from "./jwt.js";
 
@@ -32,7 +34,7 @@ const DELEGATE = "idp|af-delegate";
 const OUTSIDER = "idp|af-outsider";
 
 const OWN_TABLES = [
-  "rep_calendar", "rep_absence", "outbox", "notification_delivery", "notification",
+  "rep_calendar_change", "rep_calendar", "rep_absence", "outbox", "notification_delivery", "notification",
   "attachment_access", "attachment_blob", "attachment", "expense_claim",
   "expense_account_map", "territory_assignment", "company_calendar",
 ];
@@ -244,6 +246,69 @@ describe("expense claims follow the absence calendar; nobody for a kind; a perso
     expect(rejected.body).toMatchObject({ state: "rejected", rejected_by: ids.delegate, rejected_for: ids.manager });
   });
 
+  it("refuses the away floor in the row, not only in the route (docs/ADR-0030)", async () => {
+    await cleanupAbsences();
+    const claimId = await submittedClaim("60.00");
+    const away = await call("POST", "/v1/absences", {
+      sub: MANAGER,
+      body: { startsOn: day(0), endsOn: day(2), expenseDelegateRepProfileId: ids.delegate, reason: "annual leave" },
+    });
+    expect(away.status).toBe(201);
+
+    // The route's refusal, as before: 403 with when the manager is back.
+    const routed = await call("POST", `/v1/expenses/${claimId}/approve`, { sub: MANAGER, body: {} });
+    expect(routed.status).toBe(403);
+    expect(routed.body.detail).toMatch(/recorded as away until \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(UTC\), and someone else can decide/);
+
+    // The same write past the route is refused by the row, for both decisions, with the same fact.
+    await expect(
+      sql(`UPDATE crm.expense_claim SET state = 'approved', approved_at = now(), approved_by = $2 WHERE id = $1`, [claimId, ids.manager]),
+    ).rejects.toThrow(/expense-claim-away: .* is recorded as away until \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(UTC\), and someone else can approve/);
+    await expect(
+      sql(`UPDATE crm.expense_claim SET state = 'rejected', rejected_at = now(), rejected_by = $2 WHERE id = $1`, [claimId, ids.manager]),
+    ).rejects.toThrow(/expense-claim-away: .* someone else can reject/);
+    // A store writer that is not the route gets the typed refusal, which the API maps to 403.
+    await expect(
+      withTenantContext(fx, TENANT, (tx) => approveClaim(tx, TENANT, claimId, ids.manager, new Date())),
+    ).rejects.toBeInstanceOf(ExpenseDeciderError);
+
+    // The delegate standing in must say for whom: a decision naming nobody is refused by the row.
+    await expect(
+      sql(`UPDATE crm.expense_claim SET state = 'approved', approved_at = now(), approved_by = $2 WHERE id = $1`, [claimId, ids.delegate]),
+    ).rejects.toThrow(/expense-claim-delegate-unnamed/);
+    // Positive control: the delegate naming the absent manager writes the decision.
+    const decided = await sql<{ approved_by: string; approved_for: string }>(
+      `UPDATE crm.expense_claim SET state = 'approved', approved_at = now(), approved_by = $2, approved_for = $3 WHERE id = $1
+       RETURNING approved_by::text, approved_for::text`,
+      [claimId, ids.delegate, ids.manager],
+    );
+    expect(decided).toEqual([{ approved_by: ids.delegate, approved_for: ids.manager }]);
+
+    // Nobody standing in: the away manager is a decider again, and the row lets them decide.
+    await cleanupAbsences();
+    const second = await submittedClaim("61.00");
+    expect(
+      (await call("POST", "/v1/absences", { sub: MANAGER, body: { startsOn: day(0), endsOn: day(1), noDelegateFor: ["expense"], reason: "annual leave" } })).status,
+    ).toBe(201);
+    expect(
+      await sql<{ state: string }>(
+        `UPDATE crm.expense_claim SET state = 'approved', approved_at = now(), approved_by = $2 WHERE id = $1 RETURNING state`,
+        [second, ids.manager],
+      ),
+    ).toEqual([{ state: "approved" }]);
+
+    // Who may decide at all stays the route's rule: the row does not add supervision. An outsider's
+    // decision written past the route is not refused by this guard (the route answers 404).
+    const third = await submittedClaim("62.00");
+    expect(
+      await sql<{ state: string }>(
+        `UPDATE crm.expense_claim SET state = 'rejected', rejected_at = now(), rejected_by = $2 WHERE id = $1 RETURNING state`,
+        [third, ids.outsider],
+      ),
+    ).toEqual([{ state: "rejected" }]);
+    expect((await call("POST", `/v1/expenses/${third}/approve`, { sub: OUTSIDER, body: {} })).status).toBe(404);
+  });
+
   it("leaves expense claims with nobody, and then the away manager is asked after all", async () => {
     await cleanupAbsences();
     const claimId = await submittedClaim("45.00");
@@ -277,6 +342,15 @@ describe("expense claims follow the absence calendar; nobody for a kind; a perso
     const set = await call("PUT", "/v1/absences/time-zone", { sub: REP, body: { timeZone: "Asia/Dubai" } });
     expect(set.status).toBe(200);
     expect(set.body).toMatchObject({ time_zone: "Asia/Dubai", own: true, company_time_zone: "UTC" });
+    // docs/ADR-0030: the change is recorded, by whoever made it, from the company's zone.
+    expect(set.body.history).toMatchObject([
+      { previous_time_zone: null, new_time_zone: "Asia/Dubai", previous_known: true, changed_by: ids.rep, changed_by_name: "Rana Rep" },
+    ]);
+    // Saving the same zone again is not a change.
+    expect((await call("PUT", "/v1/absences/time-zone", { sub: REP, body: { timeZone: "Asia/Dubai" } })).body.history).toHaveLength(1);
+    // A refused write records nothing.
+    expect((await call("PUT", "/v1/absences/time-zone", { sub: REP, body: { timeZone: "Mars/Olympus" } })).status).toBe(422);
+    expect((await call("GET", "/v1/absences/time-zone", { sub: REP })).body.history).toHaveLength(1);
 
     // Somebody who may not record REP's absences may neither read nor set REP's zone.
     expect((await call("GET", `/v1/absences/time-zone?rep=${ids.rep}`, { sub: OUTSIDER })).status).toBe(404);
@@ -300,6 +374,21 @@ describe("expense claims follow the absence calendar; nobody for a kind; a perso
     const cleared = await call("PUT", "/v1/absences/time-zone", { sub: MANAGER, body: { repProfileId: ids.rep, timeZone: null } });
     expect(cleared.status).toBe(200);
     expect(cleared.body).toMatchObject({ time_zone: "UTC", own: false });
+    // Back to the company's zone is a change with an author too, newest first.
+    expect(cleared.body.history).toMatchObject([
+      { previous_time_zone: "Asia/Dubai", new_time_zone: null, previous_known: true, changed_by: ids.manager, changed_by_name: "Maya Manager" },
+      { previous_time_zone: null, new_time_zone: "Asia/Dubai", changed_by: ids.rep },
+    ]);
+    expect((await call("GET", "/v1/absences/people", { sub: MANAGER })).body.data.find((x: { rep_profile_id: string }) => x.rep_profile_id === ids.rep))
+      .toMatchObject({ time_zone: "UTC", own_time_zone: false });
+    // Clearing a zone that is already the company's records nothing.
+    expect((await call("PUT", "/v1/absences/time-zone", { sub: REP, body: { timeZone: null } })).body.history).toHaveLength(2);
+    // The history is a record: not edited, and written only by the database.
+    await expect(sql("UPDATE crm.rep_calendar_change SET new_time_zone = 'Europe/London' WHERE rep_profile_id = $1", [ids.rep])).rejects.toThrow(
+      /rep-calendar-change-frozen/,
+    );
+    // And it is the company's own: another person's history is unreadable to an outsider.
+    expect((await call("GET", `/v1/absences/time-zone?rep=${ids.rep}`, { sub: OUTSIDER })).status).toBe(404);
   });
 
   const cleanupAbsences = (): Promise<void> =>
@@ -307,6 +396,7 @@ describe("expense claims follow the absence calendar; nobody for a kind; a perso
       await tx.query("ALTER TABLE crm.rep_absence DISABLE TRIGGER USER");
       await tx.query("DELETE FROM crm.rep_absence WHERE tenant_id = $1", [TENANT]);
       await tx.query("ALTER TABLE crm.rep_absence ENABLE TRIGGER USER");
+      await tx.query("DELETE FROM crm.rep_calendar_change WHERE tenant_id = $1", [TENANT]);
       await tx.query("DELETE FROM crm.rep_calendar WHERE tenant_id = $1", [TENANT]);
     });
 });

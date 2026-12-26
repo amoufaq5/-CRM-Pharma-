@@ -218,10 +218,12 @@ export {
   setCompanyTimeZone,
   personCalendar,
   setPersonTimeZone,
+  TIME_ZONE_HISTORY_LIMIT,
   type AbsencePerson,
   type ApprovalKind,
   type CompanyCalendar,
   type PersonCalendar,
+  type TimeZoneChange,
   type RecordAbsenceInput,
   type RepAbsence,
 } from "./absence.js";

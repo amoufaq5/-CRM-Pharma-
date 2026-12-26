@@ -361,6 +361,10 @@ const HARDENED: Readonly<Record<string, Hardened>> = {
     parent: "marketing_request",
     onDelete: "RESTRICT",
   },
+  // 0300 (docs/ADR-0030): a person's time zone history, and who has been told a disclosure year is late.
+  rep_calendar_change_rep_profile_id_fkey: { table: "rep_calendar_change", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
+  rep_calendar_change_changed_by_fkey: { table: "rep_calendar_change", column: "changed_by", parent: "rep_profile", onDelete: "RESTRICT" },
+  tov_late_told_rep_profile_id_fkey: { table: "tov_late_told", column: "rep_profile_id", parent: "rep_profile", onDelete: "RESTRICT" },
 };
 
 /**
@@ -1722,6 +1726,22 @@ const PROBES: Readonly<Record<string, Probe>> = {
     sql: `INSERT INTO crm.marketing_all_away_episode (tenant_id, marketing_request_id, step) VALUES ($1, $2, 'manager')`,
     params: [TENANT_FK_B, A.mreq],
   },
+  // 0300 (docs/ADR-0030).
+  rep_calendar_change_rep_profile_id_fkey: {
+    what: "a time zone change recorded against another tenant's rep",
+    sql: `INSERT INTO crm.rep_calendar_change (tenant_id, rep_profile_id, new_time_zone, changed_by) VALUES ($1, $2, 'Asia/Dubai', $3)`,
+    params: [TENANT_FK_B, A.rep1, B.rep1],
+  },
+  rep_calendar_change_changed_by_fkey: {
+    what: "a time zone change made by another tenant's rep",
+    sql: `INSERT INTO crm.rep_calendar_change (tenant_id, rep_profile_id, new_time_zone, changed_by) VALUES ($1, $2, 'Asia/Dubai', $3)`,
+    params: [TENANT_FK_B, B.rep1, A.rep1],
+  },
+  tov_late_told_rep_profile_id_fkey: {
+    what: "another tenant's rep recorded as told a disclosure year is late",
+    sql: `INSERT INTO crm.tov_late_told (tenant_id, reporting_year, rep_profile_id, countries) VALUES ($1, 2025, $2, '{AE}')`,
+    params: [TENANT_FK_B, A.rep1],
+  },
 };
 
 /** Thrown when a probe's row was NOT refused, to force the probe transaction to roll back. */
@@ -2058,7 +2078,7 @@ describe("a cross-tenant reference is refused by the database", () => {
         // 0210: the export's history before the export; consent names a rep.
         "tov_disclosure_event", "tov_disclosure", "tov_consent",
         // 0230: an absence names reps; 0280's kept time zone does too.
-        "rep_absence", "rep_calendar",
+        "rep_absence", "rep_calendar_change", "rep_calendar", "tov_late_told",
         // 0280: an all-away episode names its request; the request names reps and a visit.
         "marketing_all_away_episode", "marketing_request",
         // 0135-0137, children before parents: the links and the checks name the pin and the

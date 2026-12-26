@@ -160,7 +160,8 @@ describe("the absence calendar (docs/ADR-0023)", () => {
       },
     });
     await loadAbsences();
-    expect(calls.map((c) => c.path)).toEqual(["/v1/absences/people", "/v1/absences"]);
+    // The zone history is asked beside the list (docs/ADR-0030).
+    expect(calls.map((c) => c.path)).toEqual(["/v1/absences/people", "/v1/absences", "/v1/absences/time-zone"]);
     const html = renderAbsences();
     expect(html).toContain("Kim Keeper decides meanwhile");
     expect(html).toContain("away now");
@@ -248,5 +249,58 @@ describe("the absence calendar (docs/ADR-0023)", () => {
     expect(ar).toContain("يقرّر Ezra Expense في مطالبات المصروفات");
     expect(ar).toContain("لا ينوب أحد في التغييرات التي تتطلب شخصين");
     expect(ar).toContain("وهو توقيته الخاص");
+  });
+  it("shows who changed the subject's time zone, when, and from what, in English and Arabic (docs/ADR-0030)", async () => {
+    const calls = transport({
+      "/v1/absences/people": {
+        kind: "ok",
+        status: 200,
+        body: { data: [{ rep_profile_id: ME, display_name: "Me", may_record: true, time_zone: "Asia/Riyadh", own_time_zone: false }], timeZone: "Asia/Riyadh" },
+      },
+      "/v1/absences/time-zone": {
+        kind: "ok",
+        status: 200,
+        body: {
+          rep_profile_id: ME, time_zone: "Asia/Riyadh", own: false, company_time_zone: "Asia/Riyadh",
+          history: [
+            { id: "h2", previous_time_zone: "Asia/Dubai", new_time_zone: null, previous_known: true, changed_by_name: "Maya Manager", changed_at: "2026-12-20T10:00:00Z" },
+            { id: "h1", previous_time_zone: null, new_time_zone: "Asia/Dubai", previous_known: false, changed_by_name: "Me", changed_at: "2026-12-01T08:00:00Z" },
+          ],
+        },
+      },
+      "/v1/absences": { kind: "ok", status: 200, body: { data: [] } },
+    });
+    await loadAbsences();
+    expect(calls.map((c) => c.path)).toContain("/v1/absences/time-zone");
+    const html = renderAbsences();
+    expect(html).toContain('id="ab-zone-history"');
+    expect(html).toContain("Earlier changes to their time zone (2)");
+    expect(html).toMatch(/from Asia\/Dubai to the company&#39;s time zone, by Maya Manager/);
+    expect(html).toMatch(/: Asia\/Dubai, by Me \(the zone before it was not recorded\)/);
+    setLocale("ar");
+    const ar = renderAbsences();
+    expect(ar).toContain("التغييرات السابقة على منطقته الزمنية (2)");
+    expect(ar).toMatch(/من Asia\/Dubai إلى توقيت الشركة، بواسطة Maya Manager/);
+    expect(ar).toContain("لم تُسجَّل المنطقة التي سبقتها");
+  });
+
+  it("says a zone was never changed, and shows nothing when the server keeps no history (docs/ADR-0030)", async () => {
+    transport({
+      "/v1/absences/people": { kind: "ok", status: 200, body: { data: [{ rep_profile_id: ME, display_name: "Me", may_record: true }], timeZone: "UTC" } },
+      "/v1/absences/time-zone": { kind: "ok", status: 200, body: { rep_profile_id: ME, time_zone: "UTC", own: false, company_time_zone: "UTC", history: [] } },
+      "/v1/absences": { kind: "ok", status: 200, body: { data: [] } },
+    });
+    await loadAbsences();
+    expect(renderAbsences()).toContain("Their time zone has not been changed.");
+    resetAbsencesForTest();
+    transport({
+      "/v1/absences/people": { kind: "ok", status: 200, body: { data: [{ rep_profile_id: ME, display_name: "Me", may_record: true }], timeZone: "UTC" } },
+      "/v1/absences/time-zone": { kind: "status", status: 404, detail: "no route" },
+      "/v1/absences": { kind: "ok", status: 200, body: { data: [] } },
+    });
+    await loadAbsences();
+    const html = renderAbsences();
+    expect(html).not.toContain("ab-zone-history");
+    expect(html).toContain('name="ab-zone"');
   });
 });

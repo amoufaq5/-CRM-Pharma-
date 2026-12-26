@@ -123,4 +123,9 @@ export const ar: TranslationOf<typeof en> = {
   clearPersonZone: "استخدم توقيت الشركة",
   personZoneSaved: "حُفظ. تُقرأ غياباته لجزء من يوم المسجّلة من الآن بهذا التوقيت، وتحتفظ المسجّلة من قبل بتوقيتها.",
   personZoneCleared: "حُفظ. تُقرأ غياباته لجزء من يوم بتوقيت الشركة مجددًا.",
+  zoneHistorySummary: "التغييرات السابقة على منطقته الزمنية ({count})",
+  zoneHistoryLine: "{when}: من {from} إلى {to}، بواسطة {name}",
+  zoneHistoryFirstLine: "{when}: {to}، بواسطة {name} (لم تُسجَّل المنطقة التي سبقتها)",
+  zoneHistoryCompany: "توقيت الشركة",
+  zoneHistoryNone: "لم تُغيَّر منطقته الزمنية.",
 };

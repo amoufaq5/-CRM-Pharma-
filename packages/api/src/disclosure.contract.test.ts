@@ -130,6 +130,7 @@ describe("the transfers-of-value disclosure, through the API", () => {
         await tx.query("DELETE FROM crm.tov_country_deadline WHERE tenant_id = $1", [t]);
         // The settled-year markers the reminder keeps (docs/ADR-0029): a cache, cleared with its data.
         await tx.query("DELETE FROM crm.tov_year_settled WHERE tenant_id = $1", [t]);
+        await tx.query("DELETE FROM crm.tov_late_told WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.rep_language WHERE tenant_id = $1", [t]);
         await tx.query("DELETE FROM crm.config_change WHERE tenant_id = $1 AND table_name IN ('tov_country_deadline', 'company_language')", [t]);
         // The deadline reminders this suite raises (docs/ADR-0024), so a rerun starts unreminded.
@@ -668,15 +669,34 @@ describe("the transfers-of-value disclosure, through the API", () => {
       expect((await call("PUT", "/v1/disclosure/deadlines/AE", { body: { month: 4, day: 30, reason } })).status).toBe(200);
       expect(yearOf(await remind("2027-07-06"), 2025).notified).toBe(0);
 
-      // Somebody who was never told it is late — here, one holder whose notice is gone — is told.
+      // What each of them was told is kept apart from the notice (docs/ADR-0030).
+      expect(
+        await sql<{ countries: string[]; unplaced: boolean }>(
+          "SELECT countries, unplaced FROM crm.tov_late_told WHERE reporting_year = 2025 ORDER BY rep_profile_id",
+        ),
+      ).toEqual(holders.map(() => ({ countries: ["AE"], unplaced: false })));
+      expect(await withTenantContext(fx, OTHER, async (tx) => (await tx.query("SELECT 1 FROM crm.tov_late_told")).rows)).toEqual([]);
+
+      // A notice the prune removed is not a reason to tell again: the record outlives it.
       const one = holders[0]!;
       await sql("DELETE FROM crm.notification WHERE dedup_key = 'disclosure_deadline:2025:passed' AND recipient_rep_profile_id = $1", [one]);
+      const pruned = yearOf(await remind("2027-07-06"), 2025);
+      expect(pruned.notified).toBe(0);
+      expect(pruned.groups[0]).toMatchObject({ notified: 0, alreadyToldLate: holders.length });
+
+      // Somebody who was never told it is late — here, one holder with no record of being told — is told.
+      await sql("DELETE FROM crm.tov_late_told WHERE reporting_year = 2025 AND rep_profile_id = $1", [one]);
       const fresh = yearOf(await remind("2027-07-06"), 2025);
       expect(fresh.notified).toBe(1);
       expect(fresh.groups[0]).toMatchObject({ notified: 1, alreadyToldLate: holders.length - 1 });
       expect(
         await sql<{ r: string }>("SELECT recipient_rep_profile_id::text AS r FROM crm.notification WHERE dedup_key = 'disclosure_deadline:2025:2026-04-30:passed'"),
       ).toEqual([{ r: one }]);
+      // And recorded as told again, so the next pass tells nobody.
+      expect(await sql("SELECT countries FROM crm.tov_late_told WHERE reporting_year = 2025 AND rep_profile_id = $1", [one])).toEqual([
+        { countries: ["AE"] },
+      ]);
+      expect(yearOf(await remind("2027-07-06"), 2025).notified).toBe(0);
     } finally {
       await call("DELETE", "/v1/disclosure/deadlines/AE", { body: { reason: "the national code was withdrawn" } });
     }
