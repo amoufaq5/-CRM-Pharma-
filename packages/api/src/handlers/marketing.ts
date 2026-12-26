@@ -1475,7 +1475,7 @@ export async function listMyRequests(
 
 /**
  * The approval queue: every request whose pending step the caller may decide now, by
- * `crm.marketing_request_deciders` (0250) — a supervisor's manager steps and a marketing approver's
+ * `crm.marketing_step_deciders` (0250, 0310) — a supervisor's manager steps and a marketing approver's
  * marketing steps, minus those they are away for while somebody else can decide, plus those an
  * absent approver passed to them as marketing delegate. Never the caller's own requests. Oldest
  * planned date first: an approval needed for next week's congress comes first.
@@ -1485,17 +1485,37 @@ export async function listMyRequests(
  * only asked because everybody else is too.
  */
 export async function approvalQueue(tx: PoolClient, p: Principal): Promise<readonly QueuedRequest[]> {
+  // The deciders are asked once per distinct step (who filed it, which step, who signed the manager
+  // step or for whom), not once per request (0310, docs/ADR-0031): the answer depends on nothing
+  // else, and a queue of thousands of requests from fifty people asks it a few hundred times. Each
+  // question is materialized before the join, so the planner cannot fold it back into a per-request
+  // evaluation. NULL signers are compared through a sentinel so the join can hash.
   const { rows } = await tx.query<RequestRow & { q_standing: string; q_on_behalf_name: string | null; q_away: boolean }>(
-    `SELECT x.*, q.q_standing, q.q_on_behalf_name, q.q_away
+    `WITH keys AS MATERIALIZED (
+       SELECT DISTINCT r.rep_profile_id, r.pending_step, r.manager_decided_by, r.manager_decided_for
+         FROM crm.marketing_request r
+        WHERE r.pending_step IS NOT NULL AND r.rep_profile_id <> $1
+     ),
+     mine AS MATERIALIZED (
+       SELECT k.rep_profile_id, k.pending_step,
+              coalesce(k.manager_decided_by, '${NO_ONE}'::uuid) AS mby,
+              coalesce(k.manager_decided_for, '${NO_ONE}'::uuid) AS mfor,
+              q.q_standing, q.q_on_behalf_name, q.q_away
+         FROM keys k
+         CROSS JOIN LATERAL (
+           SELECT d.standing AS q_standing, ob.display_name AS q_on_behalf_name, d.away AS q_away
+             FROM crm.marketing_step_deciders(k.rep_profile_id, k.pending_step, k.manager_decided_by, k.manager_decided_for, now()) d
+             LEFT JOIN crm.rep_profile ob ON ob.id = d.on_behalf_of
+            WHERE d.rep_profile_id = $1
+            LIMIT 1
+         ) q
+     )
+     SELECT x.*, m.q_standing, m.q_on_behalf_name, m.q_away
        FROM (${REQUEST_SELECT} WHERE r.pending_step IS NOT NULL AND r.rep_profile_id <> $1) x
-       CROSS JOIN LATERAL (
-         SELECT d.standing AS q_standing, ob.display_name AS q_on_behalf_name, d.away AS q_away
-           FROM crm.marketing_request_deciders(x.id) d
-           LEFT JOIN crm.rep_profile ob ON ob.id = d.on_behalf_of
-          WHERE d.rep_profile_id = $1
-          LIMIT 1
-       ) q
-      ORDER BY x.planned_on, x.created_at
+       JOIN mine m ON m.rep_profile_id = x.rep_profile_id AND m.pending_step = x.pending_step
+                  AND m.mby = coalesce(x.manager_decided_by, '${NO_ONE}'::uuid)
+                  AND m.mfor = coalesce(x.manager_decided_for, '${NO_ONE}'::uuid)
+      ORDER BY x.planned_on, x.created_at, x.id
       LIMIT 500`,
     [p.repProfileId],
   );
@@ -1506,6 +1526,9 @@ export async function approvalQueue(tx: PoolClient, p: Principal): Promise<reado
     queueAway: row.q_away,
   }));
 }
+
+/** Stands for "nobody signed" in the queue's join, so a NULL signer compares equal to itself. Never a rep's id. */
+const NO_ONE = "00000000-0000-0000-0000-000000000000";
 
 /** A request in the caller's approval queue, with how they stand on it (0250). */
 export interface QueuedRequest extends MarketingRequest {

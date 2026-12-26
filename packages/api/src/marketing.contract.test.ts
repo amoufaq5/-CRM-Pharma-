@@ -954,7 +954,9 @@ describe("marketing requests, adoption stages and cost per doctor, through the A
     expect(firstEpisode.map((n) => n.recipient).sort()).toEqual([...admins].sort());
     expect(firstEpisode[0]!.body).toMatch(/Marketing Rep asks for 40\.00 USD .* recorded as away until .*requester's manager/);
     const episodes = (): Promise<{ ended: boolean }[]> =>
-      sql("SELECT ended_at IS NOT NULL AS ended FROM crm.marketing_all_away_episode WHERE marketing_request_id = $1 ORDER BY started_at", [
+      // 0310 (docs/ADR-0031): an episode carries its planned end from the moment it opens, so "ended"
+      // is an end that has passed, not an end that is set.
+      sql("SELECT (ended_at IS NOT NULL AND ended_at <= clock_timestamp()) AS ended FROM crm.marketing_all_away_episode WHERE marketing_request_id = $1 ORDER BY started_at", [
         second.body.id,
       ]);
     expect(await episodes()).toEqual([{ ended: false }]);
@@ -977,6 +979,143 @@ describe("marketing requests, adoption stages and cost per doctor, through the A
     const byManager = await call("POST", `/v1/marketing/requests/${second.body.id}/approve`, { sub: MANAGER, body: {} });
     expect(byManager.status).toBe(200);
     expect(byManager.body.manager).toMatchObject({ by: ids.manager, for: null });
+  });
+
+  it("ends an all-away episode at the moment somebody can decide again, not at the next sweep (docs/ADR-0031)", async () => {
+    const at = (offsetMinutes: number): Date => new Date(Math.floor(Date.now() / 60_000) * 60_000 + offsetMinutes * 60_000);
+    const hhmm = (offsetMinutes: number): string => at(offsetMinutes).toISOString().slice(0, 16);
+    const sweep = (asOf?: Date): Promise<unknown> =>
+      withTenantContext(fx, TENANT, (tx) => notifyPendingMarketingApprovals(tx, TENANT, asOf === undefined ? {} : { asOf }));
+    // Whatever the previous test left away comes back first.
+    await sql(
+      `UPDATE crm.rep_absence SET cancelled_at = now(), cancelled_by = rep_profile_id, cancel_reason = 'suite reset'
+        WHERE cancelled_at IS NULL AND rep_profile_id = ANY ($1::uuid[])`,
+      [[ids.manager, ids.outsider, ids.marketer]],
+    );
+    const filed = await call("POST", "/v1/marketing/requests", {
+      sub: REP,
+      body: fileBody({ erpContactId: DOCTOR_3, hcpName: "Dr Three", erpItemId: ITEM_UNCOSTED, estimatedCost: "5.00", plannedOn: "2026-12-12", requestType: "materials" }),
+    });
+    expect(filed.status).toBe(201);
+    const id: string = filed.body.id;
+    const episodes = (): Promise<{ started: string; ended: string | null; over: boolean }[]> =>
+      sql(
+        `SELECT started_at::text AS started, ended_at::text AS ended, (ended_at IS NOT NULL AND ended_at <= clock_timestamp()) AS over
+           FROM crm.marketing_all_away_episode WHERE marketing_request_id = $1 ORDER BY started_at`,
+        [id],
+      );
+    const adminNotices = async (): Promise<number> =>
+      (await sql("SELECT 1 FROM crm.notification WHERE kind = 'marketing_deciders_all_away' AND payload->>'marketingRequestId' = $1", [id])).length;
+    const absenceEnd = async (absenceId: string): Promise<string> =>
+      (await sql<{ e: string }>("SELECT ends_at::text AS e FROM crm.rep_absence WHERE id = $1", [absenceId]))[0]!.e;
+    const record = async (sub: string, body: Record<string, unknown>): Promise<string> => {
+      const r = await call("POST", "/v1/absences", { sub, body });
+      expect(r.status).toBe(201);
+      return (r.body.absence ?? r.body).id as string;
+    };
+
+    // The manager is away for two hours naming the outsider for marketing; the outsider is away for
+    // the next twenty minutes. Everybody who could decide is away: one episode, planned to end when
+    // the outsider is back.
+    await record(MANAGER, { startsAt: hhmm(-10), endsAt: hhmm(120), marketingDelegateRepProfileId: ids.outsider, reason: "away for the afternoon" });
+    const first = await record(OUTSIDER, { startsAt: hhmm(-10), endsAt: hhmm(20), reason: "a short appointment" });
+    const told = await adminNotices();
+    expect(told).toBeGreaterThan(0);
+    let e = await episodes();
+    expect(e).toHaveLength(1);
+    expect(e[0]!.ended).toBe(await absenceEnd(first));
+    expect(e[0]!.over).toBe(false);
+
+    // An absence that starts the moment the first ends is the same spell: the planned end moves with
+    // it at once (the trigger on the absence), and nobody is told again.
+    const second = await record(OUTSIDER, { startsAt: hhmm(20), endsAt: hhmm(40), reason: "and straight into a meeting" });
+    e = await episodes();
+    expect(e).toHaveLength(1);
+    expect(e[0]!.ended).toBe(await absenceEnd(second));
+    await sweep(at(30));
+    expect(await episodes()).toHaveLength(1);
+    expect(await adminNotices()).toBe(told);
+
+    // A return recorded by a write that is not the route (here, straight to the row) ends the
+    // episode in that write's own transaction, at that moment.
+    const before = (await sql<{ t: string }>("SELECT clock_timestamp()::text AS t"))[0]!.t;
+    await sql("UPDATE crm.rep_absence SET cancelled_at = now(), cancelled_by = rep_profile_id, cancel_reason = 'back early' WHERE id = $1", [first]);
+    e = await episodes();
+    expect(e).toHaveLength(1);
+    expect(e[0]!.over).toBe(true);
+    expect(Date.parse(e[0]!.ended!)).toBeGreaterThanOrEqual(Date.parse(before));
+    expect(Date.parse(e[0]!.ended!)).toBeLessThan(Date.parse(await absenceEnd(second)));
+    // The delegate decides now; nobody else is told.
+    expect((await call("GET", "/v1/marketing/queue", { sub: OUTSIDER })).body.data.map((r: { id: string }) => r.id)).toContain(id);
+
+    // Away again for ten minutes: a new spell, told again. Its end is the end of that absence.
+    const third = await record(OUTSIDER, { startsAt: hhmm(0), endsAt: hhmm(10), reason: "one more call" });
+    e = await episodes();
+    expect(e).toHaveLength(2);
+    expect(e[1]!.ended).toBe(await absenceEnd(third));
+    expect(await adminNotices()).toBe(told * 2);
+
+    // The outsider comes back at +10 and leaves again at +20 (the absence recorded earlier). No
+    // sweep runs in between. A sweep at +30 finds the second spell over at +10, exactly, and opens a
+    // third, told again: the return between two sweeps is not lost.
+    await sweep(at(30));
+    e = await episodes();
+    expect(e).toHaveLength(3);
+    expect(e[1]!.ended).toBe(await absenceEnd(third));
+    expect(Date.parse(e[2]!.started)).toBe(at(30).getTime());
+    expect(e[2]!.ended).toBe(await absenceEnd(second));
+    expect(await adminNotices()).toBe(told * 3);
+    // Past the end of that one too, the manager still away but the outsider back: no fourth.
+    await sweep(at(45));
+    expect(await episodes()).toHaveLength(3);
+    expect(await adminNotices()).toBe(told * 3);
+
+    // The marketing step: the only approver away, with nobody named. An administrator granting the
+    // role to somebody present ends the episode through the approver write itself.
+    await sql(
+      `UPDATE crm.rep_absence SET cancelled_at = now(), cancelled_by = rep_profile_id, cancel_reason = 'suite reset'
+        WHERE cancelled_at IS NULL AND rep_profile_id = ANY ($1::uuid[])`,
+      [[ids.manager, ids.outsider]],
+    );
+    // Every request needs the marketing step while this runs; the policy is put back afterwards.
+    const policy = {
+      reportingCurrency: "USD",
+      requireManagerApproval: true,
+      requireMarketingApproval: true,
+      marketingApprovalThreshold: "1000.00",
+      requireBudget: false,
+      hcpAnnualCap: "2500.00",
+      reason: WHY,
+    };
+    expect((await call("PUT", "/v1/admin/marketing/policy", { body: { ...policy, marketingApprovalThreshold: "1.00" } })).status).toBe(200);
+    const big = await call("POST", "/v1/marketing/requests", {
+      sub: REP,
+      body: fileBody({ erpContactId: DOCTOR_3, hcpName: "Dr Three", erpItemId: ITEM_UNCOSTED, estimatedCost: "5.00", plannedOn: "2026-12-14", requestType: "materials" }),
+    });
+    expect((await call("PUT", "/v1/admin/marketing/policy", { body: policy })).status).toBe(200);
+    expect(big.status).toBe(201);
+    expect(big.body.requiredSteps).toEqual(["manager", "marketing"]);
+    expect((await call("POST", `/v1/marketing/requests/${big.body.id}/approve`, { sub: MANAGER, body: {} })).status).toBe(200);
+    const approvers = (await sql<{ id: string }>("SELECT rep_profile_id::text AS id FROM crm.marketing_approver WHERE active")).map((a) => a.id);
+    expect(approvers).toEqual([ids.marketer]);
+    await record(MARKETER, { startsAt: hhmm(-5), endsAt: hhmm(240), reason: "a congress abroad" });
+    const marketingEpisode = async (): Promise<boolean[]> =>
+      (
+        await sql<{ over: boolean }>(
+          `SELECT (ended_at IS NOT NULL AND ended_at <= clock_timestamp()) AS over FROM crm.marketing_all_away_episode
+            WHERE marketing_request_id = $1 AND step = 'marketing' ORDER BY started_at`,
+          [big.body.id],
+        )
+      ).map((r) => r.over);
+    expect(await marketingEpisode()).toEqual([false]);
+    expect((await call("PUT", `/v1/admin/marketing/approvers/${ids.outsider}`, { body: { active: true, reason: WHY } })).status).toBe(204);
+    expect(await marketingEpisode()).toEqual([true]);
+    expect((await call("PUT", `/v1/admin/marketing/approvers/${ids.outsider}`, { body: { active: false, reason: WHY } })).status).toBe(204);
+    await sql(
+      `UPDATE crm.rep_absence SET cancelled_at = now(), cancelled_by = rep_profile_id, cancel_reason = 'suite reset'
+        WHERE cancelled_at IS NULL AND rep_profile_id = $1`,
+      [ids.marketer],
+    );
   });
 
   it("keeps one company's marketing out of another's", async () => {

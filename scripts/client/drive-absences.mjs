@@ -7,8 +7,15 @@
 // her decision, opens it (receipt and all), and approves it in Maya's place. Maya cancels the
 // absence and goes back to the company's time zone.
 //
+// docs/ADR-0031 adds the two approvals ADR-0028 left to the contract tests. A marketing request of
+// Ada's waits for Maya, who is away; Omar, the default delegate her absence names, finds it in his
+// marketing queue and approves it through the request screen. And a change that takes two people
+// (the count policy): Faisal proposes it and is offered no approve button; Hana, away, is refused by
+// the server and the screen says so; Hadi sees the figure that moved since, is refused at the
+// keyboard until he ticks the box, and then makes the change.
+//
 // Usage: node drive-absences.mjs <app-url> <work-dir> <api-url>
-//   env: ABS_TOKEN_ADA / _MAYA / _DINA / _OMAR, CRM_FIELD_TENANT, CRM_PGDATABASE
+//   env: ABS_TOKEN_ADA / _MAYA / _DINA / _OMAR / _FAISAL / _HANA / _HADI, CRM_FIELD_TENANT, CRM_PGDATABASE
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -100,7 +107,15 @@ function local(offsetMinutes, zone) {
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 
 async function main() {
-  const tokens = { ada: env("ABS_TOKEN_ADA"), maya: env("ABS_TOKEN_MAYA"), dina: env("ABS_TOKEN_DINA"), omar: env("ABS_TOKEN_OMAR") };
+  const tokens = {
+    ada: env("ABS_TOKEN_ADA"),
+    maya: env("ABS_TOKEN_MAYA"),
+    dina: env("ABS_TOKEN_DINA"),
+    omar: env("ABS_TOKEN_OMAR"),
+    faisal: env("ABS_TOKEN_FAISAL"),
+    hana: env("ABS_TOKEN_HANA"),
+    hadi: env("ABS_TOKEN_HADI"),
+  };
   const id = (subject) => sql(`SELECT id FROM crm.rep_profile WHERE tenant_id = '${tenant}' AND subject = '${subject}'`);
   const maya = id("rep-maya");
   const dina = id("rep-dina");
@@ -220,6 +235,194 @@ async function main() {
     }
     (/expense-claim-away/.test(rowRefusal) ? ok : fail)(`and the database refuses the same approval written directly: ${rowRefusal.trim().split("\n")[0]}`);
     is(sql(`SELECT state FROM crm.expense_claim WHERE id = '${second.body.id}'`), "submitted", "so the claim still waits");
+  } finally {
+    await browser.close();
+  }
+
+  // ---- 3a. A marketing request waiting for Maya goes to Omar, who approves it in the app ------
+  // docs/ADR-0031. Maya's absence names Omar as her default delegate and nobody for marketing in
+  // particular, so Omar decides her marketing approvals while she is away.
+  const omarId = id("rep-omar");
+  const filedRequest = await api(tokens.ada, "POST", "/v1/marketing/requests", {
+    erpAccountId: "acct_live",
+    erpContactId: "contact_live",
+    hcpName: "Dr Live",
+    erpItemId: "item_live",
+    requestType: "materials",
+    plannedOn: local(7 * 1440, "UTC").day,
+    estimatedCost: "25.00",
+    currency: "AED",
+    justification: "printed material for the clinic's patient education corner",
+  });
+  is(filedRequest.status, 201, "Ada files a marketing request");
+  const requestId = filedRequest.body?.id;
+  is(filedRequest.body?.requiredSteps, ["manager"], "it waits for her manager's step only");
+  is(
+    sql(`SELECT dedup_key FROM crm.notification WHERE kind = 'marketing_request_awaiting_decision' AND recipient_rep_profile_id = '${omarId}'`),
+    `marketing_request:${requestId}:manager:for:${maya}`,
+    "Omar is told at once, in Maya's name",
+  );
+  is(
+    (await api(tokens.maya, "POST", `/v1/marketing/requests/${requestId}/approve`, {})).status,
+    403,
+    "Maya, away, may not approve it while Omar can",
+  );
+  browser = await launchBrowser();
+  page = await newPage(browser);
+  try {
+    await signIn(page, tokens.omar, "Omar Other");
+    await go(page, "#/marketing/approvals");
+    await page.waitFor(bodyHas("/Maya Manager is away and named you to decide their marketing approvals/"), {
+      timeoutMs: 15_000,
+      label: "Omar's marketing queue",
+    });
+    ok("Omar's marketing queue lists Ada's request, saying he decides it for Maya, who is away");
+    (/Dr Live/.test(await textOfBody(page)) ? ok : fail)("the queue line names the doctor");
+    await page.screenshot(join(work, "marketing-queue-en.png"));
+    await page.click("#locale-toggle");
+    await page.waitFor(bodyHas("/Maya Manager غائب وسمّاك لتقرّر موافقاته التسويقية/"), { timeoutMs: 15_000, label: "the Arabic queue" });
+    ok("in Arabic: Maya is away and named Omar for her marketing approvals");
+    await page.screenshot(join(work, "marketing-queue-ar.png"));
+    await page.click("#locale-toggle");
+    await page.waitFor(bodyHas("/Waiting for my decision/"), { timeoutMs: 15_000, label: "back in English" });
+
+    await go(page, `#/marketing/requests/${requestId}`);
+    await page.waitFor(`document.querySelector("#mkt-approve") !== null`, { timeoutMs: 15_000, label: "the approve button" });
+    await page.fill('input[name="mkt-note"]', "fine for the clinic, approved for Maya");
+    await page.click("#mkt-approve");
+    await page.waitFor(`${bodyHas("/Approved\\./")} && document.querySelector("#mkt-approve") === null`, {
+      timeoutMs: 15_000,
+      label: "the marketing approval",
+    });
+    ok("Omar approves it from the request screen");
+    is(
+      sql(`SELECT state || '|' || manager_decided_by || '|' || manager_decided_for || '|' || manager_note FROM crm.marketing_request WHERE id = '${requestId}'`),
+      `approved|${omarId}|${maya}|fine for the clinic, approved for Maya`,
+      "the request is approved by Omar, recorded as for Maya, with his note",
+    );
+    await go(page, "#/marketing/approvals");
+    await page.waitFor(bodyHas("/Nothing is waiting for you|لا شيء بانتظارك/"), { timeoutMs: 15_000, label: "the empty queue" });
+    ok("and his queue is empty again");
+  } finally {
+    await browser.close();
+  }
+
+  // ---- 3b. A change that takes two people, and the refusals a person sees ------------------
+  // docs/ADR-0031. Raising the count policy's auto-approve threshold lets more differences through,
+  // so it takes two administrators (0230).
+  const faisal = id("rep-faisal");
+  const hadi = id("rep-hadi");
+  const policyNow = (await api(tokens.faisal, "GET", "/v1/admin/samples/count-approval-policy")).body;
+  const units = Number(policyNow?.autoApproveUnits ?? policyNow?.auto_approve_units ?? 0);
+  const controlled = policyNow?.controlledAlways ?? policyNow?.controlled_always ?? true;
+  const hours = Number(policyNow?.escalateAfterHours ?? policyNow?.escalate_after_hours ?? 48);
+  const proposed = await api(tokens.faisal, "PUT", "/v1/admin/samples/count-approval-policy", {
+    autoApproveUnits: units + 3,
+    controlledAlways: controlled,
+    escalateAfterHours: hours,
+    reason: "three units is a miscount, not a loss worth a manager's time",
+  });
+  is(proposed.status, 202, "Faisal's raise of the threshold is filed as a proposal, not made");
+  const proposalId = proposed.body?.id;
+  const selfApproval = await api(tokens.faisal, "POST", `/v1/admin/four-eyes/${proposalId}/approve`, { reason: "approving my own change" });
+  ((selfApproval.status === 403 || selfApproval.status === 409) ? ok : fail)(`the server refuses Faisal approving his own proposal (${selfApproval.status})`);
+
+  // Hana is away for the afternoon, while Hadi can decide.
+  const hanaFrom = local(-30, "Asia/Riyadh");
+  const hanaTo = local(240, "Asia/Riyadh");
+  is(
+    (await api(tokens.hana, "POST", "/v1/absences", {
+      startsAt: `${hanaFrom.day}T${hanaFrom.time}`,
+      endsAt: `${hanaTo.day}T${hanaTo.time}`,
+      reason: "a supplier audit this afternoon",
+    })).status,
+    201,
+    "Hana records herself away for the afternoon",
+  );
+
+  browser = await launchBrowser();
+  page = await newPage(browser);
+  try {
+    // The proposer is offered withdraw, never approve: the four-eyes block, as he sees it.
+    await signIn(page, tokens.faisal, "Faisal Proposer");
+    await go(page, "#/config");
+    await page.waitFor(`document.querySelector('button[data-withdraw="${proposalId}"]') !== null`, {
+      timeoutMs: 15_000,
+      label: "Faisal's own proposal",
+    });
+    is(
+      await page.evaluate(`return document.querySelector('button[data-approve="${proposalId}"]') === null;`),
+      true,
+      "Faisal sees his proposal with withdraw and no approve button",
+    );
+  } finally {
+    await browser.close();
+  }
+
+  browser = await launchBrowser();
+  page = await newPage(browser);
+  try {
+    // Hana, away while Hadi can decide, is refused by the server, and the screen says so.
+    await signIn(page, tokens.hana, "Hana Holder");
+    await go(page, "#/config");
+    await page.waitFor(`document.querySelector('button[data-approve="${proposalId}"]') !== null`, {
+      timeoutMs: 15_000,
+      label: "Hana's approve button",
+    });
+    await page.fill(`input[name="reason-${proposalId}"]`, "three units is fine by me");
+    await page.click(`button[data-approve="${proposalId}"]`);
+    await page.waitFor(bodyHas("/The server said: four-eyes-approver-away: .*recorded as away until/"), { timeoutMs: 15_000, label: "the away refusal" });
+    const said = (await textOfBody(page)).match(/The server said: .*?meanwhile/)?.[0] ?? "";
+    ok(`Hana's approval is refused and the screen shows why: ${said}`);
+    await page.screenshot(join(work, "four-eyes-away.png"));
+    is(sql(`SELECT coalesce(decision, 'pending') FROM crm.config_proposal WHERE id = '${proposalId}'`), "pending", "the proposal still waits");
+  } finally {
+    await browser.close();
+  }
+
+  // Faisal shortens the escalation period meanwhile: one signature, written at once.
+  is(
+    (await api(tokens.faisal, "PUT", "/v1/admin/samples/count-approval-policy", {
+      autoApproveUnits: units,
+      controlledAlways: controlled,
+      escalateAfterHours: 8,
+      reason: "managers should hear about a stuck count sooner",
+    })).status,
+    200,
+    "Faisal shortens the escalation period to 8 hours, at once",
+  );
+
+  browser = await launchBrowser();
+  page = await newPage(browser);
+  try {
+    // Hadi sees the figure that moved, is refused at the keyboard without the box, and approves with it.
+    await signIn(page, tokens.hadi, "Hadi Holder");
+    await go(page, "#/config");
+    await page.waitFor(bodyHas("/Changed since it was proposed/"), { timeoutMs: 15_000, label: "the drift block" });
+    const driftText = await page.evaluate(`return document.querySelector("ul.drift")?.textContent ?? "";`);
+    (/escalate_after_hours/.test(driftText) && /8/.test(driftText) && new RegExp(String(hours)).test(driftText) ? ok : fail)(
+      `the drift block names the escalation period with its values: ${driftText.trim()}`,
+    );
+    await page.fill(`input[name="reason-${proposalId}"]`, "three units is a fair miscount allowance");
+    await page.click(`button[data-approve="${proposalId}"]`);
+    await page.waitFor(bodyHas("/Tick the box|tick the box/"), { timeoutMs: 15_000, label: "the keyboard refusal" });
+    ok("approving without ticking the box is refused before anything is sent");
+    is(sql(`SELECT coalesce(decision, 'pending') FROM crm.config_proposal WHERE id = '${proposalId}'`), "pending", "so the proposal still waits");
+    await page.click(`input[name="confirm-drift-${proposalId}"]`);
+    await page.click(`button[data-approve="${proposalId}"]`);
+    await page.waitFor(bodyHas("/Approved, and the change is made/"), { timeoutMs: 15_000, label: "the four-eyes approval" });
+    ok("with the box ticked, Hadi's approval makes the change");
+    is(
+      sql(`SELECT decision || '|' || decided_by || '|' || (confirmed_drift ? 'escalate_after_hours')::text FROM crm.config_proposal WHERE id = '${proposalId}'`),
+      `approved|${hadi}|true`,
+      "the proposal is approved by Hadi, with what he confirmed kept",
+    );
+    is(
+      sql(`SELECT auto_approve_units::int || '|' || escalate_after_hours FROM crm.count_approval_policy`),
+      `${units + 3}|${hours}`,
+      "and the policy holds the proposed figures",
+    );
+    is(sql(`SELECT proposed_by FROM crm.config_proposal WHERE id = '${proposalId}'`), faisal, "proposed by Faisal");
   } finally {
     await browser.close();
   }
