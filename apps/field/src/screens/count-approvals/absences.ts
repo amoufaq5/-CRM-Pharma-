@@ -1,6 +1,6 @@
 import { captureFormDraft, clearFormDraft } from "../../app/draft.js";
 import { state } from "../../app/state.js";
-import { formatDate } from "../../i18n/format.js";
+import { formatDate, formatDateTime } from "../../i18n/format.js";
 import { render } from "../../shell/render.js";
 import { actions, button, emptyState, errorState, field, list, listItem, loadingState, notice, offlineState, section } from "../../ui/components.js";
 import { escapeHtml } from "../../ui/html.js";
@@ -67,6 +67,16 @@ export const ABSENCE_KINDS = [
 /** The per-kind select's value for "nobody stands in" (0280); "" is "the person named above". */
 export const NOBODY = "none";
 
+/** One change of a person's own zone (0300, docs/ADR-0030). A null zone is the company's. */
+export interface TimeZoneChange {
+  readonly id: string;
+  readonly previous_time_zone: string | null;
+  readonly new_time_zone: string | null;
+  readonly previous_known: boolean;
+  readonly changed_by_name: string;
+  readonly changed_at: string;
+}
+
 const view: {
   failed: string | null;
   loaded: boolean;
@@ -74,7 +84,9 @@ const view: {
   people: readonly AbsencePerson[];
   items: readonly Absence[];
   timeZone: string | null;
-} = { failed: null, loaded: false, subject: null, people: [], items: [], timeZone: null };
+  /** The subject's zone history, newest first; null when the server did not answer it (an older server). */
+  zoneHistory: readonly TimeZoneChange[] | null;
+} = { failed: null, loaded: false, subject: null, people: [], items: [], timeZone: null, zoneHistory: null };
 
 export function resetAbsencesForTest(): void {
   view.failed = null;
@@ -83,6 +95,7 @@ export function resetAbsencesForTest(): void {
   view.people = [];
   view.items = [];
   view.timeZone = null;
+  view.zoneHistory = null;
 }
 
 export async function loadAbsences(): Promise<void> {
@@ -97,7 +110,14 @@ export async function loadAbsences(): Promise<void> {
   view.timeZone = people.body.timeZone ?? null;
   const subject = view.subject ?? (state.me?.repProfileId ?? null);
   const path = subject === null || subject === (state.me?.repProfileId ?? null) ? "/v1/absences" : `/v1/absences?rep=${encodeURIComponent(subject)}`;
-  const r = await call<{ data: Absence[] }>("GET", path);
+  const own = subject === null || subject === (state.me?.repProfileId ?? null);
+  const [r, zone] = await Promise.all([
+    call<{ data: Absence[] }>("GET", path),
+    // 0300: who changed the subject's zone, when, and from what. Left out, not failed, when the
+    // server does not answer it: the screen still records absences.
+    call<{ history?: TimeZoneChange[] }>("GET", own ? "/v1/absences/time-zone" : `/v1/absences/time-zone?rep=${encodeURIComponent(subject ?? "")}`),
+  ]);
+  view.zoneHistory = zone.ok && Array.isArray(zone.body.history) ? zone.body.history : null;
   if (r.ok) {
     view.items = r.body.data;
     view.failed = null;
@@ -171,7 +191,23 @@ function delegateSelect(name: string, none: string, others: readonly AbsencePers
   return `<select name="${name}"><option value="">${escapeHtml(none)}</option>${nobodyOption}${others.map((p) => personOption(p, null)).join("")}</select>`;
 }
 
-/** The subject's zone, and the setting to keep one of their own (0280). */
+/** A zone as a change line names it: its IANA name, or "the company's time zone" for none. */
+function zoneName(zone: string | null): string {
+  return zone === null ? t("zoneHistoryCompany") : zone;
+}
+
+/** Who changed the subject's zone, when, from what to what — newest first (0300, docs/ADR-0030). */
+export function zoneHistory(history: readonly TimeZoneChange[] | null): string {
+  if (history === null) return "";
+  if (history.length === 0) return `<p class="meta" id="ab-zone-history">${th("zoneHistoryNone")}</p>`;
+  const lines = history.map((h) => {
+    const params = { when: formatDateTime(h.changed_at), from: zoneName(h.previous_time_zone), to: zoneName(h.new_time_zone), name: h.changed_by_name };
+    return `<li>${h.previous_known ? th("zoneHistoryLine", params) : th("zoneHistoryFirstLine", params)}</li>`;
+  });
+  return `<details id="ab-zone-history"><summary>${th("zoneHistorySummary", { count: history.length })}</summary><ul>${lines.join("")}</ul></details>`;
+}
+
+/** The subject's zone, and the setting to keep one of their own (0280), with its history (0300). */
 function zoneSection(subject: AbsencePerson | undefined, fallback: string): string {
   const zone = subject?.time_zone ?? fallback;
   const name = subject?.display_name ?? "";
@@ -183,6 +219,7 @@ function zoneSection(subject: AbsencePerson | undefined, fallback: string): stri
       button({ label: th("savePersonZone"), id: "ab-zone-save", variant: "secondary", disabled: !state.online }) +
         (own ? button({ label: th("clearPersonZone"), id: "ab-zone-clear", variant: "secondary", disabled: !state.online }) : ""),
     )}
+    ${zoneHistory(view.zoneHistory)}
   </div>`;
 }
 

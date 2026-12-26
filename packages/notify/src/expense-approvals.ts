@@ -6,7 +6,8 @@ import { raiseNotification } from "./raise.js";
 /**
  * Telling whoever may decide a submitted expense claim that it waits for them (0280, docs/ADR-0028).
  *
- * WHO comes from `crm.expense_claim_deciders`, which reads the absence calendar by the rule the
+ * WHO comes from `crm.expense_claimant_deciders` (0300; the per-claim `crm.expense_claim_deciders`
+ * is a wrapper over it), which reads the absence calendar by the rule the
  * other kinds use: a supervisor away while somebody else can decide is not asked; their expense
  * delegate is, in their place; when everybody is away they are all asked, marked away. The approve
  * and reject routes enforce the same answer, so the people told and the people allowed cannot drift.
@@ -42,6 +43,8 @@ interface Row {
   readonly away: boolean;
 }
 
+// The deciders depend on the claimant and the moment only, so the function is asked by claimant: the
+// planner then evaluates it once per claimant rather than once per claim (docs/ADR-0030 §4).
 const SQL = `
   SELECT c.id::text AS claim_id, rp.display_name AS rep_name, c.amount::text AS amount, c.currency::text AS currency,
          c.crm_category AS category, c.incurred_on::text AS incurred_on,
@@ -49,7 +52,7 @@ const SQL = `
          ob.display_name AS on_behalf_of_name, d.away
     FROM crm.expense_claim c
     JOIN crm.rep_profile rp ON rp.id = c.rep_profile_id
-    CROSS JOIN LATERAL crm.expense_claim_deciders(c.id, $3::timestamptz) d
+    CROSS JOIN LATERAL crm.expense_claimant_deciders(c.rep_profile_id, $3::timestamptz) d
     LEFT JOIN crm.rep_profile ob ON ob.id = d.on_behalf_of
    WHERE c.tenant_id = $1 AND c.state = 'submitted'
      AND ($2::uuid IS NULL OR c.id = $2::uuid)

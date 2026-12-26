@@ -1061,6 +1061,9 @@ describe("0044 — the expense claim lifecycle is in the database", () => {
         WITHDRAWAL_TRIGGER,
         // 0280: a delegate's decision names whom it was for, and that person really delegated.
         "expense_claim_decided_for_guard",
+        // 0300: the away floor, after 0280's delegate check so a decision in a name is judged on
+        // that name first.
+        "expense_claim_decider_guard",
         FREEZE_TRIGGER,
         "expense_claim_vet_account",
         "expense_claim_vet_contact",

@@ -327,28 +327,44 @@ export async function rememberedYearStatus(
 
 /**
  * The countries each person has already been told were late for a year, with whether unplaced
- * transfers were among what was late: from the `disclosure_deadline_passed` notices they hold.
+ * transfers were among what was late: from `crm.tov_late_told` (0300, docs/ADR-0030), which is
+ * written beside each late notice and is not pruned with the notices.
  */
 async function toldLate(
   tx: PoolClient,
   tenantId: string,
   year: number,
 ): Promise<ReadonlyMap<string, { readonly countries: ReadonlySet<string>; readonly unplaced: boolean }>> {
-  const { rows } = await tx.query<{ recipient_rep_profile_id: string; payload: { outstanding?: unknown; unplaced?: unknown } }>(
-    `SELECT recipient_rep_profile_id, payload FROM crm.notification
-      WHERE tenant_id = $1 AND kind = 'disclosure_deadline_passed' AND payload->>'year' = $2`,
-    [tenantId, String(year)],
+  const { rows } = await tx.query<{ rep_profile_id: string; countries: string[]; unplaced: boolean }>(
+    `SELECT rep_profile_id, countries, unplaced FROM crm.tov_late_told WHERE tenant_id = $1 AND reporting_year = $2`,
+    [tenantId, year],
   );
-  const out = new Map<string, { countries: Set<string>; unplaced: boolean }>();
-  for (const r of rows) {
-    const told = out.get(r.recipient_rep_profile_id) ?? { countries: new Set<string>(), unplaced: false };
-    if (Array.isArray(r.payload.outstanding)) {
-      for (const c of r.payload.outstanding) if (typeof c === "string") told.countries.add(c);
-    }
-    if (typeof r.payload.unplaced === "number" && r.payload.unplaced > 0) told.unplaced = true;
-    out.set(r.recipient_rep_profile_id, told);
-  }
-  return out;
+  return new Map(rows.map((r) => [r.rep_profile_id, { countries: new Set(r.countries), unplaced: r.unplaced }]));
+}
+
+/**
+ * Records that `person` has been told these countries were late for `year` (and the unplaced
+ * transfers, when there were any), merging with what they were told before. Written in the
+ * notice's transaction, whether the notice was new or already held, so the record and the notice
+ * agree; and kept when the notice is pruned, so a pruned notice is not a reason to tell again.
+ */
+async function recordToldLate(
+  tx: PoolClient,
+  tenantId: string,
+  year: number,
+  person: string,
+  countries: readonly string[],
+  unplaced: boolean,
+): Promise<void> {
+  await tx.query(
+    `INSERT INTO crm.tov_late_told (tenant_id, reporting_year, rep_profile_id, countries, unplaced)
+     VALUES ($1, $2, $3, ARRAY(SELECT DISTINCT c FROM unnest($4::text[]) c ORDER BY c), $5)
+     ON CONFLICT (tenant_id, reporting_year, rep_profile_id) DO UPDATE
+       SET countries = ARRAY(SELECT DISTINCT c FROM unnest(crm.tov_late_told.countries || EXCLUDED.countries) c ORDER BY c),
+           unplaced = crm.tov_late_told.unplaced OR EXCLUDED.unplaced,
+           last_told_at = now()`,
+    [tenantId, year, person, countries, unplaced],
+  );
 }
 
 /**
@@ -535,6 +551,7 @@ export async function remindDisclosureDeadline(tx: PoolClient, tenantId: string,
           },
         });
         if (r.created) notified += 1;
+        if (stage === "passed") await recordToldLate(tx, tenantId, year, person, g.outstanding, g.unplaced > 0);
       }
       groups.push({ ...g, notified, ...(alreadyToldLate > 0 ? { alreadyToldLate } : {}) });
       yearNotified += notified;

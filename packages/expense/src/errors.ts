@@ -72,6 +72,21 @@ export class ExpenseDelegateError extends Error {
   }
 }
 
+/**
+ * A decision the database refused because of who took it, at that moment (0300, docs/ADR-0030): a
+ * supervisor who is away while somebody else can decide (`expense-claim-away`), or a delegate who
+ * stands in for an absent supervisor without saying for whom (`expense-claim-delegate-unnamed`).
+ * The route asks `crm.expense_claim_deciders` first and refuses with a sentence of its own, so this
+ * is reached on a race (an absence recorded between the read and the write) or by a writer that is
+ * not the route.
+ */
+export class ExpenseDeciderError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ExpenseDeciderError";
+  }
+}
+
 export class RejectionFourEyesViolationError extends Error {
   constructor(message: string) {
     super(
@@ -451,6 +466,11 @@ export function translateExpenseClaimError(err: unknown): Error {
     return new ApprovalFieldsError(message);
   }
   // 0280. A delegate's decision, held by its trigger.
+  // 0300. Who decides, held by its trigger. Matched first: `expense-claim-delegate-unnamed:` would
+  // otherwise read as 0280's `expense-claim-delegate` prefix family below.
+  for (const prefix of ["expense-claim-away:", "expense-claim-delegate-unnamed:"]) {
+    if (message.includes(prefix)) return new ExpenseDeciderError(message.slice(message.indexOf(prefix)));
+  }
   for (const prefix of ["expense-claim-delegate-standing:", "expense-claim-delegate:", "expense-claim-born-decided:"]) {
     if (message.includes(prefix)) return new ExpenseDelegateError(message.slice(message.indexOf(prefix)));
   }

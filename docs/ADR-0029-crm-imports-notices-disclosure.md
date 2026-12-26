@@ -220,15 +220,15 @@ ended with a check that not one file in the ERP checkout changed.
   reachable here.
 - **Notices of kinds without recoverable facts stay as written**, in the language they were written in:
   seven kinds' facts are recoverable and the rest are not. Each new notice from now on carries its facts.
-- **"Already told it is late" is read from notices**, and the notification prune removes old read
-  notices. A late year whose notices were pruned can be told once more.
+- ~~**"Already told it is late" is read from notices**, and the notification prune removes old read
+  notices. A late year whose notices were pruned can be told once more.~~ Closed by ADR-0030 §5.
 - **The fingerprint is only as complete as the code it mirrors.** It covers what `disclosureYearStatus`
   reads today; a placement change must raise `DISCLOSURE_PLACEMENT_RULES_VERSION`, and the weekly
   re-read is the backstop if somebody forgets.
-- **The browser gate (`pnpm client:verify`) did not pass, for reasons outside this change.** Its run
+- ~~**The browser gate (`pnpm client:verify`) did not pass, for reasons outside this change.** Its run
   failed at the count reconciliation, where the driver expects a count to commit and since ADR-0018 it
   waits for approval, and at the disposal policy screen's wording. Neither screen is touched here, and
   `scripts/client/drive-app.mjs` predates both. This change's screens are covered by unit tests, not by
-  that gate.
+  that gate.~~ Closed by ADR-0030 §1: the driver follows the count approval and the gate passes; the disposal wording already matched.
 - **The ERP gate ran against a build one commit behind CrossEngin's HEAD.** The commits after it are
   formatting and documentation, but the build is what was run.

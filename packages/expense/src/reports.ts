@@ -55,7 +55,7 @@ export async function listTeamClaims(
 // The claims waiting for THIS person's decision (0280, docs/ADR-0028)
 // ---------------------------------------------------------------------------
 
-/** How the caller stands on a claim they may decide now (`crm.expense_claim_deciders`). */
+/** How the caller stands on a claim they may decide now (`crm.expense_claimant_deciders`). */
 export interface DecisionQueueClaim extends TeamClaim {
   /** `supervisor` in their own right, or `delegate` for an absent supervisor. */
   readonly queue_standing: "supervisor" | "delegate";
@@ -74,6 +74,12 @@ export interface DecisionQueueClaim extends TeamClaim {
  * Narrowed before the decider function is asked to the claims the caller supervises or could be a
  * delegate for — an absence current now naming them — so a company with many claims waiting asks
  * the function for this person's candidates only.
+ *
+ * Asked per CLAIMANT, not per claim (0300, docs/ADR-0030): who decides a claim depends on the
+ * claimant and the moment only, so `crm.expense_claimant_deciders(claimant, now())` is the same
+ * answer for every claim one rep has waiting, and the planner computes it once per claimant
+ * (a Memoize node) instead of once per claim. Measured on 2,000 and 20,000 submitted claims from
+ * 50 reps: about 1.9 s and 5 s per call before, 18 ms and 37 ms after (ADR-0030 §4).
  */
 export async function listDecisionQueue(
   tx: PoolClient,
@@ -90,7 +96,7 @@ export async function listDecisionQueue(
             ob.display_name AS queue_on_behalf_of_name, d.away AS queue_away
        FROM crm.expense_claim c
        JOIN crm.rep_profile r ON r.tenant_id = c.tenant_id AND r.id = c.rep_profile_id
-       CROSS JOIN LATERAL crm.expense_claim_deciders(c.id) d
+       CROSS JOIN LATERAL crm.expense_claimant_deciders(c.rep_profile_id, now()) d
        LEFT JOIN crm.rep_profile ob ON ob.id = d.on_behalf_of
       WHERE c.tenant_id = $1 AND c.state = 'submitted' AND c.rep_profile_id <> $2
         AND (c.rep_profile_id IN (SELECT m.rep_profile_id FROM crm.managed_rep_ids($2, CURRENT_DATE) m)

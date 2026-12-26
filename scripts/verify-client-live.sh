@@ -335,6 +335,12 @@ export CRM_FIELD_TOKEN
 # localStorage — a second device, not a second tab.
 CRM_FIELD_TOKEN_2="$(node "$ROOT/scripts/live-erp/human-token.mjs" rep-grace)" || fail "could not mint a token for rep-grace"
 export CRM_FIELD_TOKEN_2
+# THE MANAGER WHO APPROVES THE COUNT (docs/ADR-0018, docs/ADR-0030). A count with a difference
+# waits for the rep's manager since 0180, so the run needs one. Her profile is written by the
+# driver just before the count lands, not here: the transfer picker the driver checks first
+# must offer exactly one colleague. A token names a subject, not a row, so it can be minted now.
+CRM_FIELD_TOKEN_MANAGER="$(node "$ROOT/scripts/live-erp/human-token.mjs" rep-maya)" || fail "could not mint a token for rep-maya"
+export CRM_FIELD_TOKEN_MANAGER
 export CRM_FIELD_TENANT="$TENANT"
 export CRM_FIELD_LOT_ID="$LOT_ID"
 export CRM_FIELD_EXPIRED_LOT="$EXPIRED_LOT"
@@ -433,6 +439,13 @@ COUNT_STATE="$(psql -At -c "
    WHERE c.tenant_id = '$TENANT'")"
 [ "$COUNT_STATE" = "committed|4.000|7.000|5.000" ] || fail "the count reads '$COUNT_STATE', expected committed|4.000|7.000|5.000"
 ok "the count committed with all three figures kept: counted 4, server held 7, device had shown 5"
+APPROVAL="$(psql -At -c "
+  SELECT a.status || '|' || d.subject || '|' || a.decided_as || '|' || a.adjustments_written
+    FROM crm.sample_count_adjustment a JOIN crm.rep_profile d ON d.id = a.decided_by
+   WHERE a.tenant_id = '$TENANT'")"
+[ "$APPROVAL" = "approved|rep-maya|supervisor|1" ] \
+  || fail "the count's adjustment request reads '$APPROVAL', expected approved|rep-maya|supervisor|1"
+ok "and it committed because the rep's manager approved its difference, not because the rep committed it"
 
 LINKED="$(psql -At -c "
   SELECT count(*) FROM crm.sample_transaction t JOIN crm.sample_count c ON c.id = t.count_id

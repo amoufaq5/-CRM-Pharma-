@@ -23,6 +23,7 @@ const appUrl = process.argv[2];
 const work = process.argv[3] ?? ".";
 const token = process.env["CRM_FIELD_TOKEN"];
 const token2 = process.env["CRM_FIELD_TOKEN_2"];
+const managerToken = process.env["CRM_FIELD_TOKEN_MANAGER"];
 const tenant = process.env["CRM_FIELD_TENANT"];
 const database = process.env["CRM_PGDATABASE"];
 const lotId = process.env["CRM_FIELD_LOT_ID"];
@@ -152,6 +153,30 @@ function countLineRows() {
     const [counted, expected, deviceExpected, variance, deviceVariance] = line.split("|");
     return { counted, expected, deviceExpected, variance, deviceVariance };
   });
+}
+
+/** The adjustment request a count raised (0180, docs/ADR-0018), with who asked and who decided. */
+function countAdjustmentRequests() {
+  const out = sql(
+    `SELECT a.status, a.count_id, rq.subject, a.reasons::text, COALESCE(d.subject,''), COALESCE(a.decided_as,''),
+            COALESCE(a.decision_note,'')
+       FROM crm.sample_count_adjustment a
+       JOIN crm.rep_profile rq ON rq.id = a.requested_by
+       LEFT JOIN crm.rep_profile d ON d.id = a.decided_by
+      WHERE a.tenant_id = '${tenant}' ORDER BY a.requested_at`,
+  );
+  return out === "" ? [] : out.split("\n").map((line) => {
+    const [status, countId, requestedBy, reasons, decidedBy, decidedAs, note] = line.split("|");
+    return { status, countId, requestedBy, reasons, decidedBy, decidedAs, note };
+  });
+}
+
+/** How many count notices the manager holds. Zero before she exists; the request tells her when it is raised. */
+function managerNoticeCount() {
+  return sql(
+    `SELECT count(*) FROM crm.notification n JOIN crm.rep_profile r ON r.id = n.recipient_rep_profile_id
+      WHERE n.tenant_id = '${tenant}' AND r.subject = 'rep-maya' AND n.kind = 'sample_count_awaiting_approval'`,
+  );
 }
 
 function adjustmentRows() {
@@ -377,6 +402,27 @@ function signatureRows() {
   });
 }
 
+/**
+ * Sign a page in through the development token form. The form can render a second time while the
+ * app's config loads, which empties what was typed: under load the press then reads "Paste a token
+ * first" and nothing signs in. So fill and press again until the form is gone, a bounded number of
+ * times, and fail with the screen's text if it never goes.
+ */
+async function devSignIn(p, tok, label = "the sign-in form to go") {
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    if (await p.evaluate(`return document.querySelector("#dev-login") === null;`)) return;
+    await p.fill("#dev-token", tok);
+    await p.fill("#dev-tenant", tenant);
+    await p.click("#dev-login");
+    try {
+      await p.waitFor(`document.querySelector("#dev-login") === null`, { timeoutMs: 6_000, label });
+      return;
+    } catch (err) {
+      if (attempt === 5) throw err;
+    }
+  }
+}
+
 async function main() {
   if (token === undefined || tenant === undefined || database === undefined || appUrl === undefined) {
     throw new Error("drive-app.mjs needs <app-url>, CRM_FIELD_TOKEN, CRM_FIELD_TENANT and CRM_PGDATABASE");
@@ -402,9 +448,7 @@ async function main() {
     await shot("1-login");
 
     // ---- 2. a session, and the rep's own accounts -------------------------
-    await page.fill("#dev-token", token);
-    await page.fill("#dev-tenant", tenant);
-    await page.click("#dev-login");
+    await devSignIn(page, token);
     await page.waitFor(`document.querySelectorAll("button[data-visit]").length > 0`, { label: "the account list" });
     const accounts = await page.evaluate(
       `return [...document.querySelectorAll("button[data-visit]")].map((b) => b.dataset.visit);`,
@@ -754,9 +798,7 @@ async function main() {
     try {
       await grace.goto(appUrl);
       await grace.waitFor(`document.querySelector("#app")?.getAttribute("aria-busy") === "false"`, { label: "Grace's app to boot" });
-      await grace.fill("#dev-token", token2);
-      await grace.fill("#dev-tenant", tenant);
-      await grace.click("#dev-login");
+      await devSignIn(grace, token2);
       await grace.waitFor(`document.querySelector("button[data-accept]") !== null`, { timeoutMs: 20_000, label: "the incoming transfer" });
 
       const offered = await grace.textOf("li:has(button[data-accept]) .name");
@@ -817,9 +859,7 @@ async function main() {
       await grace.evaluate(`localStorage.removeItem("crm.field.session"); return true;`);
       await grace.goto(appUrl);
       await grace.waitFor(`document.querySelector("#dev-token") !== null`, { label: "the sign-in after the session was cleared" });
-      await grace.fill("#dev-token", token);
-      await grace.fill("#dev-tenant", tenant);
-      await grace.click("#dev-login");
+      await devSignIn(grace, token);
 
       // STILL OFFLINE, so `/v1/me` has never answered for this session. The device does
       // not know who is in front of it — and the cached identity belongs to the previous
@@ -1047,13 +1087,35 @@ async function main() {
     });
     is(receipt.status, 201, "a receipt lands from somewhere else while the count sits unsent on the device");
 
+    // A MANAGER FOR THE BAG. Maya manages T-LIVE, so she is Ada's supervisor and the one person
+    // the approver chain (0180) names for this count. She is added HERE, before the count lands,
+    // rather than at the seed: the transfer picker above asserts it offers exactly one
+    // colleague, and she would have been a second. Before the count lands, so the request
+    // raised by the commit names her and tells her.
+    sql(`BEGIN;
+         SET ROLE crm_app;
+         SELECT set_config('app.current_tenant_id', '${tenant}', true);
+         INSERT INTO crm.rep_profile (tenant_id, subject, employee_number, erp_employee_id, display_name, status)
+         VALUES ('${tenant}', 'rep-maya', 'E-4', 'emp-4', 'Maya Manager', 'active');
+         INSERT INTO crm.territory_assignment (tenant_id, territory_id, rep_profile_id, role, valid_from)
+         SELECT '${tenant}', t.id, r.id, 'manager', CURRENT_DATE - 1
+           FROM crm.territory t, crm.rep_profile r
+          WHERE t.tenant_id = '${tenant}' AND t.code = 'T-LIVE' AND r.tenant_id = '${tenant}' AND r.subject = 'rep-maya';
+         COMMIT;`);
+
     await page.offline(false);
     await page.waitFor(`document.querySelector("button[data-discard-count]") === null`, { timeoutMs: 25_000, label: "the count to land" });
 
     const counts = countRows();
     is(counts.length, 1, "one row in crm.sample_count");
     is(counts[0]?.id, doc?.id, "under the id the DEVICE minted, which is what let the line be addressed at all");
-    is(counts[0]?.status, "committed", "committed, because the commit went last and after every line");
+    // SINCE ADR-0018 A DIFFERENCE IS A REQUEST, NOT A WRITE. The commit went last and after
+    // every line, so the count reached the server whole; but a rep who adjusts their own bag is
+    // creating or destroying stock, so a difference beyond the company's threshold (0 units by
+    // default) waits, frozen, for a manager. The gate used to expect `committed` here, which is
+    // what the server answered before 0180 — that expectation is what failed, not the app.
+    is(counts[0]?.status, "awaiting_approval",
+      "waiting for a manager, because the commit went last and a difference is a request (ADR-0018)");
     is(counts[0]?.note, "counted in the car park", "with the note the rep wrote");
 
     const lines = countLineRows();
@@ -1068,6 +1130,60 @@ async function main() {
     is(lines[0]?.variance, "-3.000", "so the reviewer sees the variance against what was held");
     is(lines[0]?.deviceVariance, "-1.000", "AND the variance the counter could actually see");
 
+    // NOTHING HAS MOVED YET. The request carries the figures the manager will see, and the
+    // ledger, the balance and the ERP hear of nothing until somebody other than the rep says yes.
+    const request = countAdjustmentRequests();
+    is(request.length, 1, "one adjustment request, raised by the commit");
+    is(request[0]?.status, "pending", "pending, because nobody has decided it");
+    is(request[0]?.countId, doc?.id, "for the count the device minted");
+    is(request[0]?.requestedBy, "rep-ada", "requested by the rep who committed the count");
+    is(request[0]?.reasons, "{over_threshold}", "because the difference is over the company's threshold");
+    is(adjustmentRows().length, 0, "and no adjustment in the ledger while it waits");
+    is(holding("rep-ada"), "7.000|0.000", "so the balance still says what the books say");
+    is(managerNoticeCount(), "1", "and the rep's manager was told, once, that a count is waiting for her");
+    await page.click("#refresh");
+    await page.waitFor(`/waiting for your manager/.test(document.body.textContent ?? "")`,
+      { timeoutMs: 20_000, label: "the rep's own screen to say the count is waiting" });
+    is(await page.evaluate(`return document.querySelector("#start-count")?.disabled === true;`), true,
+      "and the rep cannot start another count while this one waits, because its difference would be counted twice");
+
+    // ---- 15b. the manager approves the difference -------------------------
+    if (managerToken === undefined) {
+      fail("CRM_FIELD_TOKEN_MANAGER is not set, so nobody can approve the count");
+    } else {
+      const managerBrowser = await launchBrowser();
+      const maya = await newPage(managerBrowser);
+      try {
+        await maya.goto(appUrl);
+        await maya.waitFor(`document.querySelector("#app")?.getAttribute("aria-busy") === "false"`, { label: "the manager's app to boot" });
+        await devSignIn(maya, managerToken, "the manager to sign in");
+        await maya.evaluate(`location.hash = "#/team/count-approvals"; return true;`);
+        await maya.waitFor(`document.querySelector("button[data-ca-approve]") !== null`,
+          { timeoutMs: 20_000, label: "the count on the manager's approval queue" });
+        const offeredCount = await maya.evaluate(`
+          const b = document.querySelector("button[data-ca-approve]");
+          return b?.closest("li")?.textContent?.replace(/\\s+/g, " ").trim() ?? null;`);
+        is(/counted 4(\.000)?, expected 7(\.000)?, difference -3(\.000)?/.test(String(offeredCount)), true,
+          `the manager sees what was counted against what was held, and the difference (${String(offeredCount).slice(0, 90)})`);
+        is(/manager/.test(String(offeredCount)), true, "as the rep's manager");
+        await maya.screenshot(join(work, "app-20a-count-to-approve.png"));
+        await maya.fill(`input[name^="ca-note-"]`, "two cartons were damaged in transit; agreed");
+        await maya.click("button[data-ca-approve]");
+        await maya.waitFor(`document.querySelector("button[data-ca-approve]") === null && /Nothing is waiting for you/.test(document.body.textContent ?? "")`,
+          { timeoutMs: 20_000, label: "the approval to land and the queue to empty" });
+        ok("the manager approved it from her own device, and her queue is empty");
+      } finally {
+        await managerBrowser.close();
+      }
+    }
+
+    const decided = countAdjustmentRequests();
+    is(decided[0]?.status, "approved", "the request is approved");
+    is(decided[0]?.decidedBy, "rep-maya", "by the manager, from her token");
+    is(decided[0]?.decidedAs, "supervisor", "as the rep's supervisor");
+    is(decided[0]?.note, "two cartons were damaged in transit; agreed", "with the note she wrote");
+    is(countRows()[0]?.status, "committed", "and the count is committed now, by the approval");
+
     const adjustments = adjustmentRows();
     is(adjustments.length, 1, "one adjustment in the ledger, not an edit to a balance");
     is(adjustments[0]?.kind, "adjustment_out", "out, because the bag held less than the books");
@@ -1077,6 +1193,10 @@ async function main() {
     ok("the count reconciled a balance it had never seen, which is the whole point of counting offline");
     await shot("20-counted");
 
+    // The device learns the count is settled on its next read of the server.
+    await page.click("#refresh");
+    await page.waitFor(`document.querySelector("#start-count")?.disabled === false`,
+      { timeoutMs: 20_000, label: "the count button to come back after the approval" });
     is(await page.evaluate(`return document.querySelector("#start-count")?.disabled === true;`), false,
       "and another count can be started now that this one is settled");
 
@@ -1377,9 +1497,7 @@ async function main() {
     try {
       await graceReturns.goto(appUrl);
       await graceReturns.waitFor(`document.querySelector("#app")?.getAttribute("aria-busy") === "false"`, { label: "Grace's second device to boot" });
-      await graceReturns.fill("#dev-token", token2);
-      await graceReturns.fill("#dev-tenant", tenant);
-      await graceReturns.click("#dev-login");
+      await devSignIn(graceReturns, token2);
       await graceReturns.waitFor(`document.querySelector("button[data-return]") !== null`, { timeoutMs: 20_000, label: "Grace's stock" });
 
       // The premise, checked rather than assumed: nothing in the ledger names a depot for
@@ -1552,9 +1670,7 @@ async function main() {
     try {
       await gracePolicy.goto(appUrl);
       await gracePolicy.waitFor(`document.querySelector("#app")?.getAttribute("aria-busy") === "false"`, { label: "Grace's third device to boot" });
-      await gracePolicy.fill("#dev-token", token2);
-      await gracePolicy.fill("#dev-tenant", tenant);
-      await gracePolicy.click("#dev-login");
+      await devSignIn(gracePolicy, token2);
       await gracePolicy.waitFor(`/day\\(s\\) to dispose of expired stock/.test(document.body.textContent ?? "")`, { timeoutMs: 20_000, label: "the policy on Grace's screen" });
       const hers = await gracePolicy.evaluate(`
         const h = [...document.querySelectorAll("h2")].find((x) => /Disposal policy/.test(x.textContent ?? ""));
@@ -1707,9 +1823,7 @@ async function main() {
     try {
       await graceConfig.goto(appUrl);
       await graceConfig.waitFor(`document.querySelector("#app")?.getAttribute("aria-busy") === "false"`, { label: "Grace's fourth device to boot" });
-      await graceConfig.fill("#dev-token", token2);
-      await graceConfig.fill("#dev-tenant", tenant);
-      await graceConfig.click("#dev-login");
+      await devSignIn(graceConfig, token2);
       await graceConfig.waitFor(`/day\\(s\\) to dispose of expired stock/.test(document.body.textContent ?? "")`, { timeoutMs: 20_000, label: "Grace's reference data" });
       const hersConfig = await graceConfig.evaluate(`
         return { present: [...document.querySelectorAll("h2")].some((x) => /Configuration history/.test(x.textContent ?? "")),
@@ -1861,9 +1975,7 @@ async function main() {
     try {
       await graceApproves.goto(appUrl);
       await graceApproves.waitFor(`document.querySelector("#app")?.getAttribute("aria-busy") === "false"`, { label: "Grace's fifth device to boot" });
-      await graceApproves.fill("#dev-token", token2);
-      await graceApproves.fill("#dev-tenant", tenant);
-      await graceApproves.click("#dev-login");
+      await devSignIn(graceApproves, token2);
       await graceApproves.waitFor(`/Waiting for a second signature/.test(document.body.textContent ?? "")`,
         { timeoutMs: 20_000, label: "the queue on Grace's device" });
 

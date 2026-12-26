@@ -29,6 +29,7 @@ export {
   FourEyesViolationError,
   RejectionFieldsError,
   RejectionFourEyesViolationError,
+  ExpenseDeciderError,
   ExpenseDelegateError,
   InvalidAccountCodeError,
   InvalidAmountError,
